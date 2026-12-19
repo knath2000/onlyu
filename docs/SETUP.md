@@ -77,6 +77,19 @@ Output: the built app is at `build/Build/Products/<Configuration>-iphoneos/Onlyu
 4. If install fails with `The application does not have a valid signature` or a provisioning error: confirm the Apple ID is still signed in to Xcode and the device is online; re-run. `-allowProvisioningUpdates` lets Xcode refresh the profile automatically.
 5. The first launch should load `m.youtube.com`. If the screen stays black with no network activity, check the Console output (below) for a missing script resource or content-rule compile error.
 
+## Hidden diagnostics sheet
+
+Three-finger double tap anywhere on the page (added in v0.2.0, Phase 1). It opens a sheet showing:
+
+- App version, content-rule state (`active (8 rules)` or `not loaded`), page-load count, session start time
+- Scripts: the five expected modules with their reported version and install count (green) or `not installed` (red)
+- Script stats (once scripts start reporting them in Phase 2+)
+- Current URL and the last `navigation` bridge event
+- Recent logs (last 60 of a 120-entry ring buffer)
+- **Copy diagnostics** — copies a plain-text snapshot; **Reload** — reloads the page
+
+Use it to confirm script injection worked before reaching for Web Inspector.
+
 ## Debugging with Web Inspector
 
 This is the single most useful tool for updating scripts and selector lists.
@@ -91,12 +104,20 @@ For the watch page, trigger a video with ads while the inspector is open and loo
 
 ### Native logs
 
+`os_log` output from `Support/Log.swift` (subsystem `com.knath88.onlyu`) shows up in **Console.app** with the iPhone selected in the sidebar (filter by process `Onlyu`), or can be collected from the Mac with root:
+
 ```bash
-# stream logs from the device while the app runs
-xcrun devicectl device console --device 00008120-000A75340AC0201E
+sudo /usr/bin/log collect --device-udid 00008120-000A75340AC0201E --last 5m --output onlyu.logarchive
+/usr/bin/log show onlyu.logarchive --predicate 'process == "Onlyu"' --info --debug --style compact
 ```
 
-or use Console.app and filter by the process name `Onlyu`. Bridge and diagnostic logs are emitted through `os_log`/`NSLog` with the `[Onlyu]` prefix.
+To see stdout/stderr while attached (for example crash output), launch through devicectl instead of `run-device.sh`:
+
+```bash
+xcrun devicectl device process launch --device 00008120-000A75340AC0201E --console --terminate-existing com.knath88.onlyu
+```
+
+Xcode 27's `devicectl` has no `device console` subcommand. For bridge traffic the in-app hidden diagnostics sheet is usually faster.
 
 ## Editing the project
 

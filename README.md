@@ -11,8 +11,8 @@ Onlyu does not rebuild YouTube. It wraps YouTube's own mobile web client (`m.you
 | Phase | What | State |
 | --- | --- | --- |
 | 0 | Workspace, docs, compiling skeleton | ✅ done |
-| 1 | Browser shell & sign-in | ⬜ next |
-| 2 | Ad blocking | ⬜ |
+| 1 | Browser shell & sign-in | 🟡 v0.2.0 installed & launching on the iPhone — sign-in flow verification pending |
+| 2 | Ad blocking | ⬜ next |
 | 3 | Background play | ⬜ |
 | 4 | Fullscreen & Picture-in-Picture | ⬜ |
 | 5 | Queue & sleep timer | ⬜ |
@@ -42,6 +42,8 @@ The reasoning behind this design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.
 | [docs/SETUP.md](docs/SETUP.md) | Xcode signing with the personal team, running on the iPhone, free-team expiry, debugging with Web Inspector |
 | [docs/TESTING.md](docs/TESTING.md) | Manual acceptance test checklist for ads, background play, PiP, queue, sign-in |
 
+Open the hidden diagnostics sheet at any time with a **three-finger double tap** anywhere on the page (see [docs/SETUP.md](docs/SETUP.md#hidden-diagnostics-sheet)). It lists installed script versions, content-rule state, current URL and recent bridge logs, and has Reload and Copy diagnostics buttons.
+
 ## Quickstart
 
 Requirements: macOS with Xcode 27+, the paired iPhone with Developer Mode enabled, and the Apple ID signed in to Xcode (Personal Team `ZF7B8XHJ8P`).
@@ -61,10 +63,11 @@ Or open `Onlyu.xcodeproj` in Xcode, pick the **Onlyu** scheme and the iPhone, an
 ```
 Onlyu.xcodeproj/           Xcode project (synchronized-folder project, shared scheme)
 Onlyu/
-  App/                     App entry point, audio session, root view
+  App/                     App entry point, audio session, BrowserModel, root view
   Web/                     WKWebView configuration, script loader, content-rule loader, browser controller
-  Bridge/                  JS ⇄ Swift message plumbing (Phase 1+)
-  Features/                Native queue store, sleep timer, diagnostics (Phase 5+)
+  Bridge/                  Typed bridge messages + weak script-message handler
+  Features/                Diagnostics store/view (queue store, sleep timer in Phase 5+)
+  Support/                 os_log categories, app version info
   Scripts/                 Injected user scripts (bundled resources)
   Resources/               Content-blocker rules (adblock-rules.json)
   Assets.xcassets/         App icon and accent colour

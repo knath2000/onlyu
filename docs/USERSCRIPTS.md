@@ -167,6 +167,8 @@ If `document.fullscreenEnabled` and `document.webkitFullscreenEnabled` are both 
 
 Goal: remove web-only clutter that breaks the "native app" feel, and support hiding Shorts and other options. None of this is playback-critical.
 
+**Status (v0.2.0, Phase 1):** the module currently injects the hide-style for the "Open in YouTube app" banners/promos listed in the first two rows below, appends `html { color-scheme: dark !important; }`, sets `<html dark>` (re-applied on `yt-navigate-finish` / `yt-page-data-updated` and whenever YouTube removes the attribute), and only acts on YouTube hosts (`youtube.com`, `*.youtube.com`, `youtu.be`). Everything else in this section is Phase 2/6 work. The selectors below are *candidates* until verified on the device with Web Inspector.
+
 ### 4.1 Stylesheet
 
 Inject (once) a `<style id="onlyu-style">` with rules grouped by purpose:

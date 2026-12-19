@@ -1,6 +1,6 @@
 # Onlyu — Implementation Plan
 
-Status: **Phase 0 done** (workspace, docs, compiling skeleton). Next: Phase 1.
+Status: **Phase 0 done.** **Phase 1 implemented (v0.2.0)** — code complete, unsigned build green, on-device sign-in verification pending. Next: run the Phase 1 device checks, then Phase 2.
 Last updated: 2026-12-19.
 
 ## 1. Goal
@@ -67,16 +67,30 @@ Each phase is shippable on its own: if a later phase misbehaves, earlier capabil
 
 **Exit criteria:** project builds; docs describe every module; skeleton loads `m.youtube.com` on device (verified in Phase 1).
 
-### Phase 1 — Browser shell & sign-in
+### Phase 1 — Browser shell & sign-in 🟡 (implemented in v0.2.0; device checks pending)
 
-- [ ] Install on the paired iPhone with `scripts/run-device.sh`; trust the developer certificate; confirm the app stays signed in across relaunch
+Implemented in code:
+
+- [x] Navigation policy: `http`/`https`/`about`/`blob`/`data` allowed in-app; `youtube://`, `intent://`, `itms-apps://` cancelled and logged; cancelled loads are not reported as failures
+- [x] `WKUIDelegate` popup handling: `target="_blank"` / `window.open` http(s) URLs load in the main web view; non-web schemes cancelled; `about:blank` popups ignored so the current page is not blanked
+- [x] `Bridge/BridgeMessage.swift`: typed decoding for `scriptInstalled`, `log`, `navigation`, `player`, `stats`, and `unknown` (forward compatible); verified with a standalone decode test
+- [x] `Features/DiagnosticsStore.swift` + `Support/Log.swift`: records installed script versions and install counts, content-rule state and rule count, page loads, current/last-navigation URLs, stats, recent logs; mirrors everything to `os_log` (`com.knath88.onlyu` categories)
+- [x] Hidden diagnostics entry point: three-finger double tap on the web view → `BrowserModel.isDiagnosticsPresented` → `DiagnosticsView` sheet (app version, content rules, scripts, stats, navigation, recent logs, Copy diagnostics, Reload); does not block YouTube's own gestures
+- [x] `ui-cleanup.js` v0.2.0 (first rules): hide "Open in YouTube app" smart banners/interstitials and app-promo shelves/mealbar promos; force dark theme (`<html dark>`, color-scheme) scoped to YouTube hosts only; re-applied on SPA navigation and attribute rewrites
+- [x] Native polish: black background (no white flash), `overrideUserInterfaceStyle = .dark`, swipe-back gesture, `contentInsetAdjustmentBehavior = .never` with edge-to-edge layout and YouTube's own safe-area handling, portrait + landscape orientations, light status bar via dark appearance, no app-specific tab bar or chrome
+- [x] Version bumped to 0.2.0 (2)
+
+Device status (2026-12-19): v0.2.0 (2) signed with the Personal Team, installed and launched on Kayla's iPhone. Screenshot after launch shows `m.youtube.com` home rendering in dark mode with no "Open in YouTube app" banner, and the app process stays running.
+
+Device verification still required (needs the iPhone unlocked):
+
+- [x] Install on the paired iPhone with `scripts/run-device.sh`; app launches and shows YouTube's mobile home
+- [ ] Confirm the app stays signed in across relaunch after signing in to Google
 - [ ] Verify Google sign-in end to end: account chooser popup, consent screens, 2FA if enabled; no bounce to Safari or the YouTube app
-- [ ] Navigation policy check: `youtube://`, `intent://`, `itms-apps://` cancelled; external `https` links (channel links, merch, etc.) stay in the web view in v1
-- [ ] `WKUIDelegate` popup handling verified for `window.open` used by Google login (currently loads in the same web view)
-- [ ] First `ui-cleanup.js` rules: hide "Open in YouTube" smart banners/interstitials; force dark theme; no visible web chrome beyond YouTube's own
-- [ ] Native polish: black background (no white flash), swipe-back gesture, safe-area/rotation behaviour (portrait + landscape), status bar style, no app-specific tab bar
-- [ ] `BridgeMessage` decoding in `Bridge/` (typed) + `scriptInstalled` diagnostics log
-- [ ] Add a minimal, hidden diagnostics entry point (e.g. three-finger double tap or shake) that just lists installed scripts for now; expand in Phase 6
+- [ ] Open the diagnostics sheet with a three-finger double tap and confirm all five scripts show a version (green), content rules show "active (8 rules)", and page loads increment
+- [ ] Confirm the "Open in YouTube app" banner/interstitial is gone and the page is dark; adjust/confirm the candidate selectors in `ui-cleanup.js` with Web Inspector and bump its version if changed
+- [ ] Confirm external `https` links (channel links, merch, etc.) stay in the web view; confirm a `youtube://` link is cancelled and logged
+- [ ] Check rotation in the watch page and home, notch/Dynamic Island layout, swipe-back, no white flash on launch
 
 **Exit criteria:** `TESTING.md` §1 passes (sign-in, relaunch persistence, subscriptions, history, likes, playlists, no app bounces).
 

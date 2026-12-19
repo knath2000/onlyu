@@ -2,12 +2,10 @@ import SwiftUI
 
 /// Bridges the WKWebView owned by `BrowserController` into SwiftUI.
 struct WebViewContainer: UIViewRepresentable {
-    func makeCoordinator() -> BrowserController {
-        BrowserController()
-    }
+    let browser: BrowserController
 
     func makeUIView(context: Context) -> UIView {
-        context.coordinator.webView
+        browser.webView
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {}

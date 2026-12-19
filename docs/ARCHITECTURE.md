@@ -157,13 +157,12 @@ struct QueueItem: Codable, Identifiable, Equatable {
 - `UIBackgroundModes = [audio]` in `Config/Info.plist`.
 - Activated at app launch; re-activated when playback starts or the app returns to foreground if the system deactivated it.
 
-### `DiagnosticsModel` (Phase 6)
+### `DiagnosticsStore` + hidden diagnostics sheet (Phase 1, grows in Phase 6)
 
-- Which scripts reported `scriptInstalled` and with which version.
-- Whether the content rule list compiled (rule count).
-- Last prune/block stats from each script.
-- Current URL, whether a `<video>` is present, last 50 log lines.
-- Actions: reload page, reinstall scripts (reload), copy diagnostics to clipboard.
+- `Features/DiagnosticsStore.swift` is an `ObservableObject` fed by `BrowserController` from bridge messages and native callbacks: installed script versions and install counts, content-rule state + rule count, page-load count, current URL, last `navigation` bridge URL, per-script stats, and a ring buffer of the last 120 logs. Every entry is mirrored to `os_log` through `Support/Log.swift` (categories `web`, `bridge`, `ads`, `background`, `pip`, `queue`, `diagnostics`; subsystem `com.knath88.onlyu`).
+- Entry point: a three-finger double tap anywhere on the web view (`UITapGestureRecognizer`, simultaneous recognition enabled so YouTube's own gestures are unaffected) → `BrowserController.onHiddenDiagnosticsGesture` → `BrowserModel.isDiagnosticsPresented` → SwiftUI sheet with `DiagnosticsView`.
+- `DiagnosticsView` shows: app version, content-rule state, scripts (expected modules with version + ×install count, or "not installed" in red), stats, current URL / last navigation event, recent logs. Actions: **Copy diagnostics** (plain-text `snapshot()`) and **Reload** (reloads the web view and dismisses).
+- `Support/AppInfo.swift` supplies the `CFBundleShortVersionString` + `CFBundleVersion` string.
 
 ## 8. Navigation policy
 
@@ -171,31 +170,37 @@ struct QueueItem: Codable, Identifiable, Equatable {
 | --- | --- |
 | `http`, `https`, `about`, `blob`, `data` | Allow inside the web view |
 | `youtube://`, `intent://`, `vnd.youtube:`, `googlechrome://`, App Store links (`itms-apps://`) | Cancel (never leave the app via a scheme the page chose) |
-| `target="_blank"` / `window.open` | `WKUIDelegate` loads the URL in the same web view and returns `nil` (Google sign-in flow and "open in new tab" links depend on this; revisit popup-heavy login flows in Phase 1) |
+| `target="_blank"` / `window.open` | `WKUIDelegate` loads http(s) URLs in the same web view and returns `nil`; non-web schemes are cancelled; `about:blank` popups are ignored so the current page is not blanked |
+| Cancelled scheme navigations | Logged at info level; the matching `WebKitErrorDomain` code 102 / `NSURLErrorCancelled` provisional failures are ignored rather than logged as errors |
 
 External links in the description (e.g. a creator's shop) also stay in the web view in v1. Adding "Open in Safari" as a long-press/link preview action is a later polish item, not required for the goals.
 
-## 9. File map (target state)
+## 9. File map (current state)
 
 ```
 Onlyu/
   App/
     OnlyuApp.swift                    @main, configures audio session
-    ContentView.swift                 Root view: WebViewContainer
+    BrowserModel.swift                Owns DiagnosticsStore + BrowserController; diagnostics sheet flag
+    ContentView.swift                 Root view: WebViewContainer + diagnostics sheet
     PlaybackAudioSession.swift        AVAudioSession helper
   Web/
     WebViewContainer.swift            UIViewRepresentable bridge to SwiftUI
-    BrowserController.swift           Owns WKWebView; delegates; lifecycle; loads start page
+    BrowserController.swift           Owns WKWebView; navigation/UI/gesture/script-message delegates; hidden gesture
     WebViewConfigurationBuilder.swift WKWebViewConfiguration factory (see §3)
     ScriptLoader.swift                Loads Scripts/*.js → [WKUserScript] in fixed order
-    ContentRuleStore.swift            Compiles/loads adblock-rules.json
+    ContentRuleStore.swift            Compiles/loads adblock-rules.json; reports rule count
   Bridge/
-    BridgeMessage.swift               Typed decoding of page → native payloads   (Phase 1)
-    WeakScriptMessageHandler.swift    Weak forwarding handler (in skeleton)
+    BridgeMessage.swift               Typed decoding of page → native payloads (+ PlayerEvent, ScriptStats)
+    WeakScriptMessageHandler.swift    Weak forwarding handler
   Features/
-    QueueStore.swift                  (Phase 5)
-    SleepTimer.swift                  (Phase 5)
-    DiagnosticsModel.swift            (Phase 6)
+    DiagnosticsStore.swift            Scripts, stats, navigation, content-rule state, log ring buffer, snapshot()
+    DiagnosticsView.swift             Hidden diagnostics sheet UI
+    QueueStore.swift                  (Phase 5, to add)
+    SleepTimer.swift                  (Phase 5, to add)
+  Support/
+    Log.swift                         os_log categories and script→category mapping
+    AppInfo.swift                     Marketing version + build string
   Scripts/
     adblock.js  background.js  fullscreen.js  ui-cleanup.js  queue-bridge.js
   Resources/
