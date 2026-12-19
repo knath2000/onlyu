@@ -183,7 +183,9 @@ AVAudioSession.interruptionNotification .ended:
 
 ## 3. `fullscreen.js` — injected at document start, all frames
 
-Goal: a working fullscreen button on iPhone that sends the `<video>` to iOS's native fullscreen player (which supplies PiP, AirPlay and the lock-screen controls), and helpers for a native PiP trigger.
+Goal: a working fullscreen button on iPhone that sends the `<video>` to iOS's native fullscreen player (which supplies PiP, AirPlay and the lock-screen controls), a PiP button in YouTube's standard player controls (left of CC), and helpers for native/JS PiP.
+
+**Status (v0.2.0, Phase 4, app v0.5.0):** implemented as specified below; verified by `scripts/tests/fullscreen.test.mjs`. Adds besides §3.1–3.2: the in-player PiP button and the PiP guard described at the end of this section.
 
 ### 3.1 Fullscreen restoration
 
@@ -200,9 +202,12 @@ If `document.fullscreenEnabled` and `document.webkitFullscreenEnabled` are both 
 - Expose:
   ```js
   window.__onlyuFs = {
-    version: "0.1.0",
+    version: "0.2.0",
     enterFullscreen: function () { ... video.webkitEnterFullscreen() ... },
-    enterPiP: function () { ... }
+    enterPiP: function () { ... },
+    exitPiP: function () { ... },       // clears the guard, then switches inline
+    isInPiP: function () { ... },
+    isPiPWanted: function () { ... }
   };
   ```
   `enterPiP` tries `video.webkitSetPresentationMode("picture-in-picture")`, then `video.requestPictureInPicture()`. It is called from a native button tap; if WebKit refuses it because the call did not originate from a page gesture, the system fullscreen player's own PiP button remains the fallback (same as Video Lite's behaviour).
@@ -213,6 +218,12 @@ If `document.fullscreenEnabled` and `document.webkitFullscreenEnabled` are both 
 - Native player opens but no PiP button → check `allowsPictureInPictureMediaPlayback`, the audio session category, and the `audio` background mode.
 - PiP opens then immediately closes → YouTube's `leavepictureinpicture` handler or the video element being torn down; record in diagnostics.
 - Exiting fullscreen leaves the page in a broken state (black player, no controls) → note which videos reproduce; usually YouTube's own player reacting to presentation-mode changes.
+
+### 3.4 v0.2.0 implementation notes (app v0.5.0)
+
+- **PiP button (standard player):** `ensurePipButton()` finds the CC button (`.ytp-subtitles-button` inside `#movie_player`, with aria-label fallbacks) and inserts a `button.ytp-button.onlyu-pip-button` immediately before it in the same control bar (fallback: end of `.ytp-right-controls`). The button has an inline SVG PiP glyph (outlined screen + filled mini screen), `aria-label`/`title` `Picture in picture`, and an active style (`data-onlyu-pip-active="1"`, red) while PiP is active. Its capture-phase `click` handler stops the event so YouTube's player controls do not also toggle playback, then calls `enterPiP()` synchronously in the tap gesture. A MutationObserver (debounced 120 ms) + 1.2 s sweep + `yt-navigate-finish` / `yt-page-data-updated` / `play` / `loadedmetadata` events strip `disablePictureInPicture` and keep exactly one button in place after YouTube re-renders the player. Insertion logs `PiP button added before CC button`.
+- **Why PiP snapped back:** YouTube's player reacts to PiP entry (`webkitpresentationmodechanged` → `picture-in-picture`, `enterpictureinpicture`, or leaving native fullscreen into PiP) by switching the video back inline (`webkitSetPresentationMode("inline")` / `exitPictureInPicture()`). The guard sets `pipWanted` as soon as Onlyu requests PiP or observes PiP begin; it swallows those entry events at window capture (registered at document start, before YouTube), refuses programmatic `"inline"` calls while the video is actually in PiP, and logs each suppressed attempt once per 1.5 s as `PiP guard: suppressed <reason>; mode=…`. When the user closes PiP or taps the PiP window to return, the mode becomes `inline`; the guard clears, the exit event is allowed to propagate, and YouTube restores its inline player (this also allows YouTube's own inline switch again). `exitPiP()` clears the guard before switching inline so Onlyu itself is never blocked.
+- **Diagnostics:** `PiP button added before CC button`, `enterPiP: webkitSetPresentationMode("picture-in-picture") requested; mode=…`, `PiP started (presentationmodechanged -> picture-in-picture)`, `PiP guard: suppressed …`, `PiP ended (…)`, `PiP did not start; …` (after a 1.8 s verify if the mode never became PiP, e.g. a refused gesture).
 
 ---
 

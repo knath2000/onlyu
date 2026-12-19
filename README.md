@@ -14,7 +14,7 @@ Onlyu does not rebuild YouTube. It wraps YouTube's own mobile web client (`m.you
 | 1 | Browser shell & sign-in | ✅ done (v0.2.0, confirmed on device) |
 | 2 | Ad blocking | ✅ done (v0.3.1, confirmed on device; header below status bar) |
 | 3 | Background play | 🟡 v0.4.10 installed on the iPhone — background task now held ~28 s so background audio is established (fixes silent playback after swipe-up); Dynamic Island pause/return state unchanged; verification pending |
-| 4 | Fullscreen & Picture-in-Picture | ⬜ next |
+| 4 | Fullscreen & Picture-in-Picture | 🟡 v0.5.0 installed on the iPhone — fullscreen API restoration, PiP button left of CC, and PiP stay-open guard (stops YouTube snapping PiP back inline); device verification pending |
 | 5 | Queue & sleep timer | ⬜ |
 | 6 | Hardening & diagnostics | ⬜ |
 
