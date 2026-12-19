@@ -98,10 +98,17 @@ Use a `MutationObserver` on `document.documentElement` (childList + subtree, thr
 
 Goal: YouTube's page keeps playing when the app is backgrounded or the screen locks. Based on the technique in `Arthurdotself/Youtube-no-ads`, with a narrow resume window so that a user-initiated pause is respected.
 
+**Status (v0.2.0, Phase 3):** implemented as specified below; verified by `scripts/tests/background.test.mjs` (`scripts/test-scripts.sh`). Only the **top YouTube frame** is active; sub-frames (embeds/iframes) and non-YouTube hosts get only the `window.__onlyuBg = { version }` marker and `scriptInstalled`, so they cannot fight the main player or touch Google sign-in pages.
+
 ### 2.1 What it does
 
 ```js
-window.__onlyuBg = { version: "0.1.0", resume: resume };
+window.__onlyuBg = {
+  version: "0.2.0",
+  resume: function () { ... },              // native, on didEnterBackground
+  isPlaying: function () { ... },           // native, at interruption start
+  resumeAfterInterruption: function () { ... } // native, after `.shouldResume`
+};
 ```
 
 1. **Visibility spoof** (only if the property is configurable; ignore failures):
@@ -110,26 +117,33 @@ window.__onlyuBg = { version: "0.1.0", resume: resume };
    - `Document.prototype.visibilityState` → `"visible"`
    - `Document.prototype.webkitVisibilityState` → `"visible"`
    - `Document.prototype.hasFocus` → `function () { return true; }`
-2. **Swallow lifecycle events** in the capture phase on `window` and `document`:
+2. **Swallow lifecycle events** in the capture phase on `window` and `document` (registered at document start, so before any listener YouTube adds later):
    `visibilitychange`, `webkitvisibilitychange`, `pagehide`, `freeze`, `blur`.
-   The listener records `hiddenAt = Date.now()` and `wasPlaying = !video.paused && !video.ended` but does not stop other libraries seeing the event... it calls `stopImmediatePropagation()` to keep YouTube's listeners from running. (Registered via `addEventListener(type, handler, true)`.)
-3. **Pause safety net**: capture-phase `pause` listener on `document`. If `wasPlaying && Date.now() - hiddenAt < 2000`, call `video.play()` immediately and once more after 250 ms. Ignore pauses later than 2 s after hiding, so pausing from the lock screen works.
-4. **`resume()`**: called from Swift on `didEnterBackgroundNotification`. If a video exists, `wasPlaying`, `video.paused`, and `Date.now() - hiddenAt < 4000`, call `video.play()` (swallow the promise rejection). Returns `true`/`false`.
+   Each swallowed event sets `hiddenAt = Date.now()` and `wasPlaying = !!video && !video.paused && !video.ended`, then calls `stopImmediatePropagation()` so YouTube's own listeners never run. Paused-before-hide therefore records `wasPlaying = false` and nothing will resume it.
+3. **Pause safety net**: capture-phase `pause` listener on `document` (only for the main video element). If `wasPlaying && hiddenAt && Date.now() - hiddenAt <= 2000`, call `video.play()` immediately and once more after 250 ms (the second call is a no-op if the first succeeded). Pauses later than 2 s after hiding are left alone, so pausing from the lock screen works.
+4. **`resume()`**: called from Swift on `didEnterBackgroundNotification`. If a video exists, it is paused and not ended, `wasPlaying` is true, and `hiddenAt` is within 4000 ms, call `video.play()` (swallow the promise rejection) and return `true`; otherwise `false`.
+5. **`isPlaying()`**: true while the main video is actively playing (read by Swift when an audio interruption begins).
+6. **`resumeAfterInterruption()`**: if a video exists and is paused (not ended), call `video.play()` and return `true`. Swift calls it only after an interruption ends with `.shouldResume` and only if `isPlaying()` was true when it began.
 
 Target video: `document.querySelector("video.html5-main-video") || document.querySelector("video")`. Only react to `pause` events whose target is a `VIDEO` element.
 
-### 2.2 Native side (Phase 3, for reference)
+### 2.2 Native side (implemented in `App/BackgroundPlaybackKeeper.swift`)
 
 ```
 didEnterBackgroundNotification:
   PlaybackAudioSession.activate()
-  backgroundTask = UIApplication.shared.beginBackgroundTask(...)
-  for delay in [0.15, 0.5, 1.2, 2.5]:
-      evaluateJavaScript("window.__onlyuBg && window.__onlyuBg.resume()")
-      sleep(delay)
-  end background task
+  begin UIBackgroundTask("Onlyu.KeepPlaying") with expiration handler
+  cancellable Task: sleep 0.15 s → resume(); sleep 0.35 → resume(); sleep 0.7 → resume(); sleep 1.3 → resume()
+      (cumulative 0.15 / 0.5 / 1.2 / 2.5 s; os_log debug per attempt; diagnostics info only when true)
+  end background task when the loop finishes, on expiration, or on foreground
 willEnterForegroundNotification:
-  end task
+  cancel task, end background task, PlaybackAudioSession.activate()
+AVAudioSession.interruptionNotification .began:
+  wasPlayingAtInterruption = await evaluate(isPlaying())
+AVAudioSession.interruptionNotification .ended:
+  if options.contains(.shouldResume):
+      PlaybackAudioSession.activate()
+      if wasPlayingAtInterruption: await evaluate(resumeAfterInterruption()) → diagnostics info if true
 ```
 
 ### 2.3 Failure modes / verification
@@ -138,6 +152,8 @@ willEnterForegroundNotification:
 - Video pauses and stays paused when backgrounded → YouTube paused via a path other than the `pause` event (e.g. replacing the video element or `loadVideoByPlayerVars`); check what the page does in Web Inspector.
 - User pauses from the lock screen and it resumes → the 2 s window is too wide or `wasPlaying` was stale; tighten.
 - "Still watching?" prompt appears while backgrounded → handled by `adblock.js` §1.4; verify the dialog selector.
+- After a call/Siri the audio does not come back → check the interruption notifications in the device log (`audio interruption began/ended; shouldResume=…`); some interruptions end without `.shouldResume`, in which case playback is intentionally left paused for the user to resume.
+- Sub-frame YouTube embeds must never apply the spoof → the `window.top === window` guard; the harness checks sub-frame passivity.
 
 ---
 

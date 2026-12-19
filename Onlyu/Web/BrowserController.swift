@@ -19,11 +19,15 @@ final class BrowserController: NSObject {
     var onHiddenDiagnosticsGesture: (() -> Void)?
 
     private let diagnostics: DiagnosticsStore
+    private let backgroundKeeper: BackgroundPlaybackKeeper
 
     init(diagnostics: DiagnosticsStore) {
         self.diagnostics = diagnostics
         let configuration = WebViewConfigurationBuilder.makeConfiguration(scriptLoader: ScriptLoader())
-        webView = WKWebView(frame: .zero, configuration: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        self.webView = webView
+        // Owns background-task / audio-session handling for background playback (Phase 3).
+        backgroundKeeper = BackgroundPlaybackKeeper(webView: webView, diagnostics: diagnostics)
         super.init()
 
         let controller = configuration.userContentController

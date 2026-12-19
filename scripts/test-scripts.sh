@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Syntax-check all injected scripts and run the adblock.js pruning harness (needs Node 18+).
+# Syntax-check all injected scripts and run the script harnesses (needs Node 18+).
+# background.test.mjs takes ~4.5 s because it waits out the real 2 s / 4 s timing windows.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -14,3 +15,4 @@ for f in Onlyu/Scripts/*.js; do
 done
 
 node scripts/tests/adblock.test.mjs Onlyu/Scripts/adblock.js
+node scripts/tests/background.test.mjs Onlyu/Scripts/background.js

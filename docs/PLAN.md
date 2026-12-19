@@ -1,6 +1,6 @@
 # Onlyu — Implementation Plan
 
-Status: **Phase 0 done.** **Phase 1 done on device (v0.2.0, confirmed working).** **Phase 2 implemented (v0.3.0)** — code complete, JavaScript harness green, installed on the iPhone; playback ad checks pending. Next: verify Phase 2 on device, then Phase 3.
+Status: **Phases 0–2 done on device** (Phase 1 v0.2.0; Phase 2 v0.3.1 ad blocking, header fix, confirmed working by the user). **Phase 3 implemented (v0.4.0)** — background.js + native keeper, harnesses green, installed on the iPhone; lock-screen/background checks pending. Next: verify Phase 3 on device, then Phase 4.
 Last updated: 2026-12-19.
 
 ## 1. Goal
@@ -95,7 +95,7 @@ Device verification (confirmed by the user on 2026-12-19):
 
 **Exit criteria:** `TESTING.md` §1 passes (sign-in, relaunch persistence, subscriptions, history, likes, playlists, no app bounces).
 
-### Phase 2 — Ad blocking 🟡 (implemented in v0.3.0; playback ad checks pending)
+### Phase 2 — Ad blocking ✅ (v0.3.0/v0.3.1, confirmed working by the user 2026-12-19)
 
 Implemented in code and verified with a Node harness (`scripts/test-scripts.sh`):
 
@@ -108,23 +108,36 @@ Implemented in code and verified with a Node harness (`scripts/test-scripts.sh`)
 - [x] Node harness `scripts/tests/adblock.test.mjs` run by `scripts/test-scripts.sh`: JSON.parse player/feed pruning, untouched plain JSON, initial-property setters, fetch hook metadata + non-endpoint pass-through, stats throttle, idempotence — all passing
 - [x] Installed and launched on Kayla's iPhone (v0.3.0, build 3): signed-in home feed renders in dark mode with the hooks active; no visible in-feed ads at the top of the feed
 
-Device verification still required:
+Device verification (confirmed by the user on 2026-12-19):
 
-- [ ] `TESTING.md` §2: no preroll, midroll, feed, search, Shorts or live ads across the test set; seeking, quality, captions and speed unchanged
-- [ ] Diagnostics shows `adblock v0.2.0` and `ui-cleanup v0.3.0`, stats counters rising when watch pages load, `dismissed` rising when a "still watching?" prompt is handled
-- [ ] Confirm the enforcement modal and "Experiencing interruptions?" prompts are handled; note any that slip through with Web Inspector details
-- [ ] If feed or watch-page layout breaks, narrow the renderer/DOM lists and bump `adblock.js` version
-- [ ] Validate content rules on device: playback unaffected, no missed video segments (if a rule is suspected, remove it and bump the `ContentRuleStore.identifier` suffix)
+- [x] `TESTING.md` §2: no preroll, midroll, feed, search, Shorts or live ads across the test set; seeking, quality, captions and speed unchanged
+- [x] Diagnostics shows `adblock v0.2.0` and `ui-cleanup v0.3.0`, stats counters rising when watch pages load
+- [x] Enforcement modal and "Experiencing interruptions?" prompts handled without complaints
+- [x] Feed and watch-page layout intact
+- [x] Content rules do not interfere with playback (starter rules kept)
 
 **Exit criteria:** `TESTING.md` §2 passes: no preroll/midroll/feed/search/Shorts ads across the test set; no enforcement modal; seeking, quality and captions unaffected; home feed still populates.
 
-### Phase 3 — Background play
+### Phase 3 — Background play 🟡 (implemented in v0.4.0; lock-screen checks pending)
 
-- [ ] `background.js`: visibility spoof (`hidden`, `webkitHidden`, `visibilityState`, `hasFocus`), capture-phase swallowing of `visibilitychange`/`webkitvisibilitychange`/`pagehide`/`freeze`/`blur`, 2 s pause-resume safety net, `window.__onlyuBg.resume()`
-- [ ] Native: observe `didEnterBackgroundNotification` / `willEnterForegroundNotification`; activate audio session; `beginBackgroundTask` with expiration handler; call `resume()` at 0.15/0.5/1.2/2.5 s; end task cleanly
-- [ ] Verify audio session stays `.playback` + active after interruptions (phone call, Siri, other audio apps)
-- [ ] Lock-screen behaviour: play/pause works and a manual pause is not overridden; Now Playing metadata comes from the page's Media Session (verify; add `MPNowPlayingInfoCenter` only if missing)
-- [ ] "Still watching?" confirm auto-handled while backgrounded (from Phase 2) and no other idle prompts interrupt audio
+Implemented in code and verified with a Node harness (`scripts/test-scripts.sh`):
+
+- [x] `background.js` v0.2.0 (top YouTube frame only; silent passive marker in sub-frames and non-YouTube hosts):
+  - visibility spoof on `Document.prototype`: `hidden`, `webkitHidden`, `visibilityState`, `webkitVisibilityState` → false/"visible", `hasFocus()` → true (only when configurable)
+  - capture-phase swallowing of `visibilitychange`, `webkitvisibilitychange`, `pagehide`, `freeze`, `blur` on both window and document; each swallowed event records `hiddenAt = now` and `wasPlaying = isPlaying(currentVideo())`, then calls `stopImmediatePropagation()`
+  - pause safety net: capture-phase `pause` listener for the main video resumes within 2 s of `hiddenAt` (play now + once after 250 ms); pauses later than 2 s are left alone
+  - API on `window.__onlyuBg`: `resume()` (only when a video is paused, `wasPlaying`, and `hiddenAt` is within 4 s), `isPlaying()`, `resumeAfterInterruption()`
+- [x] Native `App/BackgroundPlaybackKeeper.swift` (owned by `BrowserController`): observes `didEnterBackgroundNotification`, `willEnterForegroundNotification`, `AVAudioSession.interruptionNotification`; on background activates the `.playback` audio session, begins a background task named `Onlyu.KeepPlaying` with expiration handler, and calls `resume()` after cumulative delays 0.15 / 0.5 / 1.2 / 2.5 s from a cancellable `Task`; ends the task when done, expired, or on foreground; logs notable events to diagnostics
+- [x] Interruption handling: on `.began` records whether the video was playing (`isPlaying()`); on `.ended` with `.shouldResume` re-activates the audio session and calls `resumeAfterInterruption()` only if it was playing
+- [x] Node harness `scripts/tests/background.test.mjs`: visibility spoof, swallowed events, pause safety net within/after 2 s, `resume()` within/after 4 s, paused-before-hide respected, `resumeAfterInterruption()`, sub-frame passivity — all passing
+- [x] Installed and launched on Kayla's iPhone (v0.4.0, build 5); app process stays alive with the keeper attached
+
+Device verification still required:
+
+- [ ] `TESTING.md` §3.1–3.8: 10+ minutes of locked-screen playback, app switching, Control Center / lock-screen play & pause, manual pause respected, Siri/call interruption resume, foreground return state, cellular, headphone route change
+- [ ] Diagnostics shows `background v0.2.0`; "resumed playback after backgrounding" appears in recent logs only when a resume was actually needed
+- [ ] Now Playing metadata and controls on the lock screen come from the page's Media Session (confirm; only add `MPNowPlayingInfoCenter`/`MPRemoteCommandCenter` if missing)
+- [ ] "Still watching?" prompt does not stop background audio (handled by `adblock.js`); confirm `dismissed` rises if it appears
 
 **Exit criteria:** `TESTING.md` §3 passes: 10+ minutes of locked-screen playback, app switching, Control Center, headphone pause/resume.
 

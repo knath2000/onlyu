@@ -153,11 +153,24 @@ struct QueueItem: Codable, Identifiable, Equatable {
 - One `Timer` (or `Task.sleep`); on fire: `evaluateJavaScript("document.querySelector('video')?.pause()")`.
 - UI: a short list (5/10/15/30/45/60 min, "end of video"). Cancel on user action. State shown in the diagnostics/controls sheet.
 
-### `PlaybackAudioSession` (Phase 0, already in skeleton)
+### `PlaybackAudioSession` (Phase 0)
 
 - `setCategory(.playback, mode: .default)` and `setActive(true)`.
 - `UIBackgroundModes = [audio]` in `Config/Info.plist`.
-- Activated at app launch; re-activated when playback starts or the app returns to foreground if the system deactivated it.
+- Category is set once at app launch (`OnlyuApp.init`); `activate()` is called by `BackgroundPlaybackKeeper` on backgrounding, on returning to the foreground, and after audio-session interruptions.
+
+### `BackgroundPlaybackKeeper` (Phase 3)
+
+Owned by `BrowserController`; created after the web view. Listens on `NotificationCenter` (main queue):
+
+| Notification | Action |
+| --- | --- |
+| `UIApplication.didEnterBackgroundNotification` | `PlaybackAudioSession.activate()`; begin a `UIBackgroundTask` named `Onlyu.KeepPlaying` (expiration handler ends it); start a cancellable `Task` that evaluates `window.__onlyuBg.resume()` after cumulative delays 0.15 / 0.5 / 1.2 / 2.5 s, logs an `os_log` debug line per attempt, and appends an info entry to diagnostics only when a resume actually happened; end the task when the loop finishes |
+| `UIApplication.willEnterForegroundNotification` | Cancel the resume task, end the background task, re-activate the audio session |
+| `AVAudioSession.interruptionNotification` `.began` | Evaluate `window.__onlyuBg.isPlaying()` and remember the answer in `wasPlayingAtInterruption` |
+| `AVAudioSession.interruptionNotification` `.ended` | If the system passed `.shouldResume`: re-activate the audio session; if the video was playing when the interruption began, evaluate `window.__onlyuBg.resumeAfterInterruption()` and log/diagnostics on success |
+
+The page-side counterpart is `background.js` (docs/USERSCRIPTS.md §2): visibility spoof, swallowed lifecycle events, 2 s pause safety net, and the three JS entry points `resume()`, `isPlaying()`, `resumeAfterInterruption()`.
 
 ### `DiagnosticsStore` + hidden diagnostics sheet (Phase 1, grows in Phase 6)
 
@@ -186,6 +199,7 @@ Onlyu/
     BrowserModel.swift                Owns DiagnosticsStore + BrowserController; diagnostics sheet flag
     ContentView.swift                 Root view: WebViewContainer + diagnostics sheet
     PlaybackAudioSession.swift        AVAudioSession helper
+    BackgroundPlaybackKeeper.swift    Background task, resume retries, interruption handling (Phase 3)
   Web/
     WebViewContainer.swift            UIViewRepresentable bridge to SwiftUI
     BrowserController.swift           Owns WKWebView; navigation/UI/gesture/script-message delegates; hidden gesture
@@ -211,7 +225,8 @@ Onlyu/
 Config/
   Info.plist
 scripts/
-  build.sh  run-device.sh  test-scripts.sh  tests/adblock.test.mjs
+  build.sh  run-device.sh  test-scripts.sh
+  tests/adblock.test.mjs  tests/background.test.mjs
 ```
 
 ## 10. Threading & lifecycle notes
