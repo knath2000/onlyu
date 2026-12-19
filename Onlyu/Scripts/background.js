@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.0';
+  var VERSION = '0.4.1';
 
   function post(payload) {
     try {
@@ -51,7 +51,7 @@
   }
 
   var TRANSITION_WINDOW_MS = 8000;          // pauses within 8 s of leaving the foreground are undone
-  var TRANSITION_PAUSE_TOLERANCE_MS = 150;  // pause this close to leaveForeground counts as the system pause
+  var TRANSITION_PAUSE_TOLERANCE_MS = 1000; // a pause this close BEFORE leaveForeground is the system's own transition pause
   var HEAL_INTERVAL_MS = 250;               // page-side self-heal cadence during the window
 
   var inBackgroundCycle = false;
@@ -167,24 +167,25 @@
   }
 
   /**
-   * Called from Swift on willResignActiveNotification, before iOS backgrounds the app and
-   * pauses the video. This is the authoritative "was it playing when the user left?" snapshot.
+   * Called from Swift on willResignActiveNotification. This is the authoritative "was it
+   * playing when the user left?" snapshot.
+   *
+   * Every call opens a FRESH cycle. iOS fires a pause event just before the app's
+   * willResignActive handler reaches JavaScript (observed: 41 ms before on device), so a
+   * pause that landed a short time before this call is the system's transition pause, not a
+   * user pause. Without this a stale cycle opened earlier by a swallowed blur would also make
+   * the elapsed-time checks think the transition was over before it began.
    */
   bg.leaveForeground = function () {
     var now = Date.now();
-    if (!inBackgroundCycle || now - hiddenAt > TRANSITION_WINDOW_MS) {
-      startCycle();
-    } else if (!wasPlaying) {
-      // A swallowed lifecycle event may already have opened the cycle (and seen the system
-      // pause). willResignActive fires while the app is still on screen, so re-check now.
-      wasPlaying = isPlaying(currentVideo());
-      // The system pause that comes with leaving the foreground can land just before this
-      // call. Treat a pause from the last moment as part of the transition, not a user pause.
-      if (!wasPlaying && lastPauseAt && now - lastPauseAt <= TRANSITION_PAUSE_TOLERANCE_MS) {
-        wasPlaying = true;
-      }
+    hiddenAt = now;
+    wasPlaying = isPlaying(currentVideo());
+    if (!wasPlaying && lastPauseAt && now - lastPauseAt <= TRANSITION_PAUSE_TOLERANCE_MS) {
+      wasPlaying = true;
     }
-    if (wasPlaying) { startHealTimer(); }
+    inBackgroundCycle = true;
+    resumeAttempts = 0;
+    if (wasPlaying) { startHealTimer(); } else { stopHealTimer(); }
     log('debug', 'leaveForeground: playing=' + String(wasPlaying) + ' ' + stateText());
     return wasPlaying;
   };

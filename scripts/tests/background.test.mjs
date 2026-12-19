@@ -69,7 +69,7 @@ vm.runInThisContext(code, { filename: 'background.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.4.0'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.4.1'),
   'scriptInstalled posted'
 );
 const bg = window.__onlyuBg;
@@ -152,6 +152,7 @@ assert.equal(video.paused, false);
 // --- 7. paused-before-leave is never resumed -----------------------------------
 bg.enterForeground();
 video.paused = true;
+await sleep(1100); // a real pause well before leaving (outside the 1 s transition tolerance)
 assert.equal(bg.leaveForeground(), false, 'paused-before-leaving is not a playing snapshot');
 const callsBeforeIdle = video.playCalls;
 assert.equal(bg.resume(), false, 'paused-before-leaving is never resumed');
@@ -173,6 +174,24 @@ assert.equal(bg.resume(), false, 'resume() refuses after the window expired');
 assert.ok(logs().some((m) => m.includes('skip:window-expired')), 'expired attempt logged');
 await sleep(320);
 assert.equal(video.playCalls, callsBeforeLatePause, 'no play() attempts after the window');
+assert.equal(video.paused, true);
+
+// --- 8b. lock sequence observed on device: the system pause lands ~41 ms BEFORE
+//         willResignActive, while a stale (expired) cycle is still open --------------
+// Still in the expired cycle from test 8: hiddenAt is > 8 s old and the video is paused.
+bg.leaveForeground(); // willResignActive arrives right after the pause
+assert.equal(video.paused, true, 'video is still paused when leaveForeground runs');
+assert.ok(logs().some((m) => m.includes('leaveForeground: playing=true') && m.includes('elapsed=0')), 'fresh cycle tolerates a pause just before leaveForeground');
+assert.equal(bg.resume(), true, 'resume() plays in the fresh cycle');
+assert.equal(video.paused, false, 'audio restarted after the lock transition pause');
+assert.ok(logs().some((m) => m.includes('resume#1: play-called')), 'fresh cycle restarted attempt numbering');
+
+// --- 8c. a pause long before leaveForeground is a real user pause -------------------
+bg.enterForeground();
+video.paused = true;
+await sleep(1100);
+assert.equal(bg.leaveForeground(), false, 'paused 1.1 s before leaving is treated as a user pause');
+assert.equal(bg.resume(), false, 'user pause is not undone');
 assert.equal(video.paused, true);
 
 // --- 9. interruption resume plays a paused video regardless of the window ------

@@ -98,17 +98,19 @@ Use a `MutationObserver` on `document.documentElement` (childList + subtree, thr
 
 Goal: YouTube's page keeps playing when the app is backgrounded or the screen locks. Based on the technique in `Arthurdotself/Youtube-no-ads`, with a narrow resume window so that a user-initiated pause is respected.
 
-**Status (v0.4.0, Phase 3):** implemented as specified below; verified by `scripts/tests/background.test.mjs` (`scripts/test-scripts.sh`). Only the **top YouTube frame** is active; sub-frames (embeds/iframes) and non-YouTube hosts get only the `window.__onlyuBg = { version }` marker and `scriptInstalled`, so they cannot fight the main player or touch Google sign-in pages.
+**Status (v0.4.1, Phase 3):** implemented as specified below; verified by `scripts/tests/background.test.mjs` (`scripts/test-scripts.sh`). Only the **top YouTube frame** is active; sub-frames (embeds/iframes) and non-YouTube hosts get only the `window.__onlyuBg = { version }` marker and `scriptInstalled`, so they cannot fight the main player or touch Google sign-in pages.
 
 v0.3.0 (app v0.4.1) fix: v0.2.0 snapshotted `wasPlaying` only when a swallowed visibility event arrived, which could be after the system had already paused the video (recording "not playing"). Now Swift calls `leaveForeground()` on `willResignActive` while the app is still on screen and the video is still playing; swallowed events later in the same cycle keep that snapshot.
 
 v0.4.0 (app v0.4.2) fix: on device the v0.4.1 snapshot worked (`left foreground while playing`) but no `resume()` attempt succeeded. The transition window is now 8 s (any pause inside it is undone; pauses after it, e.g. from the lock screen later, are respected) and three independent paths undo a transition pause: the `pause` event net, a page-side `setInterval` self-heal started by `leaveForeground()` (every 250 ms while in the window and `wasPlaying`), and native `resume()` calls (immediate, then every 250 ms for 8 s). Every resume attempt and every `play()` promise outcome is logged through the bridge to diagnostics.
 
+v0.4.1 (app v0.4.3) fix: device logs (v0.4.2) showed the actual lock sequence — the system fires the `pause` event ~41 ms **before** `willResignActive` reaches JavaScript, and a stale cycle opened earlier by a swallowed `blur` had already expired. `leaveForeground()` then called `startCycle()`, saw the already-paused video and recorded `wasPlaying=false`; the tolerance check only ran in the other branch. Now `leaveForeground()` always opens a fresh cycle: `hiddenAt = now`, `wasPlaying = isPlaying(video)` or `true` if the last pause was within `TRANSITION_PAUSE_TOLERANCE_MS` (1000 ms) before the call.
+
 ### 2.1 What it does
 
 ```js
 window.__onlyuBg = {
-  version: "0.4.0",
+  version: "0.4.1",
   leaveForeground: function () { ... },     // native, on willResignActive (authoritative snapshot)
   enterForeground: function () { ... },     // native, on didBecomeActive
   resume: function () { ... },              // native, on didEnterBackground
