@@ -69,7 +69,7 @@ vm.runInThisContext(code, { filename: 'background.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.4.3'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.4.4'),
   'scriptInstalled posted'
 );
 const bg = window.__onlyuBg;
@@ -200,6 +200,34 @@ assert.equal(video.paused, true);
 assert.equal(bg.resumeAfterInterruption(), true, 'resumeAfterInterruption plays');
 assert.equal(video.paused, false);
 assert.equal(bg.resumeAfterInterruption(), false, 'no-op when already playing');
+
+// --- 9a. returning via Dynamic Island / Now Playing: the app-return transition pause ----
+// Device log v0.4.7: background audio playing, user taps the Now Playing card; iOS pauses the
+// media just before didBecomeActive, so the app opened paused. That pause must be undone.
+bg.enterForeground();
+video.paused = false;
+assert.equal(bg.leaveForeground(), true);
+await sleep(1250); // background playback continues past the 1 s transition window
+assert.equal(video.paused, false, 'still playing in the background');
+video.paused = true;
+firePause(); // app-return transition pause
+assert.equal(video.paused, true, 'pause after the transition window is not undone by the pause net');
+assert.equal(bg.enterForeground(), true);
+assert.equal(video.paused, false, 'enterForeground resumes the pause made as the app returned');
+assert.ok(logs().some((m) => m.includes('enterForeground: pause') && m.includes('resuming')), 'return-resume logged');
+
+// --- 9a-ii. a user pause made earlier (before tapping the card) stays paused -----------
+bg.enterForeground();
+video.paused = false;
+assert.equal(bg.leaveForeground(), true);
+await sleep(1200);
+video.paused = true;
+firePause(); // user pressed pause on the Lock Screen / Dynamic Island
+await sleep(650); // then taps the card to open the app
+const callsBeforeReturnPaused = video.playCalls;
+bg.enterForeground();
+assert.equal(video.paused, true, 'a user pause made before returning is NOT undone');
+assert.equal(video.playCalls, callsBeforeReturnPaused, 'no play() on return for a user pause');
 
 // --- 9b. foreground pause after returning from another app must stick ---------
 // Device log (v0.4.3): after enterForeground a swallowed blur opened a cycle, so the user's

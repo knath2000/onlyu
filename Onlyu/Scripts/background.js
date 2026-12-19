@@ -12,12 +12,15 @@
 //        b) a page-side interval started by leaveForeground() (every 250 ms),
 //        c) native resume() calls from BackgroundPlaybackKeeper (immediate, then every 250 ms).
 //      A pause after the window (e.g. from the lock screen later on) is respected.
-//   4. Native API on window.__onlyuBg: leaveForeground(), enterForeground(), resume(),
+//   4. Returning to the app: a pause landing just before enterForeground() (the Now Playing /
+//      Dynamic Island tap pauses media as the app activates) is undone if the video was
+//      playing in the background; a pause made earlier is respected.
+//   5. Native API on window.__onlyuBg: leaveForeground(), enterForeground(), resume(),
 //      isPlaying(), resumeAfterInterruption().
 (function () {
   'use strict';
 
-  var VERSION = '0.4.3';
+  var VERSION = '0.4.4';
 
   function post(payload) {
     try {
@@ -185,14 +188,34 @@
     return wasPlaying;
   };
 
+  // When the user taps the Now Playing item / Dynamic Island card to return to the app, iOS
+  // pauses the media as the app becomes active (device log: pause event ~immediately before
+  // didBecomeActive, 3.1 s after backgrounding). A pause that close to returning, while the
+  // video was playing in the background, is that transition pause — undo it. A pause made
+  // earlier (the user pressed pause on the Lock Screen / Dynamic Island, then opened the app)
+  // is older than this tolerance and stays paused.
+  var FOREGROUND_PAUSE_TOLERANCE_MS = 500;
+
   /** Called from Swift when the app becomes active again (or after a transient inactive state). */
   bg.enterForeground = function () {
-    stopHealTimer();
+    var now = Date.now();
     var wasCycle = inBackgroundCycle;
+    var video = wasCycle && wasPlaying ? currentVideo() : null;
+    var resumeOnReturn = !!(
+      video && video.paused && !video.ended &&
+      lastPauseAt && now - lastPauseAt <= FOREGROUND_PAUSE_TOLERANCE_MS
+    );
+    stopHealTimer();
     inBackgroundCycle = false;
     hiddenAt = 0;
     wasPlaying = false;
-    if (wasCycle) { log('debug', 'enterForeground: cycle reset'); }
+    if (resumeOnReturn) {
+      var played = tryPlay(video, 'enterForeground');
+      log('debug', 'enterForeground: pause ' + String(now - lastPauseAt) + ' ms before return -> ' +
+        (played ? 'resuming' : 'not resumed'));
+    } else if (wasCycle) {
+      log('debug', 'enterForeground: cycle reset');
+    }
     return true;
   };
 
