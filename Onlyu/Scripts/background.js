@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.1';
+  var VERSION = '0.4.2';
 
   function post(payload) {
     try {
@@ -158,14 +158,6 @@
     healTimer = setInterval(healTick, HEAL_INTERVAL_MS);
   }
 
-  function startCycle() {
-    hiddenAt = Date.now();
-    wasPlaying = isPlaying(currentVideo());
-    inBackgroundCycle = true;
-    resumeAttempts = 0;
-    return wasPlaying;
-  }
-
   /**
    * Called from Swift on willResignActiveNotification. This is the authoritative "was it
    * playing when the user left?" snapshot.
@@ -203,10 +195,13 @@
 
   // Swallow lifecycle events before YouTube's listeners see them. Capture phase on window
   // and document; registered at document start, so before any listener YouTube adds later.
+  //
+  // Swallowed events NEVER open or change a background cycle. WebKit fires blur /
+  // visibilitychange while the app is in the FOREGROUND too (e.g. right after returning from
+  // another app); letting those open a cycle made a normal foreground pause look like the
+  // background transition pause and auto-resume it for 8 s. Only leaveForeground() (native
+  // willResignActive) starts a cycle and only enterForeground() (native didBecomeActive) ends it.
   function swallow(event) {
-    if (!inBackgroundCycle) { startCycle(); }
-    // Within an ongoing cycle keep the snapshot from leaveForeground / cycle start:
-    // a later system pause must not turn wasPlaying into false.
     try { event.stopImmediatePropagation(); } catch (e) {}
   }
 

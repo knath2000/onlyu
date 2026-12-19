@@ -69,7 +69,7 @@ vm.runInThisContext(code, { filename: 'background.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.4.1'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.4.2'),
   'scriptInstalled posted'
 );
 const bg = window.__onlyuBg;
@@ -143,7 +143,8 @@ assert.ok(logs().some((m) => m.includes('resume#') && m.includes('play-called'))
 bg.enterForeground();
 video.paused = true;
 firePause(); // system pause event arrives while no cycle is active yet; records lastPauseAt
-fireSwallowed('blur'); // cycle opens with wasPlaying=false
+fireSwallowed('blur'); // swallowed event must not open a cycle on its own
+assert.equal(bg.resume(), false, 'swallowed blur while foreground does not open a cycle');
 assert.equal(bg.leaveForeground(), true, 'pause at the transition counts as the system pause');
 video.paused = true;
 assert.equal(bg.resume(), true, 'resume undoes it');
@@ -198,6 +199,25 @@ assert.equal(video.paused, true);
 assert.equal(bg.resumeAfterInterruption(), true, 'resumeAfterInterruption plays');
 assert.equal(video.paused, false);
 assert.equal(bg.resumeAfterInterruption(), false, 'no-op when already playing');
+
+// --- 9b. foreground pause after returning from another app must stick ---------
+// Device log (v0.4.3): after enterForeground a swallowed blur opened a cycle, so the user's
+// first pause attempts were auto-resumed for 8 s. Swallowed events must not do that.
+bg.enterForeground();
+video.paused = false;
+fireSwallowed('blur');
+fireSwallowed('visibilitychange');
+video.paused = true;
+const callsBeforeForegroundPause = video.playCalls;
+const logCountBeforeForegroundPause = logs().length;
+firePause();
+await sleep(350);
+assert.equal(video.paused, true, 'foreground pause after a swallowed event is NOT auto-resumed');
+assert.equal(video.playCalls, callsBeforeForegroundPause, 'no play() from pause net or self-heal');
+assert.equal(bg.resume(), false, 'native resume() is a no-op after return to foreground');
+await sleep(10);
+assert.ok(!logs().slice(logCountBeforeForegroundPause).some((m) => m.includes('pause during transition')), 'no transition-pause log for a foreground pause');
+assert.ok(!logs().slice(logCountBeforeForegroundPause).some((m) => m.includes('play-called') || m.includes('pause-net') || m.includes('self-heal')), 'no play() attempts logged for a foreground pause');
 
 // --- 10. passive in sub-frames / non-YouTube hosts ------------------------------
 bg.enterForeground();
