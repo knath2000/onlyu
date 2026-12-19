@@ -8,8 +8,8 @@ import WebKit
 ///  - on `willResignActive` (app still on screen) tells `background.js` to snapshot whether
 ///    the video was playing — the system pause that follows must not erase that fact;
 ///  - on `didEnterBackground` activates the `.playback` audio session, takes a background
-///    task and calls `window.__onlyuBg.resume()` immediately and then every 250 ms for up to
-///    8 s (background.js also runs its own page-side self-heal interval in that window);
+///    task and calls `window.__onlyuBg.resume()` immediately and then every 150 ms for about
+///    1 s (background.js also runs its own page-side self-heal interval in that window);
 ///  - on `didBecomeActive` tells `background.js` the background cycle is over;
 ///  - resumes playback after audio-session interruptions (calls, Siri, other audio apps)
 ///    when the system says `.shouldResume`.
@@ -22,9 +22,11 @@ final class BackgroundPlaybackKeeper {
     private static let resumeAfterInterruptionJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.resumeAfterInterruption && window.__onlyuBg.resumeAfterInterruption());}catch(e){return false;}})()"
 
     /// Background resume cadence: one attempt immediately on `didEnterBackground`, then one
-    /// every 250 ms until the 8 s transition window in background.js has passed.
-    private static let resumeInterval: Duration = .milliseconds(250)
-    private static let resumeAttempts = 33
+    /// every 150 ms until the 1 s transition window in background.js has passed. Keeping this
+    /// window short means a pause from Dynamic Island / Control Center right after
+    /// backgrounding is respected on the first press.
+    private static let resumeInterval: Duration = .milliseconds(150)
+    private static let resumeAttempts = 8
 
     private let webView: WKWebView
     private let diagnostics: DiagnosticsStore
@@ -247,7 +249,7 @@ final class BackgroundPlaybackKeeper {
             if let label {
                 Log.background.error("\(label, privacy: .public) evaluate failed: \(message, privacy: .public)")
                 let attempt = Int(label.dropFirst("resume#".count)) ?? 0
-                if attempt <= 3 || attempt % 8 == 0 {
+                if attempt <= 3 {
                     diagnostics.appendLog(
                         script: "background",
                         level: "warn",

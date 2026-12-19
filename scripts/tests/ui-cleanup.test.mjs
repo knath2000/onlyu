@@ -90,7 +90,9 @@ class FakeMedia {
 globalThis.HTMLMediaElement = FakeMedia;
 const originalPlay = FakeMedia.prototype.play;
 
-const mainVideo = new FakeMedia({ main: true, inMain: true });
+// The watch-page player sits in #movie_player, which on mobile is nested inside the same
+// renderer tags used by feed items (device log 15:21:21 wrongly blocked it in v0.6.0).
+const mainVideo = new FakeMedia({ main: true, inMain: true, previewContainer: true });
 const shortsVideo = new FakeMedia({ inMain: true });
 const thumbVideo = new FakeMedia();
 // Feed scroll preview: wrapped in .html5-video-player AND inside a feed thumbnail container.
@@ -146,7 +148,7 @@ vm.runInThisContext(code, { filename: 'ui-cleanup.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'ui-cleanup' && m.version === '0.6.0'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'ui-cleanup' && m.version === '0.6.1'),
   'scriptInstalled posted'
 );
 assert.equal(styles.length, 1, 'style injected once');

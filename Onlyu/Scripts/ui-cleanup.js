@@ -16,7 +16,7 @@
 //         .html5-video-player wrapper no longer counts as the main player.
 (function () {
   'use strict';
-  var VERSION = '0.6.0';
+  var VERSION = '0.6.1';
   if (window.__onlyuCleanup) { return; }
   window.__onlyuCleanup = { version: VERSION };
 
@@ -161,7 +161,8 @@
   // also carries the miniplayer) and the Shorts player. A generic `.html5-video-player`
   // wrapper is NOT enough — YouTube wraps inline thumbnail previews in the same class.
   var MAIN_PLAYER_SELECTOR = '#movie_player, #shorts-player, ytm-shorts-player, ytd-shorts-player, ytd-reel-player, ytd-reel-video-renderer, ytm-reel-video-renderer';
-  // Anything inside these is a thumbnail / inline preview, never the main player.
+  // Kept for documentation/debugging: these tags wrap feed thumbnails. They are NOT used as
+  // an exclusion list for the main player (see isMainPlayerVideo).
   var PREVIEW_CONTAINER_SELECTOR = [
     'ytd-video-preview', '.ytd-video-preview', '#video-preview-container', '.video-preview-container',
     'ytd-moving-thumbnail-renderer', '.ytd-moving-thumbnail-renderer', 'yt-thumbnail-view-model',
@@ -181,7 +182,10 @@
 
   function isMainPlayerVideo(video) {
     try {
-      if (video.closest && video.closest(PREVIEW_CONTAINER_SELECTOR)) { return false; }
+      // Whitelist only: on m.youtube.com the watch page mounts #movie_player inside the same
+      // renderer tags that also hold feed thumbnails, so a blacklist/exclusion check here
+      // wrongly blocked the real player (device log 15:21:21). Inline previews use a
+      // separate .html5-video-player box that is NOT #movie_player.
       return !!(video.closest && video.closest(MAIN_PLAYER_SELECTOR));
     } catch (e) {
       return true; // when in doubt, do not touch the element

@@ -1,6 +1,6 @@
 // Node harness for Onlyu/Scripts/background.js (docs/USERSCRIPTS.md §2).
 // Run: node scripts/tests/background.test.mjs Onlyu/Scripts/background.js
-// Takes ~9 s because it exercises the real 8 s transition window.
+// Takes ~5 s because it exercises the real 1 s transition window.
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
@@ -69,7 +69,7 @@ vm.runInThisContext(code, { filename: 'background.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.4.2'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.4.3'),
   'scriptInstalled posted'
 );
 const bg = window.__onlyuBg;
@@ -162,17 +162,18 @@ assert.equal(video.paused, true, 'self-heal leaves a paused-before-leave video a
 assert.equal(video.playCalls, callsBeforeIdle);
 assert.ok(logs().some((m) => m.includes('left foreground (not playing') === false)); // JS text differs: playing=false
 
-// --- 8. a user pause after the 8 s window is respected -------------------------
+// --- 8. a user pause after the 1 s window is respected -------------------------
 bg.enterForeground();
 video.paused = false;
 assert.equal(bg.leaveForeground(), true);
-await sleep(8250);
+await sleep(1300);
 video.paused = true;
 const callsBeforeLatePause = video.playCalls;
 firePause();
 assert.equal(video.paused, true, 'pause after the window is not overridden by the pause net');
 assert.equal(bg.resume(), false, 'resume() refuses after the window expired');
 assert.ok(logs().some((m) => m.includes('skip:window-expired')), 'expired attempt logged');
+assert.ok(logs().some((m) => m.includes('pause after transition window')), 'late pause classified as user pause');
 await sleep(320);
 assert.equal(video.playCalls, callsBeforeLatePause, 'no play() attempts after the window');
 assert.equal(video.paused, true);

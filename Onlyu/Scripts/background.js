@@ -6,7 +6,7 @@
 //   1. Visibility spoof: the page always believes it is visible and focused.
 //   2. Background cycle: Swift calls leaveForeground() from willResignActiveNotification —
 //      while the video is still on screen — which snapshots whether it was playing.
-//   3. Transition window: for 8 s after leaving the foreground, a pause is treated as the
+//   3. Transition window: for 1 s before/after leaving the foreground, a pause is treated as the
 //      system / page reacting to the app leaving and is undone by three independent paths:
 //        a) the pause event listener (immediate),
 //        b) a page-side interval started by leaveForeground() (every 250 ms),
@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.2';
+  var VERSION = '0.4.3';
 
   function post(payload) {
     try {
@@ -50,8 +50,11 @@
     return;
   }
 
-  var TRANSITION_WINDOW_MS = 8000;          // pauses within 8 s of leaving the foreground are undone
-  var TRANSITION_PAUSE_TOLERANCE_MS = 1000; // a pause this close BEFORE leaveForeground is the system's own transition pause
+  // On device the system transition pause lands within ~60 ms of willResignActive (before or
+  // after). Anything paused more than 1 s after leaving the foreground is a user pause (e.g.
+  // from Dynamic Island / Control Center) and must stick on the first press.
+  var TRANSITION_WINDOW_MS = 1000;          // pauses within 1 s AFTER leaving the foreground are undone
+  var TRANSITION_PAUSE_TOLERANCE_MS = 1000; // a pause within 1 s BEFORE leaveForeground is the system's transition pause
   var HEAL_INTERVAL_MS = 250;               // page-side self-heal cadence during the window
 
   var inBackgroundCycle = false;
@@ -227,7 +230,11 @@
       if (!inBackgroundCycle || !wasPlaying) { return; }
       var elapsed = lastPauseAt - hiddenAt;
       log('debug', 'pause during transition elapsed=' + String(elapsed) + ' ' + stateText());
-      if (elapsed > TRANSITION_WINDOW_MS) { return; }
+      if (elapsed > TRANSITION_WINDOW_MS) {
+        log('debug', 'pause after transition window -> treated as user pause');
+        stopHealTimer();
+        return;
+      }
 
       tryPlay(target, 'pause-net');
     }, true);
@@ -240,8 +247,8 @@
   // ===========================================================================
 
   /**
-   * Called from Swift on didEnterBackgroundNotification (immediately, then every 250 ms for
-   * up to 8 s). Only undoes a pause that belongs to the foreground→background transition;
+   * Called from Swift on didEnterBackgroundNotification (immediately, then every 150 ms for
+   * about 1 s). Only undoes a pause that belongs to the foreground→background transition;
    * a later user pause is respected.
    * Returns true when a play() call was issued. Every attempt is logged for diagnostics so a
    * failed background resume can be diagnosed from the diagnostics sheet.
