@@ -67,26 +67,56 @@ class FakeMedia {
     this.nativePlayCalls = 0;
     this.pauseCalls = 0;
     this.attrs = {};
+    this.srcObject = null;
     this._main = !!opts.main;
     this._inMain = !!opts.inMain;
+    this._html5Wrapper = !!opts.html5Wrapper;
+    this._previewContainer = !!opts.previewContainer;
     this.classList = { contains: (name) => this._main && name === 'html5-main-video' };
   }
   getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
   setAttribute(name, value) { this.attrs[name] = String(value); }
   removeAttribute(name) { delete this.attrs[name]; }
-  closest() { return this._inMain ? {} : null; }
+  closest(selector) {
+    if (this._previewContainer && /video-preview-container|ytm-video-with-context-renderer/.test(selector)) return {};
+    if (this._inMain && /#movie_player|#shorts-player/.test(selector)) return {};
+    if (this._html5Wrapper && /(^|, )\.html5-video-player/.test(selector)) return {};
+    return null;
+  }
   play() { this.nativePlayCalls += 1; this.paused = false; return Promise.resolve('native'); }
   pause() { this.pauseCalls += 1; this.paused = true; }
+  load() {}
 }
 globalThis.HTMLMediaElement = FakeMedia;
 const originalPlay = FakeMedia.prototype.play;
 
-const mainVideo = new FakeMedia({ main: true });
+const mainVideo = new FakeMedia({ main: true, inMain: true });
 const shortsVideo = new FakeMedia({ inMain: true });
 const thumbVideo = new FakeMedia();
+// Feed scroll preview: wrapped in .html5-video-player AND inside a feed thumbnail container.
+const inlinePreview = new FakeMedia({ html5Wrapper: true, previewContainer: true });
 const sneakyThumb = new FakeMedia();
 sneakyThumb.currentTime = 12;
-const videos = [mainVideo, shortsVideo, thumbVideo, sneakyThumb];
+const videos = [mainVideo, shortsVideo, thumbVideo, inlinePreview, sneakyThumb];
+
+// --- fake animated-WebP thumbnail and a static thumbnail ------------------------
+function makeImg(src) {
+  const attrs = { src };
+  const img = {
+    tagName: 'IMG',
+    attrs,
+    parentElement: null,
+    get src() { return attrs.src || ''; },
+    getAttribute(name) { return name in attrs ? attrs[name] : null; },
+    setAttribute(name, value) { attrs[name] = String(value); },
+    removeAttribute(name) { delete attrs[name]; },
+  };
+  img.currentSrc = src;
+  return img;
+}
+const animatedImg = makeImg('https://i.ytimg.com/an_webp/dQw4w9WgXcQ/mqdefault_6s.webp?du=3000&sqp=abc');
+const staticImg = makeImg('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
+const images = [animatedImg, staticImg];
 
 const docListeners = {};
 const styles = [];
@@ -99,7 +129,12 @@ globalThis.document = {
   head: { appendChild(node) { styles.push(node); } },
   getElementById(id) { return styles.find((s) => s.id === id) || null; },
   createElement(tag) { return { tagName: tag.toUpperCase() }; },
-  querySelectorAll(selector) { return selector === 'video' ? videos : candidates; },
+  querySelectorAll(selector) {
+    if (selector === 'video') return videos;
+    if (selector === 'img') return images;
+    if (selector.includes('an_webp')) return [animatedImg];
+    return candidates;
+  },
   addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
 };
 globalThis.MutationObserver = class { observe() {} };
@@ -111,7 +146,7 @@ vm.runInThisContext(code, { filename: 'ui-cleanup.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'ui-cleanup' && m.version === '0.5.0'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'ui-cleanup' && m.version === '0.6.0'),
   'scriptInstalled posted'
 );
 assert.equal(styles.length, 1, 'style injected once');
@@ -143,9 +178,24 @@ assert.equal(thumbVideo.autoplay, false, 'preview autoplay disabled');
 assert.equal(thumbVideo.getAttribute('autoplay'), null, 'preview autoplay attribute removed');
 assert.equal(thumbVideo.muted, true, 'preview muted');
 assert.equal(sneakyThumb.currentTime, 0, 'preview reset to first frame');
+assert.equal(inlinePreview.getAttribute('data-onlyu-preview'), '1', 'inline preview inside .html5-video-player and a feed item is blocked');
+assert.equal(inlinePreview.autoplay, false, 'inline preview autoplay disabled');
 assert.equal(mainVideo.getAttribute('data-onlyu-preview'), null, 'main player video untouched');
 assert.equal(shortsVideo.getAttribute('data-onlyu-preview'), null, 'Shorts player video untouched');
 assert.equal(mainVideo.autoplay, true, 'main player autoplay flag untouched');
+
+// 1b. A preview play() inside .html5-video-player is refused too.
+await inlinePreview.play();
+assert.equal(inlinePreview.nativePlayCalls, 0, 'inline preview play() refused even inside .html5-video-player');
+assert.equal(inlinePreview.paused, true, 'inline preview stays paused');
+
+// 1c. Animated WebP/AVIF thumbnails are swapped to the static thumbnail for the same id.
+assert.equal(animatedImg.getAttribute('src'), 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg', 'animated thumbnail replaced by static thumbnail');
+assert.equal(animatedImg.getAttribute('data-onlyu-preview'), '1', 'animated thumbnail marked');
+assert.equal(staticImg.getAttribute('src'), 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg', 'static thumbnail left alone');
+assert.equal(staticImg.getAttribute('data-onlyu-preview'), null, 'static thumbnail not marked');
+assert.ok(messages.some((m) => m.type === 'log' && m.script === 'ui-cleanup' && /froze animated thumbnail/.test(m.message)), 'frozen animated thumbnail logged');
+assert.ok(messages.some((m) => m.type === 'log' && m.script === 'ui-cleanup' && /blocked preview video/.test(m.message)), 'blocked preview video logged');
 
 // 2. play() on a preview is refused synchronously (never reaches the native play()).
 await thumbVideo.play();

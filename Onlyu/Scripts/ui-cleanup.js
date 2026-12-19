@@ -10,14 +10,27 @@
 // v0.5.0: never let thumbnails / feed previews play video. Only the main player's video may
 //         play; every other <video> is refused synchronously, paused on a play event, and
 //         swept back to a paused first frame.
+// v0.6.0: the home-feed scroll preview also uses animated WebP/AVIF thumbnails
+//         (i.ytimg.com/an_webp/<id>/..., an_avif, video-preview) and preview videos wrapped in
+//         a generic .html5-video-player box. Those are frozen to the static thumbnail and a
+//         .html5-video-player wrapper no longer counts as the main player.
 (function () {
   'use strict';
-  var VERSION = '0.5.0';
+  var VERSION = '0.6.0';
   if (window.__onlyuCleanup) { return; }
   window.__onlyuCleanup = { version: VERSION };
 
   var STYLE_ID = 'onlyu-cleanup-style';
   var HIDDEN_ATTR = 'data-onlyu-hidden';
+
+  function log(level, message) {
+    try {
+      var handlers = window.webkit && window.webkit.messageHandlers;
+      if (handlers && handlers.onlyu) {
+        handlers.onlyu.postMessage({ type: 'log', script: 'ui-cleanup', level: level, message: String(message).slice(0, 500) });
+      }
+    } catch (e) { /* bridge unavailable: never break the page */ }
+  }
 
   // Candidate selectors collected from YouTube's mobile web builds. Verify and prune them
   // on the device with Safari Web Inspector (docs/SETUP.md#debugging-with-web-inspector).
@@ -141,21 +154,54 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Thumbnail / preview video guard
+  // Thumbnail / preview media guard
   // ---------------------------------------------------------------------------
 
-  // Containers that legitimately play video: the watch-page main player (also carries the
-  // miniplayer) and the Shorts player. Anything else is a thumbnail / inline preview.
-  var MAIN_PLAYER_SELECTOR = '#movie_player, .html5-video-player, #shorts-player, ytm-shorts-player, ytd-reel-video-renderer';
+  // Containers that legitimately play video: the watch-page main player (the same element
+  // also carries the miniplayer) and the Shorts player. A generic `.html5-video-player`
+  // wrapper is NOT enough — YouTube wraps inline thumbnail previews in the same class.
+  var MAIN_PLAYER_SELECTOR = '#movie_player, #shorts-player, ytm-shorts-player, ytd-shorts-player, ytd-reel-player, ytd-reel-video-renderer, ytm-reel-video-renderer';
+  // Anything inside these is a thumbnail / inline preview, never the main player.
+  var PREVIEW_CONTAINER_SELECTOR = [
+    'ytd-video-preview', '.ytd-video-preview', '#video-preview-container', '.video-preview-container',
+    'ytd-moving-thumbnail-renderer', '.ytd-moving-thumbnail-renderer', 'yt-thumbnail-view-model',
+    'yt-thumbnail', 'ytm-thumbnail', 'ytd-thumbnail', 'ytm-media-item', 'ytm-video-with-context-renderer',
+    'ytm-compact-video-renderer', 'ytm-video-renderer', 'ytm-shorts-lockup-view-model', 'ytd-reel-item-renderer',
+    'ytd-rich-item-renderer', 'ytd-video-renderer', 'ytd-grid-video-renderer', 'ytd-playlist-video-renderer',
+    'yt-lockup-view-model', 'ytd-channel-video-player-renderer', '#c4-player', 'ytm-watch-card-hero-video-renderer'
+  ].join(', ');
   var PREVIEW_ATTR = 'data-onlyu-preview';
+  var PREVIEW_SRC_SELECTOR = [
+    'img[src*="an_webp"]', 'img[src*="an_avif"]', 'img[src*="video-preview"]', 'img[src*="an_gif"]',
+    'img[srcset*="an_webp"]', 'img[srcset*="an_avif"]', 'img[srcset*="video-preview"]',
+    'source[src*="an_webp"]', 'source[src*="an_avif"]', 'source[src*="video-preview"]',
+    'video[src*="an_webp"]', 'video[src*="an_avif"]', 'video[src*="video-preview"]'
+  ].join(', ');
+  var ANIMATED_SRC_RE = /(?:an_webp|an_avif|an_gif|video-preview)\/([A-Za-z0-9_-]{11})\//;
 
   function isMainPlayerVideo(video) {
     try {
-      if (video.classList && video.classList.contains('html5-main-video')) { return true; }
+      if (video.closest && video.closest(PREVIEW_CONTAINER_SELECTOR)) { return false; }
       return !!(video.closest && video.closest(MAIN_PLAYER_SELECTOR));
     } catch (e) {
       return true; // when in doubt, do not touch the element
     }
+  }
+
+  function domPath(el) {
+    var parts = [];
+    var node = el;
+    for (var depth = 0; depth < 4 && node && node.tagName; depth++) {
+      var name = String(node.tagName).toLowerCase();
+      if (node.id) { name += '#' + node.id; }
+      var cls = '';
+      try { cls = (node.getAttribute && node.getAttribute('class')) || ''; } catch (e) {}
+      var first = cls.split(/\s+/)[0];
+      if (first) { name += '.' + first; }
+      parts.push(name);
+      node = node.parentElement;
+    }
+    return parts.join(' < ');
   }
 
   function stopThumbnailVideo(video) {
@@ -168,18 +214,82 @@
       if (video.loop) { video.loop = false; }
       if (!video.muted) { video.muted = true; }
       if (video.currentTime > 0.05) { try { video.currentTime = 0; } catch (e) {} }
+      try { if (video.srcObject) { video.srcObject = null; } } catch (e) {}
       if (video.getAttribute && video.getAttribute(PREVIEW_ATTR) !== '1') {
         video.setAttribute(PREVIEW_ATTR, '1');
+        log('debug', 'blocked preview video: ' + domPath(video));
+      }
+    } catch (e) {}
+  }
+
+  // Animated WebP/AVIF/gif "moving thumbnails" (i.ytimg.com/an_webp/<id>/...): replace the
+  // animation with the regular static thumbnail for the same video id.
+  function staticThumbURL(url) {
+    var match = ANIMATED_SRC_RE.exec(url || '');
+    if (!match) { return null; }
+    return 'https://i.ytimg.com/vi/' + match[1] + '/hqdefault.jpg';
+  }
+
+  function freezeAnimatedElement(el) {
+    if (!el || !el.tagName) { return; }
+    var tag = String(el.tagName).toUpperCase();
+    if (tag === 'SOURCE') {
+      var parent = el.parentElement;
+      try { el.removeAttribute('src'); el.removeAttribute('srcset'); } catch (e) {}
+      if (parent) { freezeAnimatedElement(parent); }
+      return;
+    }
+    if (tag !== 'IMG' && tag !== 'VIDEO') { return; }
+    var candidate = '';
+    try { candidate = el.getAttribute('src') || ''; } catch (e) {}
+    if (!ANIMATED_SRC_RE.test(candidate)) {
+      try { candidate = el.getAttribute('srcset') || ''; } catch (e) { candidate = ''; }
+    }
+    if (!ANIMATED_SRC_RE.test(candidate)) { return; }
+    var staticUrl = staticThumbURL(candidate);
+    if (!staticUrl) { return; }
+    try {
+      if (tag === 'IMG') {
+        el.removeAttribute('srcset');
+        el.setAttribute('src', staticUrl);
+        if (el.getAttribute(PREVIEW_ATTR) !== '1') {
+          el.setAttribute(PREVIEW_ATTR, '1');
+          log('debug', 'froze animated thumbnail: ' + domPath(el));
+        }
+      } else {
+        // A <video> whose source is an animated thumbnail: stop it and swap to the still image.
+        try { el.pause(); } catch (e) {}
+        el.removeAttribute('autoplay');
+        el.removeAttribute('src');
+        try { el.load(); } catch (e) {}
+        if (el.getAttribute(PREVIEW_ATTR) !== '1') {
+          el.setAttribute(PREVIEW_ATTR, '1');
+          log('debug', 'stopped animated-thumbnail video: ' + domPath(el));
+        }
       }
     } catch (e) {}
   }
 
   function stopThumbnailVideos() {
     if (!isYouTubeHost() || !document.querySelectorAll) { return; }
-    var nodes;
-    try { nodes = document.querySelectorAll('video'); } catch (e) { return; }
-    for (var i = 0; i < nodes.length; i++) {
-      stopThumbnailVideo(nodes[i]);
+    var videos;
+    try { videos = document.querySelectorAll('video'); } catch (e) { videos = []; }
+    for (var i = 0; i < videos.length; i++) {
+      stopThumbnailVideo(videos[i]);
+    }
+    var animated;
+    try { animated = document.querySelectorAll(PREVIEW_SRC_SELECTOR); } catch (e) { animated = []; }
+    for (var j = 0; j < animated.length; j++) {
+      freezeAnimatedElement(animated[j]);
+    }
+    // Guard currentSrc as well: srcset selection can differ from the src attribute.
+    var images;
+    try { images = document.querySelectorAll('img'); } catch (e) { images = []; }
+    for (var k = 0; k < images.length; k++) {
+      var img = images[k];
+      var current = '';
+      try { current = (img.currentSrc || img.src || ''); } catch (e) { current = ''; }
+      if (current && ANIMATED_SRC_RE.test(current)) { freezeAnimatedElement(img); }
     }
   }
 
@@ -230,7 +340,7 @@
       if (!document.documentElement.hasAttribute('dark')) { applyDark(); }
       scheduleSweep();
     });
-    observer.observe(root, { attributes: true, attributeFilter: ['dark'] });
+    observer.observe(root, { attributes: true, attributeFilter: ['dark', 'src', 'srcset'] });
     observer.observe(root, { childList: true, subtree: true });
   } catch (e) {}
 
