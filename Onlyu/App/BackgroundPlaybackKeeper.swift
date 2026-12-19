@@ -9,7 +9,9 @@ import WebKit
 ///    the video was playing — the system pause that follows must not erase that fact;
 ///  - on `didEnterBackground` activates the `.playback` audio session, takes a background
 ///    task and calls `window.__onlyuBg.resume()` immediately and then every 150 ms for about
-///    1 s (background.js also runs its own page-side self-heal interval in that window);
+///    1 s (background.js also runs its own page-side self-heal interval in that window); the
+///    background task itself is held until the app returns to the foreground (or ~30 s) so
+///    WebKit can establish background audio before the app is suspended;
 ///  - on `didBecomeActive` tells `background.js` the background cycle is over;
 ///  - resumes playback after audio-session interruptions (calls, Siri, other audio apps)
 ///    when the system says `.shouldResume`.
@@ -28,12 +30,22 @@ final class BackgroundPlaybackKeeper {
     private static let resumeInterval: Duration = .milliseconds(150)
     private static let resumeAttempts = 8
 
+    /// How long the background task is held after backgrounding (independent of the 1 s resume
+    /// window). Ending the task ~1 s after backgrounding let iOS suspend the app before
+    /// WebKit's background audio was established: the video stayed `paused=false` in JS (so
+    /// resume attempts reported success) while audio went silent. Holding the task for the
+    /// whole ~30 s the system grants gives background audio time to take over; after that the
+    /// `audio` background mode keeps the app running while media plays. The task is ended as
+    /// soon as the app returns to the foreground, or by the expiration handler.
+    private static let backgroundTaskTimeLimitSeconds = 28
+
     private let webView: WKWebView
     private let diagnostics: DiagnosticsStore
 
     private var observers: [NSObjectProtocol] = []
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var resumeTask: Task<Void, Never>?
+    private var taskExpiryTask: Task<Void, Never>?
     private var wasPlayingAtInterruption = false
 
     init(webView: WKWebView, diagnostics: DiagnosticsStore) {
@@ -106,6 +118,8 @@ final class BackgroundPlaybackKeeper {
 
     /** Fires when the app is interactive again, or after a transient inactive state (Control Center). */
     private func handleDidBecomeActive() {
+        endBackgroundTask()
+        PlaybackAudioSession.activate()
         Task { [weak self] in
             guard let self else { return }
             _ = await self.evaluateBool(Self.enterForegroundJS)
@@ -135,6 +149,10 @@ final class BackgroundPlaybackKeeper {
                     }
                 }
                 guard let self, !Task.isCancelled else { return }
+                if attempt == 1 {
+                    // Make sure the audio session is active right before WebKit is asked to play.
+                    PlaybackAudioSession.activate()
+                }
                 let result = await self.evaluateBoolReportingErrors(Self.resumeJS, label: "resume#\(attempt)")
                 if result.value {
                     Log.background.debug("background resume#\(attempt) -> true")
@@ -148,7 +166,24 @@ final class BackgroundPlaybackKeeper {
                     }
                 }
             }
-            self?.endBackgroundTask()
+            // Deliberately do NOT end the background task here: it is held until the app
+            // returns (willEnterForeground) or the system expires it (~30 s), so WebKit has
+            // time to hand audio over to background playback before the app can be suspended.
+        }
+
+        // Safety net: end the background task shortly before the system's own limit if the app
+        // somehow never receives willEnterForeground. The system's expiration handler also
+        // ends it.
+        taskExpiryTask?.cancel()
+        taskExpiryTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(Self.backgroundTaskTimeLimitSeconds))
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            Log.background.info("background task time limit reached")
+            self.endBackgroundTask()
         }
     }
 
@@ -168,6 +203,7 @@ final class BackgroundPlaybackKeeper {
         switch type {
         case .began:
             Log.background.info("audio interruption began")
+            diagnostics.appendLog(script: "background", level: "info", message: "audio interruption began")
             Task { [weak self] in
                 guard let self else { return }
                 let playing = await self.evaluateBool(Self.isPlayingJS)
@@ -180,6 +216,11 @@ final class BackgroundPlaybackKeeper {
             let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
             let shouldResume = options.contains(.shouldResume)
             Log.background.info("audio interruption ended; shouldResume=\(shouldResume, privacy: .public)")
+            diagnostics.appendLog(
+                script: "background",
+                level: "info",
+                message: "audio interruption ended; shouldResume=\(shouldResume)"
+            )
 
             let resume = wasPlayingAtInterruption
             wasPlayingAtInterruption = false
@@ -225,6 +266,8 @@ final class BackgroundPlaybackKeeper {
     private func endBackgroundTask() {
         resumeTask?.cancel()
         resumeTask = nil
+        taskExpiryTask?.cancel()
+        taskExpiryTask = nil
         guard backgroundTask != .invalid else { return }
         let task = backgroundTask
         backgroundTask = .invalid
