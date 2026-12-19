@@ -65,6 +65,8 @@ These settings live in `Onlyu/Web/WebViewConfigurationBuilder.swift`. Do not cha
 | Custom `WKURLSchemeHandler` | none | WKWebView cannot intercept `https`; ad blocking happens in JS + content rules instead |
 | Injected JS content world | page world (default) | Hooks must patch the page's own `fetch`, `JSON`, and `ytInitialPlayerResponse` |
 
+**Layout / safe areas (v0.3.1).** `ContentView` lays the web view out inside the top safe area and ignores only the bottom and horizontal edges (`.ignoresSafeArea(.container, edges: [.bottom, .horizontal])`), with a full-screen black background behind the status bar. YouTube's mobile page assumes browser chrome sits below the status bar and does not pad its own header, so starting the web view below the top inset is what keeps YouTube's search row, menus and back button below the status bar / Dynamic Island like the native app. Because the web view no longer extends under the status bar, `scrollView.contentInsetAdjustmentBehavior` stays `.never`.
+
 ## 4. Injected script modules
 
 Scripts are plain `.js` files in `Onlyu/Scripts/`, copied into the bundle as resources, and turned into `WKUserScript`s by `ScriptLoader` in this fixed order:

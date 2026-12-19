@@ -12,7 +12,7 @@ Onlyu does not rebuild YouTube. It wraps YouTube's own mobile web client (`m.you
 | --- | --- | --- |
 | 0 | Workspace, docs, compiling skeleton | ✅ done |
 | 1 | Browser shell & sign-in | 🟡 v0.2.0 installed & launching on the iPhone — sign-in flow verification pending |
-| 2 | Ad blocking | 🟡 v0.3.0 installed on the iPhone (home feed renders ad-free) — playback ad checks pending |
+| 2 | Ad blocking | 🟡 v0.3.1 installed on the iPhone (header below status bar; home feed renders ad-free) — playback ad checks pending |
 | 3 | Background play | ⬜ next |
 | 3 | Background play | ⬜ |
 | 4 | Fullscreen & Picture-in-Picture | ⬜ |

@@ -77,8 +77,9 @@ Implemented in code:
 - [x] `Features/DiagnosticsStore.swift` + `Support/Log.swift`: records installed script versions and install counts, content-rule state and rule count, page loads, current/last-navigation URLs, stats, recent logs; mirrors everything to `os_log` (`com.knath88.onlyu` categories)
 - [x] Hidden diagnostics entry point: three-finger double tap on the web view → `BrowserModel.isDiagnosticsPresented` → `DiagnosticsView` sheet (app version, content rules, scripts, stats, navigation, recent logs, Copy diagnostics, Reload); does not block YouTube's own gestures
 - [x] `ui-cleanup.js` v0.2.0 (first rules): hide "Open in YouTube app" smart banners/interstitials and app-promo shelves/mealbar promos; force dark theme (`<html dark>`, color-scheme) scoped to YouTube hosts only; re-applied on SPA navigation and attribute rewrites
-- [x] Native polish: black background (no white flash), `overrideUserInterfaceStyle = .dark`, swipe-back gesture, `contentInsetAdjustmentBehavior = .never` with edge-to-edge layout and YouTube's own safe-area handling, portrait + landscape orientations, light status bar via dark appearance, no app-specific tab bar or chrome
-- [x] Version bumped to 0.2.0 (2)
+- [x] Native polish: black background (no white flash), `overrideUserInterfaceStyle = .dark`, swipe-back gesture, portrait + landscape orientations, light status bar via dark appearance, no app-specific tab bar or chrome
+- [x] Header below the status bar (v0.3.1): the web view respects the top safe area, so YouTube's search row, menus and back button are pushed down below the status bar / Dynamic Island like the native app; bottom and horizontal edges stay edge-to-edge so the web tab bar and landscape content are not boxed in (black background behind the status bar). Verified on device by screenshot.
+- [x] Version bumped to 0.2.0 (2); layout fix in 0.3.1 (4)
 
 Device status (2026-12-19): v0.2.0 (2) signed with the Personal Team, installed and launched on Kayla's iPhone. Screenshot after launch shows `m.youtube.com` home rendering in dark mode with no "Open in YouTube app" banner, and the app process stays running.
 
