@@ -20,7 +20,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.4';
+  var VERSION = '0.4.5';
 
   function post(payload) {
     try {
@@ -54,16 +54,26 @@
   }
 
   // On device the system transition pause lands within ~60 ms of willResignActive (before or
-  // after). Anything paused more than 1 s after leaving the foreground is a user pause (e.g.
-  // from Dynamic Island / Control Center) and must stick on the first press.
-  var TRANSITION_WINDOW_MS = 1000;          // pauses within 1 s AFTER leaving the foreground are undone
-  var TRANSITION_PAUSE_TOLERANCE_MS = 1000; // a pause within 1 s BEFORE leaveForeground is the system's transition pause
+  // after) on a quick lock / fast swipe. A slow home-indicator swipe can take longer: the
+  // system pauses the media when the gesture is recognised and willResignActive reaches the
+  // page up to ~1.5 s later (device log 15:29:33: pauseDelta=-1393). So a pause before
+  // leaveForeground is the system's transition pause when it is within 1 s unconditionally,
+  // or within SLOW_TRANSITION_TOLERANCE_MS and NOT caused by an in-page tap/click/key (the
+  // home-indicator swipe is a system gesture and never reaches the page). Anything paused
+  // more than 1 s AFTER leaving the foreground is a user pause (Dynamic Island / Control
+  // Center / lock screen) and must stick on the first press.
+  var TRANSITION_WINDOW_MS = 1000;             // pauses within 1 s AFTER leaving the foreground are undone
+  var TRANSITION_PAUSE_TOLERANCE_MS = 1000;    // a pause within 1 s BEFORE leaveForeground is always the system's pause
+  var SLOW_TRANSITION_TOLERANCE_MS = 3500;     // slow swipe: pause may precede willResignActive by up to ~3.5 s
+  var USER_INTERACTION_LOOKBACK_MS = 1200;     // an in-page tap/click this close before the pause marks it user-initiated
+
+  var lastPauseAt = 0;
+  var lastInteractionAt = 0;
   var HEAL_INTERVAL_MS = 250;               // page-side self-heal cadence during the window
 
   var inBackgroundCycle = false;
   var hiddenAt = 0;
   var wasPlaying = false;
-  var lastPauseAt = 0;
   var healTimer = null;
   var resumeAttempts = 0;
 
@@ -169,22 +179,26 @@
    * playing when the user left?" snapshot.
    *
    * Every call opens a FRESH cycle. iOS fires a pause event just before the app's
-   * willResignActive handler reaches JavaScript (observed: 41 ms before on device), so a
-   * pause that landed a short time before this call is the system's transition pause, not a
-   * user pause. Without this a stale cycle opened earlier by a swallowed blur would also make
+   * willResignActive handler reaches JavaScript (observed: 41 ms before on a fast swipe,
+   * ~1.4 s before on a slow home-indicator swipe), so a system pause that landed a short
+   * time before this call is the transition pause, not a user pause. In-app user pauses are
+   * recognised by a recent touch/click/key event (see isUserInitiatedPause). Without this a stale cycle opened earlier by a swallowed blur would also make
    * the elapsed-time checks think the transition was over before it began.
    */
   bg.leaveForeground = function () {
     var now = Date.now();
     hiddenAt = now;
     wasPlaying = isPlaying(currentVideo());
-    if (!wasPlaying && lastPauseAt && now - lastPauseAt <= TRANSITION_PAUSE_TOLERANCE_MS) {
+    var transitionPause = !wasPlaying && isTransitionPause(now);
+    if (transitionPause) {
       wasPlaying = true;
     }
     inBackgroundCycle = true;
     resumeAttempts = 0;
     if (wasPlaying) { startHealTimer(); } else { stopHealTimer(); }
-    log('debug', 'leaveForeground: playing=' + String(wasPlaying) + ' ' + stateText());
+    log('debug', 'leaveForeground: playing=' + String(wasPlaying) +
+      (transitionPause ? ' (system pause ' + String(now - lastPauseAt) + ' ms before resign)' : '') +
+      ' ' + stateText());
     return wasPlaying;
   };
 
@@ -218,6 +232,28 @@
     }
     return true;
   };
+
+  // In-page user interaction tracking: a tap on YouTube's pause button (or a click / key)
+  // fires these; the system home-indicator swipe does not reach the page.
+  function noteInteraction() { lastInteractionAt = Date.now(); }
+  var INTERACTION_EVENTS = ['touchstart', 'pointerdown', 'mousedown', 'click', 'keydown'];
+  for (var n = 0; n < INTERACTION_EVENTS.length; n++) {
+    try { document.addEventListener(INTERACTION_EVENTS[n], noteInteraction, true); } catch (e) {}
+  }
+
+  function isUserInitiatedPause(pauseAt) {
+    if (!lastInteractionAt || !pauseAt) { return false; }
+    return lastInteractionAt >= pauseAt - USER_INTERACTION_LOOKBACK_MS && lastInteractionAt <= pauseAt + 100;
+  }
+
+  /** True when a pause recorded before/at leaveForeground belongs to the app-leave transition. */
+  function isTransitionPause(now) {
+    if (!lastPauseAt) { return false; }
+    var delta = now - lastPauseAt;
+    if (delta < 0 || delta > SLOW_TRANSITION_TOLERANCE_MS) { return false; }
+    if (delta <= TRANSITION_PAUSE_TOLERANCE_MS) { return true; }
+    return !isUserInitiatedPause(lastPauseAt);
+  }
 
   // Swallow lifecycle events before YouTube's listeners see them. Capture phase on window
   // and document; registered at document start, so before any listener YouTube adds later.

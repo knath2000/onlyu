@@ -1,6 +1,6 @@
 // Node harness for Onlyu/Scripts/background.js (docs/USERSCRIPTS.md §2).
 // Run: node scripts/tests/background.test.mjs Onlyu/Scripts/background.js
-// Takes ~5 s because it exercises the real 1 s transition window.
+// Takes ~10 s because it exercises the real transition timing windows.
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
@@ -69,7 +69,7 @@ vm.runInThisContext(code, { filename: 'background.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.4.4'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.4.5'),
   'scriptInstalled posted'
 );
 const bg = window.__onlyuBg;
@@ -91,6 +91,12 @@ function fireSwallowed(type) {
 }
 function firePause() {
   for (const fn of docListeners.pause || []) fn({ target: video });
+}
+// Simulates an in-page tap on YouTube's pause button (touchstart/click reach the page).
+function fireInteraction() {
+  for (const type of ['touchstart', 'pointerdown', 'click']) {
+    for (const fn of docListeners[type] || []) fn({ type, target: video });
+  }
 }
 
 // --- 2. leaveForeground snapshot + swallowed lifecycle events ------------------
@@ -150,11 +156,15 @@ video.paused = true;
 assert.equal(bg.resume(), true, 'resume undoes it');
 assert.equal(video.paused, false);
 
-// --- 7. paused-before-leave is never resumed -----------------------------------
+// --- 7. a user pause in the app is never resumed on leaving ---------------------
 bg.enterForeground();
+const logCountBeforeUserPause = logs().length;
+fireInteraction(); // the user tapped YouTube's pause button
 video.paused = true;
-await sleep(1100); // a real pause well before leaving (outside the 1 s transition tolerance)
+firePause();
+await sleep(1100); // then left the app
 assert.equal(bg.leaveForeground(), false, 'paused-before-leaving is not a playing snapshot');
+assert.ok(!logs().slice(logCountBeforeUserPause).some((m) => m.includes('system pause')), 'user pause not classified as system pause');
 const callsBeforeIdle = video.playCalls;
 assert.equal(bg.resume(), false, 'paused-before-leaving is never resumed');
 await sleep(320);
@@ -191,9 +201,35 @@ assert.ok(logs().some((m) => m.includes('resume#1: play-called')), 'fresh cycle 
 // --- 8c. a pause long before leaveForeground is a real user pause -------------------
 bg.enterForeground();
 video.paused = true;
-await sleep(1100);
-assert.equal(bg.leaveForeground(), false, 'paused 1.1 s before leaving is treated as a user pause');
+await sleep(3600); // beyond even the slow-transition tolerance
+assert.equal(bg.leaveForeground(), false, 'paused 3.6 s before leaving is treated as a user pause');
 assert.equal(bg.resume(), false, 'user pause is not undone');
+assert.equal(video.paused, true);
+
+// --- 8d. slow home-indicator swipe: system pauses ~1.4 s BEFORE willResignActive -----
+// Device log v0.4.8 (15:29:33): playing in app, user swipes up slowly; the pause arrives
+// 1393 ms before leaveForeground and no in-page touch event fires for the system gesture.
+bg.enterForeground();
+video.paused = false;
+await sleep(10);
+video.paused = true;
+firePause(); // system pause at gesture recognition (no cycle active: just records lastPauseAt)
+await sleep(1400);
+assert.equal(bg.leaveForeground(), true, 'slow-swipe system pause is recognised as the transition pause');
+assert.ok(logs().some((m) => m.includes('system pause') && m.includes('ms before resign')), 'slow-swipe transition logged');
+assert.equal(bg.resume(), true, 'resume() restarts playback after a slow swipe');
+assert.equal(video.paused, false, 'audio continues in the background after a slow swipe');
+
+// --- 8e. in-app pause followed by a quick swipe home stays paused -------------------
+bg.enterForeground();
+video.paused = false;
+await sleep(10);
+fireInteraction(); // user tapped pause in the app
+video.paused = true;
+firePause();
+await sleep(1400); // then swiped home 1.4 s later (within the slow-swipe tolerance)
+assert.equal(bg.leaveForeground(), false, 'in-app pause followed by swipe home is a user pause');
+assert.equal(bg.resume(), false, 'it is not undone in the background');
 assert.equal(video.paused, true);
 
 // --- 9. interruption resume plays a paused video regardless of the window ------
