@@ -165,12 +165,14 @@ Owned by `BrowserController`; created after the web view. Listens on `Notificati
 
 | Notification | Action |
 | --- | --- |
-| `UIApplication.didEnterBackgroundNotification` | `PlaybackAudioSession.activate()`; begin a `UIBackgroundTask` named `Onlyu.KeepPlaying` (expiration handler ends it); start a cancellable `Task` that evaluates `window.__onlyuBg.resume()` after cumulative delays 0.15 / 0.5 / 1.2 / 2.5 s, logs an `os_log` debug line per attempt, and appends an info entry to diagnostics only when a resume actually happened; end the task when the loop finishes |
+| `UIApplication.willResignActiveNotification` | App is still on screen and the video is not yet paused: activate the audio session and evaluate `window.__onlyuBg.leaveForeground()`, which snapshots "was playing" as the authoritative state for the background cycle (v0.4.1) |
+| `UIApplication.didBecomeActiveNotification` | Evaluate `window.__onlyuBg.enterForeground()` to reset the background cycle |
+| `UIApplication.didEnterBackgroundNotification` | `PlaybackAudioSession.activate()`; begin a `UIBackgroundTask` named `Onlyu.KeepPlaying` (expiration handler ends it); start a cancellable `Task` that evaluates `window.__onlyuBg.resume()` after cumulative delays 0.15 / 0.5 / 1.0 / 1.8 / 3.0 / 4.5 s, logs an `os_log` debug line per attempt, and appends an info entry to diagnostics only when a resume actually happened; end the task when the loop finishes |
 | `UIApplication.willEnterForegroundNotification` | Cancel the resume task, end the background task, re-activate the audio session |
 | `AVAudioSession.interruptionNotification` `.began` | Evaluate `window.__onlyuBg.isPlaying()` and remember the answer in `wasPlayingAtInterruption` |
 | `AVAudioSession.interruptionNotification` `.ended` | If the system passed `.shouldResume`: re-activate the audio session; if the video was playing when the interruption began, evaluate `window.__onlyuBg.resumeAfterInterruption()` and log/diagnostics on success |
 
-The page-side counterpart is `background.js` (docs/USERSCRIPTS.md §2): visibility spoof, swallowed lifecycle events, 2 s pause safety net, and the three JS entry points `resume()`, `isPlaying()`, `resumeAfterInterruption()`.
+The page-side counterpart is `background.js` (docs/USERSCRIPTS.md §2): visibility spoof, swallowed lifecycle events that never overwrite the `leaveForeground()` snapshot, 2 s pause safety net, and the JS entry points `leaveForeground()`, `enterForeground()`, `resume()`, `isPlaying()`, `resumeAfterInterruption()`.
 
 ### `DiagnosticsStore` + hidden diagnostics sheet (Phase 1, grows in Phase 6)
 

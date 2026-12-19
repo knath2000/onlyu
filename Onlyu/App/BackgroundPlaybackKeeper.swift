@@ -5,24 +5,29 @@ import WebKit
 /// Keeps the web view's audio playing while Onlyu is in the background (Phase 3).
 ///
 /// WebKit pauses or suspends web content when the app leaves the foreground. This keeper:
-///  - activates the `.playback` audio session and takes a background task on `didEnterBackground`;
-///  - calls `window.__onlyuBg.resume()` a few times during the first 2.5 s (background.js
-///    handles the visibility spoof and the pause safety net);
-///  - re-activates the session when returning to the foreground and resumes playback after
-///    audio-session interruptions (calls, Siri, other audio apps) when the system says
-///    `.shouldResume`.
+///  - on `willResignActive` (app still on screen) tells `background.js` to snapshot whether
+///    the video was playing — the system pause that follows must not erase that fact;
+///  - on `didEnterBackground` activates the `.playback` audio session, takes a background
+///    task and calls `window.__onlyuBg.resume()` a few times over the first ~4.5 s;
+///  - on `didBecomeActive` tells `background.js` the background cycle is over;
+///  - resumes playback after audio-session interruptions (calls, Siri, other audio apps)
+///    when the system says `.shouldResume`.
 @MainActor
 final class BackgroundPlaybackKeeper {
+    private static let leaveForegroundJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.leaveForeground && window.__onlyuBg.leaveForeground());}catch(e){return false;}})()"
+    private static let enterForegroundJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.enterForeground && window.__onlyuBg.enterForeground());}catch(e){return false;}})()"
     private static let resumeJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.resume && window.__onlyuBg.resume());}catch(e){return false;}})()"
     private static let isPlayingJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.isPlaying && window.__onlyuBg.isPlaying());}catch(e){return false;}})()"
     private static let resumeAfterInterruptionJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.resumeAfterInterruption && window.__onlyuBg.resumeAfterInterruption());}catch(e){return false;}})()"
 
-    /// Step delays after entering the background; cumulative 0.15 s, 0.5 s, 1.2 s, 2.5 s.
+    /// Step delays after entering the background; cumulative 0.15, 0.5, 1.0, 1.8, 3.0, 4.5 s.
     private static let resumeStepDelays: [Duration] = [
         .milliseconds(150),
         .milliseconds(350),
-        .milliseconds(700),
-        .milliseconds(1300),
+        .milliseconds(500),
+        .milliseconds(800),
+        .milliseconds(1200),
+        .milliseconds(1500),
     ]
 
     private let webView: WKWebView
@@ -38,6 +43,20 @@ final class BackgroundPlaybackKeeper {
         self.diagnostics = diagnostics
 
         let center = NotificationCenter.default
+        observers.append(center.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleWillResignActive() }
+        })
+        observers.append(center.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleDidBecomeActive() }
+        })
         observers.append(center.addObserver(
             forName: UIApplication.didEnterBackgroundNotification,
             object: nil,
@@ -67,7 +86,30 @@ final class BackgroundPlaybackKeeper {
         }
     }
 
-    // MARK: Background / foreground
+    // MARK: Foreground / background
+
+    /// Fires while the app is still on screen (lock button, Home, app switcher). The video has
+    /// not been paused by the system yet, so this is the authoritative "was playing" snapshot.
+    private func handleWillResignActive() {
+        PlaybackAudioSession.activate()
+        Task { [weak self] in
+            guard let self else { return }
+            let playing = await self.evaluateBool(Self.leaveForegroundJS)
+            Log.background.debug("willResignActive: leaveForeground -> \(playing, privacy: .public)")
+            if playing {
+                self.diagnostics.appendLog(script: "background", level: "debug", message: "left foreground while playing")
+            }
+        }
+    }
+
+    /** Fires when the app is interactive again, or after a transient inactive state (Control Center). */
+    private func handleDidBecomeActive() {
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.evaluateBool(Self.enterForegroundJS)
+            Log.background.debug("didBecomeActive: enterForeground")
+        }
+    }
 
     private func handleDidEnterBackground() {
         Log.background.info("didEnterBackground: activating audio session and resuming playback")

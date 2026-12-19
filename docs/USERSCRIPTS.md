@@ -98,13 +98,17 @@ Use a `MutationObserver` on `document.documentElement` (childList + subtree, thr
 
 Goal: YouTube's page keeps playing when the app is backgrounded or the screen locks. Based on the technique in `Arthurdotself/Youtube-no-ads`, with a narrow resume window so that a user-initiated pause is respected.
 
-**Status (v0.2.0, Phase 3):** implemented as specified below; verified by `scripts/tests/background.test.mjs` (`scripts/test-scripts.sh`). Only the **top YouTube frame** is active; sub-frames (embeds/iframes) and non-YouTube hosts get only the `window.__onlyuBg = { version }` marker and `scriptInstalled`, so they cannot fight the main player or touch Google sign-in pages.
+**Status (v0.3.0, Phase 3):** implemented as specified below; verified by `scripts/tests/background.test.mjs` (`scripts/test-scripts.sh`). Only the **top YouTube frame** is active; sub-frames (embeds/iframes) and non-YouTube hosts get only the `window.__onlyuBg = { version }` marker and `scriptInstalled`, so they cannot fight the main player or touch Google sign-in pages.
+
+v0.3.0 (shipped in app v0.4.1) fix: v0.2.0 snapshotted `wasPlaying` only when a swallowed visibility event arrived, which could be after the system had already paused the video (recording "not playing"). Now Swift calls `leaveForeground()` on `willResignActive` while the app is still on screen and the video is still playing; swallowed events later in the same cycle keep that snapshot.
 
 ### 2.1 What it does
 
 ```js
 window.__onlyuBg = {
-  version: "0.2.0",
+  version: "0.3.0",
+  leaveForeground: function () { ... },     // native, on willResignActive (authoritative snapshot)
+  enterForeground: function () { ... },     // native, on didBecomeActive
   resume: function () { ... },              // native, on didEnterBackground
   isPlaying: function () { ... },           // native, at interruption start
   resumeAfterInterruption: function () { ... } // native, after `.shouldResume`
@@ -119,9 +123,10 @@ window.__onlyuBg = {
    - `Document.prototype.hasFocus` → `function () { return true; }`
 2. **Swallow lifecycle events** in the capture phase on `window` and `document` (registered at document start, so before any listener YouTube adds later):
    `visibilitychange`, `webkitvisibilitychange`, `pagehide`, `freeze`, `blur`.
-   Each swallowed event sets `hiddenAt = Date.now()` and `wasPlaying = !!video && !video.paused && !video.ended`, then calls `stopImmediatePropagation()` so YouTube's own listeners never run. Paused-before-hide therefore records `wasPlaying = false` and nothing will resume it.
-3. **Pause safety net**: capture-phase `pause` listener on `document` (only for the main video element). If `wasPlaying && hiddenAt && Date.now() - hiddenAt <= 2000`, call `video.play()` immediately and once more after 250 ms (the second call is a no-op if the first succeeded). Pauses later than 2 s after hiding are left alone, so pausing from the lock screen works.
-4. **`resume()`**: called from Swift on `didEnterBackgroundNotification`. If a video exists, it is paused and not ended, `wasPlaying` is true, and `hiddenAt` is within 4000 ms, call `video.play()` (swallow the promise rejection) and return `true`; otherwise `false`.
+   A swallowed event opens the background cycle only if none is active: it sets `hiddenAt = Date.now()` and `wasPlaying = !!video && !video.paused && !video.ended`, then calls `stopImmediatePropagation()` so YouTube's own listeners never run. Within an active cycle it never overwrites the snapshot.
+   **`leaveForeground()`** (from Swift on `willResignActive`, while the app is still on screen) opens the cycle with the authoritative `wasPlaying` snapshot; if the cycle was already opened by a swallowed event with `wasPlaying = false`, it re-checks the video now and treats a `pause` within the last 150 ms as the system's transition pause. **`enterForeground()`** resets the cycle when the app becomes active again. Paused-before-leave therefore records `wasPlaying = false` and nothing will resume it.
+3. **Pause safety net**: capture-phase `pause` listener on `document` (only for the main video element). If `wasPlaying && hiddenAt && Date.now() - hiddenAt <= 2000`, call `video.play()` immediately and once more after 250 ms (the second call is a no-op if the first succeeded). Pauses later than 2 s after leaving the foreground are left alone, so pausing from the lock screen works.
+4. **`resume()`**: called from Swift on `didEnterBackgroundNotification` (retried over ~4.5 s). If a video exists, it is paused and not ended, `wasPlaying` is true, `hiddenAt` is within 6000 ms, and no pause later than 2 s after leaving was recorded, call `video.play()` (swallow the promise rejection) and return `true`; otherwise `false`.
 5. **`isPlaying()`**: true while the main video is actively playing (read by Swift when an audio interruption begins).
 6. **`resumeAfterInterruption()`**: if a video exists and is paused (not ended), call `video.play()` and return `true`. Swift calls it only after an interruption ends with `.shouldResume` and only if `isPlaying()` was true when it began.
 
@@ -130,11 +135,16 @@ Target video: `document.querySelector("video.html5-main-video") || document.quer
 ### 2.2 Native side (implemented in `App/BackgroundPlaybackKeeper.swift`)
 
 ```
+willResignActiveNotification:            // app still on screen, video not yet paused
+  PlaybackAudioSession.activate()
+  await evaluate(leaveForeground())       // authoritative "was playing" snapshot
+didBecomeActiveNotification:
+  await evaluate(enterForeground())       // reset background cycle
 didEnterBackgroundNotification:
   PlaybackAudioSession.activate()
   begin UIBackgroundTask("Onlyu.KeepPlaying") with expiration handler
-  cancellable Task: sleep 0.15 s → resume(); sleep 0.35 → resume(); sleep 0.7 → resume(); sleep 1.3 → resume()
-      (cumulative 0.15 / 0.5 / 1.2 / 2.5 s; os_log debug per attempt; diagnostics info only when true)
+  cancellable Task: sleep 0.15 / 0.35 / 0.5 / 0.8 / 1.2 / 1.5 s → resume() each time
+      (cumulative 0.15 / 0.5 / 1.0 / 1.8 / 3.0 / 4.5 s; os_log debug per attempt; diagnostics info only when true)
   end background task when the loop finishes, on expiration, or on foreground
 willEnterForegroundNotification:
   cancel task, end background task, PlaybackAudioSession.activate()
@@ -196,7 +206,9 @@ If `document.fullscreenEnabled` and `document.webkitFullscreenEnabled` are both 
 
 Goal: remove web-only clutter that breaks the "native app" feel, and support hiding Shorts and other options. None of this is playback-critical.
 
-**Status (v0.3.0, Phase 2):** the module injects the hide-style for the "Open in YouTube app" banners/promos (first two groups), **backup selectors for leftover ad containers** (third group: `ytd-ad-slot-renderer`, `ytd-companion-slot-renderer`, `ytd-promoted-sparkles-web-renderer`, `ytd-display-ad-renderer`, `ytd-promoted-video-renderer`, `ytd-in-feed-ad-layout-renderer`, `ytm-companion-slot`, `ytm-companion-slot-renderer`, `ytm-ad-slot-renderer`, `ytm-promoted-video-renderer`), appends `html { color-scheme: dark !important; }`, sets `<html dark>` (re-applied on `yt-navigate-finish` / `yt-page-data-updated` and whenever YouTube removes the attribute), and only acts on YouTube hosts (`youtube.com`, `*.youtube.com`, `youtu.be`). Shorts hiding, settings and merch shelves are Phase 6 work. The selectors below are *candidates* until verified on the device with Web Inspector.
+**Status (v0.4.0, Phase 2 + header fix):** the module injects the hide-style `<style id="onlyu-cleanup-style">` for the "Open in YouTube app" banners/promos (first two groups), **backup selectors for leftover ad containers** (third group: `ytd-ad-slot-renderer`, `ytd-companion-slot-renderer`, `ytd-promoted-sparkles-web-renderer`, `ytd-display-ad-renderer`, `ytd-promoted-video-renderer`, `ytd-in-feed-ad-layout-renderer`, `ytm-companion-slot`, `ytm-companion-slot-renderer`, `ytm-ad-slot-renderer`, `ytm-promoted-video-renderer`), appends `html { color-scheme: dark !important; }`, sets `<html dark>` (re-applied on `yt-navigate-finish` / `yt-page-data-updated` and whenever YouTube removes the attribute), and only acts on YouTube hosts (`youtube.com`, `*.youtube.com`, `youtu.be`). Shorts hiding, settings and merch shelves are Phase 6 work. The CSS selectors below are *candidates* until verified on the device with Web Inspector, and the rules are hide-only so an unknown selector is harmless.
+
+**"Open App" header pill (added v0.4.0):** the pill has no stable tag or class, so `hideOpenAppButtons()` scans clickable elements (`a, button, yt-button-renderer, yt-button-shape, tp-yt-paper-button, [role="button"]`), matches visible text `Open App` / `Open in app` / `Get the app` (or an `aria-label` ending in `open … app`) up to 24 characters, and requires the element to be in the header area (`rect.top` in −10…160 px, width > 0 and < 260 px, height > 0 and < 90 px) so content cards are never hit. Matches get `data-onlyu-hidden="1"` (CSS `display: none !important`), and up to three enclosing `*BUTTON*` wrappers smaller than the same size limits are marked too. Re-swept (debounced 400 ms) on `MutationObserver` child-list changes and on YouTube navigation events; verified by `scripts/tests/ui-cleanup.test.mjs`.
 
 ### 4.1 Stylesheet
 

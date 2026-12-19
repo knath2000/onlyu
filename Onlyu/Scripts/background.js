@@ -4,15 +4,18 @@
 //
 // Goal: YouTube's page keeps playing when the app is backgrounded or the screen locks.
 //   1. Visibility spoof: the page always believes it is visible and focused.
-//   2. Swallow lifecycle events (visibilitychange / pagehide / freeze / blur) before
-//      YouTube's own listeners run, recording whether a video was playing at hide time.
-//   3. Pause safety net: if the video is paused within 2 s of hiding, call play() again.
-//   4. Native API on window.__onlyuBg: resume(), isPlaying(), resumeAfterInterruption()
-//      (called from Swift on didEnterBackground and audio-session interruptions).
+//   2. Background cycle: Swift calls leaveForeground() from willResignActiveNotification —
+//      while the video is still on screen — which snapshots whether it was playing. Later
+//      swallowed lifecycle events (visibilitychange / pagehide / freeze / blur) keep that
+//      snapshot instead of overwriting it with "not playing" after the system pauses.
+//   3. Pause safety net: a pause within 2 s of leaving the foreground is undone (play now
+//      and again after 250 ms). A later pause (e.g. from the lock screen) is left alone.
+//   4. Native API on window.__onlyuBg: leaveForeground(), enterForeground(), resume(),
+//      isPlaying(), resumeAfterInterruption().
 (function () {
   'use strict';
 
-  var VERSION = '0.2.0';
+  var VERSION = '0.3.0';
 
   function post(payload) {
     try {
@@ -45,11 +48,14 @@
     return;
   }
 
-  var RESUME_WINDOW_MS = 2000;        // pause safety net: only within 2 s of hiding
-  var RESUME_CALL_WINDOW_MS = 4000;   // native resume(): only within 4 s of hiding
+  var RESUME_WINDOW_MS = 2000;        // a pause within 2 s of leaving foreground is undone
+  var RESUME_CALL_WINDOW_MS = 6000;   // native resume() calls are honoured for 6 s
+  var TRANSITION_PAUSE_TOLERANCE_MS = 150; // pause this close to leaveForeground counts as the system pause
 
+  var inBackgroundCycle = false;
   var hiddenAt = 0;
   var wasPlaying = false;
+  var lastPauseAt = 0;
 
   function currentVideo() {
     return document.querySelector('video.html5-main-video') || document.querySelector('video');
@@ -104,14 +110,52 @@
   }
 
   // ===========================================================================
-  // 2. Swallow lifecycle events before YouTube's listeners see them.
-  //    Capture phase on window and document; registered at document start, so these
-  //    run before any listener YouTube adds later.
+  // 2. Background cycle — snapshot taken while the app is still on screen.
   // ===========================================================================
 
-  function swallow(event) {
+  function startCycle() {
     hiddenAt = Date.now();
     wasPlaying = isPlaying(currentVideo());
+    inBackgroundCycle = true;
+    return wasPlaying;
+  }
+
+  /**
+   * Called from Swift on willResignActiveNotification, before iOS backgrounds the app and
+   * pauses the video. This is the authoritative "was it playing when the user left?" snapshot.
+   */
+  bg.leaveForeground = function () {
+    var now = Date.now();
+    if (!inBackgroundCycle || now - hiddenAt > RESUME_CALL_WINDOW_MS) {
+      return startCycle();
+    }
+    // A swallowed lifecycle event may already have opened the cycle (and seen the system
+    // pause). willResignActive fires while the app is still on screen, so re-check now.
+    if (!wasPlaying) {
+      wasPlaying = isPlaying(currentVideo());
+      // The system pause that comes with leaving the foreground can land just before this
+      // call. Treat a pause from the last moment as part of the transition, not a user pause.
+      if (!wasPlaying && lastPauseAt && now - lastPauseAt <= TRANSITION_PAUSE_TOLERANCE_MS) {
+        wasPlaying = true;
+      }
+    }
+    return wasPlaying;
+  };
+
+  /** Called from Swift when the app becomes active again (or after a transient inactive state). */
+  bg.enterForeground = function () {
+    inBackgroundCycle = false;
+    hiddenAt = 0;
+    wasPlaying = false;
+    return true;
+  };
+
+  // Swallow lifecycle events before YouTube's listeners see them. Capture phase on window
+  // and document; registered at document start, so before any listener YouTube adds later.
+  function swallow(event) {
+    if (!inBackgroundCycle) { startCycle(); }
+    // Within an ongoing cycle keep the snapshot from leaveForeground / cycle start:
+    // a later system pause must not turn wasPlaying into false.
     try { event.stopImmediatePropagation(); } catch (e) {}
   }
 
@@ -123,9 +167,9 @@
   }
 
   // ===========================================================================
-  // 3. Pause safety net — if the video pauses within 2 s of hiding (WebKit or the page
-  //    pausing it for any reason), call play() immediately and once more after 250 ms.
-  //    Pauses later than that (e.g. from the lock screen) are left alone.
+  // 3. Pause safety net — if the video pauses within 2 s of leaving the foreground
+  //    (WebKit or the page pausing it for any reason), call play() immediately and once
+  //    more after 250 ms. Pauses later than that (e.g. from the lock screen) are left alone.
   // ===========================================================================
 
   try {
@@ -133,7 +177,10 @@
       var target = event && event.target;
       if (!target || target.tagName !== 'VIDEO') { return; }
       if (target !== currentVideo()) { return; }
-      if (!wasPlaying || !hiddenAt || Date.now() - hiddenAt > RESUME_WINDOW_MS) { return; }
+
+      lastPauseAt = Date.now();
+      if (!inBackgroundCycle || !wasPlaying) { return; }
+      if (lastPauseAt - hiddenAt > RESUME_WINDOW_MS) { return; }
 
       tryPlay(target);
       setTimeout(function () { tryPlay(target); }, 250);
@@ -146,13 +193,19 @@
   // 4. Native API
   // ===========================================================================
 
-  /** Called from Swift on didEnterBackgroundNotification (retried at 0.15/0.5/1.2/2.5 s). */
+  /**
+   * Called from Swift on didEnterBackgroundNotification (retried at cumulative
+   * 0.15 / 0.5 / 1.0 / 1.8 / 3.0 / 4.5 s). Only undoes a pause that belongs to the
+   * foreground→background transition; a later user pause is respected.
+   */
   bg.resume = function () {
     try {
       var video = currentVideo();
       if (!video || isPlaying(video) || video.ended) { return false; }
-      if (!wasPlaying) { return false; }
+      if (!inBackgroundCycle || !wasPlaying) { return false; }
       if (!hiddenAt || Date.now() - hiddenAt > RESUME_CALL_WINDOW_MS) { return false; }
+      // A pause well after leaving the foreground was the user's decision (lock screen etc.).
+      if (lastPauseAt && lastPauseAt - hiddenAt > RESUME_WINDOW_MS) { return false; }
       return tryPlay(video);
     } catch (e) {
       return false;

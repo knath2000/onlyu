@@ -1,6 +1,6 @@
 // Node harness for Onlyu/Scripts/background.js (docs/USERSCRIPTS.md §2).
 // Run: node scripts/tests/background.test.mjs Onlyu/Scripts/background.js
-// Takes ~4.5 s because it exercises the real 2 s / 4 s timing windows.
+// Takes ~9 s because it exercises the real 2 s / 6 s timing windows.
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
@@ -68,11 +68,13 @@ vm.runInThisContext(code, { filename: 'background.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.2.0'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.3.0'),
   'scriptInstalled posted'
 );
 const bg = window.__onlyuBg;
 assert.ok(bg && typeof bg.resume === 'function', '__onlyuBg API exposed');
+assert.equal(typeof bg.leaveForeground, 'function', 'leaveForeground exposed');
+assert.equal(typeof bg.enterForeground, 'function', 'enterForeground exposed');
 
 // --- 1. visibility spoof -------------------------------------------------------
 assert.equal(document.hidden, false, 'hidden spoofed');
@@ -90,69 +92,90 @@ function firePause() {
   for (const fn of docListeners.pause || []) fn({ target: video });
 }
 
-// --- 2. hiding while playing records wasPlaying; events are swallowed ----------
+// --- 2. willResignActive snapshot + swallowed lifecycle events ------------------
 video.paused = false;
 for (const type of ['visibilitychange', 'webkitvisibilitychange', 'pagehide', 'freeze', 'blur']) {
   assert.ok((winListeners[type] || []).length >= 1, 'capture listener registered for ' + type);
 }
-let hiddenAt = Date.now();
-let event = fireSwallowed('visibilitychange');
+assert.equal(bg.leaveForeground(), true, 'leaveForeground snapshots playing video');
+const event = fireSwallowed('visibilitychange');
 assert.equal(event.stopped, true, 'visibilitychange swallowed');
-
-// --- 3. resume() while still playing returns false -----------------------------
 assert.equal(bg.resume(), false, 'resume is a no-op while playing');
 assert.equal(bg.isPlaying(), true, 'isPlaying true');
 
-// --- 4. pause safety net within 2 s of hiding resumes ---------------------------
-video.paused = true; // e.g. WebKit or the page pausing as the app backgrounds
+// --- 3. system pause WITH a pause event within 2 s is undone by the safety net ---
+video.paused = true;
 const callsBefore = video.playCalls;
 firePause();
 assert.equal(video.paused, false, 'pause within 2 s resumed');
 assert.equal(video.playCalls, callsBefore + 1);
-await sleep(300); // let the 250 ms second attempt fire; it must not double-play
+await sleep(300); // 250 ms second attempt; must not double-play
 assert.equal(video.playCalls, callsBefore + 1, 'second attempt is a no-op once playing');
 
-// --- 5. pause after 2 s of hiding is respected by the safety net ----------------
-await sleep(Math.max(0, 2150 - (Date.now() - hiddenAt)));
+// --- 4. system pause WITHOUT a pause event, then a later swallowed event -----------
+// The later pagehide must not overwrite the wasPlaying snapshot from leaveForeground.
+video.paused = true;
+const callsBeforeResume = video.playCalls;
+fireSwallowed('pagehide');
+assert.equal(bg.resume(), true, 'resume() still plays after a later swallowed event');
+assert.equal(video.paused, false);
+assert.equal(video.playCalls, callsBeforeResume + 1);
+
+// --- 5. transition pause that lands BEFORE leaveForeground is tolerated ------------
+bg.enterForeground();
+video.paused = true;
+firePause(); // system pause event arrives while no cycle is active yet; records lastPauseAt
+fireSwallowed('blur'); // cycle opens with wasPlaying=false
+assert.equal(bg.leaveForeground(), true, 'pause at the transition counts as the system pause');
+assert.equal(bg.resume(), true, 'resume undoes it');
+assert.equal(video.paused, false);
+
+// --- 6. enterForeground resets the cycle ------------------------------------------
+assert.equal(bg.enterForeground(), true);
+video.paused = true;
+assert.equal(bg.resume(), false, 'no resume after foregrounding');
+assert.equal(bg.leaveForeground(), false, 'paused-before-leaving is not a playing snapshot');
+assert.equal(bg.resume(), false, 'paused-before-leaving is never resumed');
+assert.equal(video.paused, true);
+
+// --- 7. a user pause later than 2 s is respected by the safety net and resume() -----
+bg.enterForeground();
+video.paused = false;
+assert.equal(bg.leaveForeground(), true);
+await sleep(2150);
 video.paused = true;
 const callsBeforeLatePause = video.playCalls;
 firePause();
 assert.equal(video.paused, true, 'pause later than 2 s is not overridden');
 assert.equal(video.playCalls, callsBeforeLatePause);
-
-// --- 6. native resume() still works within 4 s of hiding ------------------------
-hiddenAt = Date.now();
-assert.equal(bg.resume(), true, 'resume() within 4 s plays the paused video');
-assert.equal(video.paused, false);
-assert.equal(video.playCalls, callsBeforeLatePause + 1);
-
-// --- 7. native resume() expires after 4 s ---------------------------------------
-await sleep(4100);
-video.paused = true;
-const callsBeforeExpired = video.playCalls;
-assert.equal(bg.resume(), false, 'resume() expired after 4 s');
+assert.equal(bg.resume(), false, 'resume() refuses to undo a late (user) pause');
 assert.equal(video.paused, true);
-assert.equal(video.playCalls, callsBeforeExpired);
 
-// --- 8. interruption resume plays regardless of the hide window ------------------
+// --- 8. interruption resume plays a paused video regardless of the hide window ------
 assert.equal(bg.resumeAfterInterruption(), true, 'resumeAfterInterruption plays');
 assert.equal(video.paused, false);
 assert.equal(bg.resumeAfterInterruption(), false, 'no-op when already playing');
 
-// --- 9. a user pause before hiding is respected ---------------------------------
-video.paused = true;
-fireSwallowed('blur'); // snapshots wasPlaying = false
-assert.equal(bg.resume(), false, 'paused-before-hide is never resumed');
-assert.equal(video.paused, true);
-
-// --- 10. passive in sub-frames ---------------------------------------------------
+// --- 9. resume() expires after 6 s ---------------------------------------------------
+bg.enterForeground();
 video.paused = false;
-fireSwallowed('visibilitychange'); // playing again so wasPlaying = true
+assert.equal(bg.leaveForeground(), true);
+await sleep(6150);
+video.paused = true;
+const callsBeforeExpiry = video.playCalls;
+assert.equal(bg.resume(), false, 'resume() expired after 6 s');
+assert.equal(video.paused, true);
+assert.equal(video.playCalls, callsBeforeExpiry);
+
+// --- 10. passive in sub-frames / non-YouTube hosts -----------------------------------
+video.paused = false;
+fireSwallowed('visibilitychange');
 delete window.__onlyuBg;
 globalThis.top = {}; // simulate an iframe: window.top !== window
 vm.runInThisContext(code, { filename: 'background.js' });
 assert.ok(window.__onlyuBg, 'sub-frame still gets the marker');
 assert.equal(typeof window.__onlyuBg.resume, 'undefined', 'sub-frame stays passive');
+assert.equal(typeof window.__onlyuBg.leaveForeground, 'undefined', 'sub-frame has no leaveForeground');
 globalThis.top = globalThis;
 
 console.log('background.js harness: all checks passed');
