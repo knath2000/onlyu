@@ -1,0 +1,228 @@
+# Architecture
+
+Onlyu is a **web-native wrapper**: YouTube's mobile website is the entire product UI, and Swift provides the handful of capabilities the web cannot do on its own (background audio, system fullscreen/PiP, a persistent queue, a sleep timer, diagnostics).
+
+## 1. Component overview
+
+```
+┌───────────────────────────────── SwiftUI app ─────────────────────────────────┐
+│ OnlyuApp                                                                      │
+│  ├─ PlaybackAudioSession.configure()          AVAudioSession .playback         │
+│  └─ ContentView ─ WebViewContainer ─ BrowserController                       │
+│                                                                               │
+│ BrowserController  (NSObject, @MainActor)                                     │
+│  ├─ owns one WKWebView                                                         │
+│  ├─ WKNavigationDelegate   keep http(s)/about/blob/data in-app, cancel others  │
+│  ├─ WKUIDelegate           window.open / target=_blank → load in same web view │
+│  ├─ WKScriptMessageHandler bridge name: "onlyu"  (via WeakScriptMessageHandler)│
+│  ├─ ContentRuleStore       compiles/loads adblock-rules.json → WKContentRuleList│
+│  └─ ScriptLoader           bundles Scripts/*.js into WKUserScripts             │
+│                                                                               │
+│ WKWebView  ──loads──►  https://m.youtube.com/                                  │
+│   configuration:                                                               │
+│     websiteDataStore = .default()                                              │
+│     allowsInlineMediaPlayback = true                                           │
+│     mediaTypesRequiringUserActionForPlayback = []                              │
+│     allowsPictureInPictureMediaPlayback = true                                 │
+│     preferences.isElementFullscreenEnabled = true                              │
+│     default Safari-like user agent (no applicationNameForUserAgent)            │
+│                                                                               │
+│ Injected (page world, all frames)                                              │
+│   documentStart: adblock.js → background.js → fullscreen.js                    │
+│   documentEnd:   ui-cleanup.js → queue-bridge.js                               │
+│                                                                               │
+│ Native services (added in later phases)                                        │
+│   QueueStore · SleepTimer · Diagnostics · NowPlaying/RemoteCommand (optional)   │
+└───────────────────────────────────────────────────────────────────────────────┘
+```
+
+## 2. Why each piece is where it is
+
+| Concern | Owner | Why |
+| --- | --- | --- |
+| Feeds, search, watch page, comments, playlists, Shorts, account UI | YouTube web client | Zero UI work; always current; sign-in and personalisation come for free |
+| Streaming (SABR, PoToken, formats) | YouTube web player | Has the tokens and the player JS; a third-party player cannot keep up |
+| Ad-free playback | `adblock.js` + `adblock-rules.json` | Must prune the player response before YouTube's player reads it; network rules and CSS are supporting layers |
+| Background audio | `PlaybackAudioSession` + `background.js` + `BrowserController` lifecycle | WebKit needs the `.playback` session and `audio` background mode; the page needs to believe it is visible |
+| Fullscreen, PiP, AirPlay, lock-screen player controls | iOS system fullscreen player, reached through `video.webkitEnterFullscreen()` from `fullscreen.js` | Avoids owning an `AVPlayer`/stream extractor; the system player already supports PiP and background |
+| Queue | `QueueStore` (Swift) + `queue-bridge.js` | Not a YouTube web feature in the form we need; small native state advanced by page events |
+| Sleep timer | Swift timer → JS `video.pause()` | Trivial native capability |
+| Keep-in-app navigation | `WKNavigationDelegate` / `WKUIDelegate` | Prevent bounces to the native YouTube app and `youtube://` links |
+
+## 3. Web view configuration (fixed decisions)
+
+These settings live in `Onlyu/Web/WebViewConfigurationBuilder.swift`. Do not change them casually; each one has a reason.
+
+| Setting | Value | Reason |
+| --- | --- | --- |
+| `websiteDataStore` | `.default()` | Persistent Google login, history, preferences across launches |
+| `allowsInlineMediaPlayback` | `true` | Inline `<video>` instead of auto-fullscreen |
+| `mediaTypesRequiringUserActionForPlayback` | `[]` | Allows script-driven `play()` for autoplay and background resume without a user gesture |
+| `allowsPictureInPictureMediaPlayback` | `true` | Required for PiP to be offered |
+| `preferences.isElementFullscreenEnabled` | `true` | Lets the Fullscreen API path work where WebKit supports it |
+| User agent | left at default | Google blocks sign-in from web views that advertise themselves as embedded apps; do **not** set `applicationNameForUserAgent` |
+| `allowsBackForwardNavigationGestures` | `true` | Native-feeling swipe back/forward |
+| Custom `WKURLSchemeHandler` | none | WKWebView cannot intercept `https`; ad blocking happens in JS + content rules instead |
+| Injected JS content world | page world (default) | Hooks must patch the page's own `fetch`, `JSON`, and `ytInitialPlayerResponse` |
+
+## 4. Injected script modules
+
+Scripts are plain `.js` files in `Onlyu/Scripts/`, copied into the bundle as resources, and turned into `WKUserScript`s by `ScriptLoader` in this fixed order:
+
+| Order | File | Injection time | Frames | Purpose |
+| --- | --- | --- | --- | --- |
+| 1 | `adblock.js` | document start | all | Hook network/JSON, prune ad fields, dismissal helpers |
+| 2 | `background.js` | document start | all | Fake page visibility, swallow lifecycle events, expose `window.__onlyuBg.resume()` |
+| 3 | `fullscreen.js` | document start | all | Make `requestFullscreen` route to `video.webkitEnterFullscreen()`; expose PiP helpers |
+| 4 | `ui-cleanup.js` | document end | all | CSS/JS cleanup: banners, feed ads, optional Shorts hiding, dark theme |
+| 5 | `queue-bridge.js` | document end | all | Watch `<video>` events and report `ended` / state to the native side |
+
+Rules for every module:
+
+- **Idempotent guard** on a namespaced global (`window.__onlyuAds`, `window.__onlyuBg`, …). Never define bare globals.
+- **Version constant** (`var VERSION = "0.1.0"`) and a `scriptInstalled` bridge message at the end of the IIFE.
+- **Fail soft**: wrap the whole IIFE in `try { … } catch (e) { postLog(...) }`. A broken adblock script must never stop playback.
+- **No external network calls** from scripts, except to the `onlyu` message handler.
+- **No remote code loading.** Changes ship as app updates.
+
+The per-module specs (hooks, pruned fields, selectors, bridge messages, failure modes) are in [USERSCRIPTS.md](USERSCRIPTS.md).
+
+## 5. JS ⇄ Swift bridge protocol
+
+Channel: `window.webkit.messageHandlers.onlyu.postMessage(payload)`.
+All payloads are plain objects with a `type` string. Unknown types are ignored (forward compatible). Native registers itself with a `WeakScriptMessageHandler` so there is no retain cycle with the web view configuration.
+
+### Page → native
+
+| `type` | Payload | When | Used by |
+| --- | --- | --- | --- |
+| `scriptInstalled` | `{ script, version }` | End of each module's IIFE | Diagnostics; confirms injection pipeline |
+| `player` | `{ event: "playing" \| "paused" \| "ended" \| "state" \| "timeupdate", videoId, title, currentTime, duration, rate }` | `video` element events, throttled | Background state, queue auto-advance, diagnostics |
+| `stats` | `{ script, pruned, blocked, dismissed }` | When counters change (throttled) | Diagnostics counters |
+| `log` | `{ script, level, message }` | Errors and milestones only | `os_log` / diagnostics |
+| `navigation` | `{ url }` | Watch page changes (`yt-navigate-finish`) | Title, queue context |
+
+### Native → page
+
+Native drives the page with `evaluateJavaScript`. Two kinds of calls:
+
+- **Direct player commands** in later phases: `document.querySelector('#movie_player').playVideo()`, `pauseVideo()`, `seekTo(seconds, true)`, `loadVideoByPlayerVars({ videoId: "…" })`, `setPlaybackRate(1.5)`, `setPlaybackQualityRange("hd720")`.
+- **Module hooks** exposed as namespaced functions, e.g. `window.__onlyuBg.resume()` called on `didEnterBackgroundNotification`; `window.__onlyuFs.enterPiP()` from a native PiP button.
+
+Keep the set of native → page calls small and documented here when added.
+
+### Message handling rules
+
+- Handle messages on the main actor.
+- Never trust payload shapes blindly: decode with `JSONSerialization`/`Codable` and bounds-check numbers.
+- Log at debug level only; counters update the diagnostics model.
+
+## 6. Content rule list
+
+`Onlyu/Resources/adblock-rules.json` is an array of WebKit content-blocker rules compiled once via `WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "onlyu-adblock-rules-v1", …)` and added to `userContentController` before the first page load.
+
+- Rules use only `block` actions in v1. CSS hiding stays in `ui-cleanup.js` so it can react to YouTube's DOM changes without a rebuild.
+- Keep rules conservative: never block `googlevideo.com` or `youtubei` broadly, since legitimate video and API traffic uses those hosts. Only block unambiguous ad hosts and ad-only paths (`/pagead/`, `/api/stats/ads`, etc.).
+- Bumping the rule set = bump the identifier suffix (`-v2`) or call `removeContentRuleList` first, because the store returns the previously compiled list for an existing identifier.
+
+## 7. Native services and data model
+
+### `QueueStore` (Phase 5)
+
+```swift
+struct QueueItem: Codable, Identifiable, Equatable {
+    let id: String            // videoId
+    var title: String?
+    var channel: String?
+    var duration: TimeInterval?
+    var thumbnailURL: URL?
+    var addedAt: Date
+    var source: Source        // .manual, .playlist, .watchLater
+}
+```
+
+- Stored as JSON at `Application Support/Onlyu/queue.json` (created on demand, excluded from iCloud backup not required).
+- The currently playing video is not removed from the list until it finishes or is skipped; `advance(after:)` returns the next item.
+- Auto-advance: on bridge `player.event == "ended"`, pop the next item and call `loadVideoByPlayerVars`. If nothing is queued, do nothing and let YouTube's own autoplay behave as usual.
+- Interplay with YouTube's own queue/autoplay: if YouTube is already auto-advancing (e.g. a playlist), the native queue only takes over when the user explicitly enqueued items.
+
+### `SleepTimer` (Phase 5)
+
+- One `Timer` (or `Task.sleep`); on fire: `evaluateJavaScript("document.querySelector('video')?.pause()")`.
+- UI: a short list (5/10/15/30/45/60 min, "end of video"). Cancel on user action. State shown in the diagnostics/controls sheet.
+
+### `PlaybackAudioSession` (Phase 0, already in skeleton)
+
+- `setCategory(.playback, mode: .default)` and `setActive(true)`.
+- `UIBackgroundModes = [audio]` in `Config/Info.plist`.
+- Activated at app launch; re-activated when playback starts or the app returns to foreground if the system deactivated it.
+
+### `DiagnosticsModel` (Phase 6)
+
+- Which scripts reported `scriptInstalled` and with which version.
+- Whether the content rule list compiled (rule count).
+- Last prune/block stats from each script.
+- Current URL, whether a `<video>` is present, last 50 log lines.
+- Actions: reload page, reinstall scripts (reload), copy diagnostics to clipboard.
+
+## 8. Navigation policy
+
+| URL kind | Policy |
+| --- | --- |
+| `http`, `https`, `about`, `blob`, `data` | Allow inside the web view |
+| `youtube://`, `intent://`, `vnd.youtube:`, `googlechrome://`, App Store links (`itms-apps://`) | Cancel (never leave the app via a scheme the page chose) |
+| `target="_blank"` / `window.open` | `WKUIDelegate` loads the URL in the same web view and returns `nil` (Google sign-in flow and "open in new tab" links depend on this; revisit popup-heavy login flows in Phase 1) |
+
+External links in the description (e.g. a creator's shop) also stay in the web view in v1. Adding "Open in Safari" as a long-press/link preview action is a later polish item, not required for the goals.
+
+## 9. File map (target state)
+
+```
+Onlyu/
+  App/
+    OnlyuApp.swift                    @main, configures audio session
+    ContentView.swift                 Root view: WebViewContainer
+    PlaybackAudioSession.swift        AVAudioSession helper
+  Web/
+    WebViewContainer.swift            UIViewRepresentable bridge to SwiftUI
+    BrowserController.swift           Owns WKWebView; delegates; lifecycle; loads start page
+    WebViewConfigurationBuilder.swift WKWebViewConfiguration factory (see §3)
+    ScriptLoader.swift                Loads Scripts/*.js → [WKUserScript] in fixed order
+    ContentRuleStore.swift            Compiles/loads adblock-rules.json
+  Bridge/
+    BridgeMessage.swift               Typed decoding of page → native payloads   (Phase 1)
+    WeakScriptMessageHandler.swift    Weak forwarding handler (in skeleton)
+  Features/
+    QueueStore.swift                  (Phase 5)
+    SleepTimer.swift                  (Phase 5)
+    DiagnosticsModel.swift            (Phase 6)
+  Scripts/
+    adblock.js  background.js  fullscreen.js  ui-cleanup.js  queue-bridge.js
+  Resources/
+    adblock-rules.json
+  Assets.xcassets/
+Config/
+  Info.plist
+scripts/
+  build.sh  run-device.sh
+```
+
+## 10. Threading & lifecycle notes
+
+- `BrowserController` and all WebKit delegate callbacks run on the main actor.
+- `ContentRuleStore.compileIfNeeded` may call back on a background queue; hop back to `@MainActor` before touching the web view configuration (the skeleton already does this).
+- On `didEnterBackgroundNotification` (Phase 3): activate the audio session, take a `beginBackgroundTask`, call `window.__onlyuBg.resume()` with short retries, end the task when done or when the system expiration handler fires.
+- On `willEnterForegroundNotification`: end any pending background task, refresh diagnostics, and optionally re-activate the audio session.
+
+## 11. Failure modes to design for
+
+| Failure | Detection | Fallback |
+| --- | --- | --- |
+| YouTube renames an ad field | Ads reappear; prune counters stop rising | Update key table in `adblock.js`, ship new build |
+| Enforcement modal appears | `.ytd-enforcement-message-view-model` detected; log event | Dismiss and continue; if playback is blocked, reload page with prune already active |
+| Server-stitched ad in stream | `serverStitchedAd` marker in player response (Phase 2 diagnostics) | Cannot remove; let it play and log |
+| Background resume rejected by page | No `playing` event after `resume()` | Retry once more; otherwise leave paused, show nothing |
+| PiP exits immediately | `leavepictureinpicture` right after start | Keep fullscreen player open; document as known YouTube behaviour |
+| Google login refused | Login page shows "browser not secure" | No workaround in-app; sign in via a different path or retry later; record in diagnostics |
+| Content rule compile error | `compileContentRuleList` returns error | Continue without rules; JS pruning still works |
+| Script resource missing from bundle | `ScriptLoader` logs missing name | Continue with remaining scripts |

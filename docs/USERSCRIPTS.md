@@ -1,0 +1,233 @@
+# Injected script modules
+
+These are injected by `ScriptLoader` in the order listed. All of them are plain browser JavaScript bundled with the app. Each module is an IIFE with a version constant, an idempotence guard on a `window.__onlyu*` global, and a `scriptInstalled` bridge message. `post(payload)` below means `window.webkit?.messageHandlers?.onlyu?.postMessage(payload)`.
+
+Selectors and response keys change as YouTube ships new web builds. Treat every selector/key list as a **table at the top of the file** that is easy to update; verify on the device with Safari Web Inspector (see [SETUP.md](SETUP.md#debugging-with-web-inspector)).
+
+---
+
+## 1. `adblock.js` — injected at document start, all frames
+
+Goal: YouTube's player never sees an ad to play, and enforcement prompts do not block playback.
+
+### 1.1 Response hooks
+
+Install once (guard `window.__onlyuAds`). All hooks must preserve the original behaviour for non-matching data and must not throw into page code.
+
+| Target | Technique | Notes |
+| --- | --- | --- |
+| `window.fetch` | Wrap; for `Response` objects whose URL matches `youtubei/v1/player`, `youtubei/v1/next`, `youtubei/v1/browse`, or `/youtubei/v1/search`, clone and read JSON, prune, return a new `Response` with a `JSON.stringify` body | Do **not** await/consume the original body; clone first |
+| `XMLHttpRequest` | Patch `open`, `send`; add a `load` listener that prunes `responseText`/`response` for matching URLs | Some YouTube requests still use XHR |
+| `JSON.parse` | Wrap; if the result is an object carrying player/feed ad keys, prune it and return the pruned object | Catches responses parsed from inline script strings |
+| `window.ytInitialPlayerResponse` | `Object.defineProperty` setter; prune on assignment, getter returns the pruned object | Set inline by the watch page before the player initialises |
+| `window.ytInitialData` | Same setter technique; prune feed/search ad renderers | Home, search, subscriptions |
+
+Matching URLs can be loose (`/youtubei\/v1\/(player|next|browse|search)/`); pruning is a no-op when the keys are absent.
+
+### 1.2 Fields to prune (player response)
+
+From the object `value` (player response):
+
+```js
+delete value.adPlacements;                 // preroll / midroll placements
+delete value.playerAds;                    // player ad config
+delete value.adSlots;                      // older ad slot list
+delete value.adBreakHeartbeatParams;       // ad break heartbeat
+// anti-adblock upsell dialog payload
+if (value.auxiliaryUi?.messageRenderers) {
+  delete value.auxiliaryUi.messageRenderers.upsellDialogRenderer;
+}
+```
+
+Also prune the same keys wherever they appear one level down: `value.playerResponse`, `value.playerResponse.playerConfig` is left alone unless evidence shows ad keys there (verify on device first).
+
+Optional detection for diagnostics: if `value.playerResponse?.streamingData?.serverStitchedAd` (or similar marker) is present, post `{ type: "stats", script: "adblock", ssai: true }`. Do **not** try to strip the media stream; SSAI ads cannot be removed client-side.
+
+### 1.3 Renderers to prune (feed / search / next)
+
+Prune these keys from any object encountered during recursive pruning of `ytInitialData` / browse / search / next responses:
+
+```
+adSlotRenderer              promotedSparklesWebRenderer
+promotedVideoRenderer       compactPromotedVideoRenderer
+displayAdRenderer           companionAdRenderer
+brandVideoSingletonRenderer statementBannerRenderer
+feedAdViewModel             searchPyvRenderer
+```
+
+Lists whose items become empty can be left empty (YouTube's web client handles an empty `contents` array). Do not remove `itemSectionRenderer.contents` wrappers themselves.
+
+### 1.4 DOM cleanup (paired with `ui-cleanup.js`)
+
+`adblock.js` owns the enforcement/anti-adblock dialogs because they are playback-critical:
+
+- `ytd-enforcement-message-view-model`, `tp-yt-paper-dialog:has(ytd-enforcement-message-view-model)` — "Ad blockers violate YouTube's Terms of Service". Remove the element and let the page continue; if YouTube pauses playback, call `play()` on the video.
+- "Experiencing interruptions?" prompts: `ytd-mealbar-promo-renderer`, `ytd-popup-container` dialogs whose text matches `/Experiencing interruptions|Ad blockers/i`. Click the dismiss/"Allow" button if one exists, else remove the dialog.
+- "Video paused. Still watching?" (`yt-confirm-dialog-renderer`, `ytd-confirm-dialog-renderer`): click the confirm button when present. This dialog is YouTube's idle check, unrelated to ads, and fires often when the app is backgrounded (Phase 3).
+
+Use a `MutationObserver` on `document.documentElement` (childList + subtree, throttled with `requestIdleCallback`/`setTimeout(…, 200)`) rather than a tight polling loop. Stop observing when the document is torn down.
+
+### 1.5 Stats and logs
+
+- `stats`: `{ type: "stats", script: "adblock", pruned: <count of player responses pruned>, blocked: <DOM dialogs dismissed>, ssai: <bool> }`, throttled to at most once per 2 s.
+- `log` on hook installation failure or unexpected shape.
+
+### 1.6 Failure modes / verification
+
+- Ads return → check whether YouTube renamed fields; inspect `ytInitialPlayerResponse` in Web Inspector on a video with a known ad.
+- Page breaks (blank home) → pruning removed something structural; narrow the renderer list.
+- Enforcement modal → check selector still matches; YouTube sometimes changes the custom element tag.
+- Verify with: a video with preroll and midroll ads, a search results page with ads, the home feed, Shorts.
+
+---
+
+## 2. `background.js` — injected at document start, all frames
+
+Goal: YouTube's page keeps playing when the app is backgrounded or the screen locks. Based on the technique in `Arthurdotself/Youtube-no-ads`, with a narrow resume window so that a user-initiated pause is respected.
+
+### 2.1 What it does
+
+```js
+window.__onlyuBg = { version: "0.1.0", resume: resume };
+```
+
+1. **Visibility spoof** (only if the property is configurable; ignore failures):
+   - `Document.prototype.hidden` → `false`
+   - `Document.prototype.webkitHidden` → `false`
+   - `Document.prototype.visibilityState` → `"visible"`
+   - `Document.prototype.webkitVisibilityState` → `"visible"`
+   - `Document.prototype.hasFocus` → `function () { return true; }`
+2. **Swallow lifecycle events** in the capture phase on `window` and `document`:
+   `visibilitychange`, `webkitvisibilitychange`, `pagehide`, `freeze`, `blur`.
+   The listener records `hiddenAt = Date.now()` and `wasPlaying = !video.paused && !video.ended` but does not stop other libraries seeing the event... it calls `stopImmediatePropagation()` to keep YouTube's listeners from running. (Registered via `addEventListener(type, handler, true)`.)
+3. **Pause safety net**: capture-phase `pause` listener on `document`. If `wasPlaying && Date.now() - hiddenAt < 2000`, call `video.play()` immediately and once more after 250 ms. Ignore pauses later than 2 s after hiding, so pausing from the lock screen works.
+4. **`resume()`**: called from Swift on `didEnterBackgroundNotification`. If a video exists, `wasPlaying`, `video.paused`, and `Date.now() - hiddenAt < 4000`, call `video.play()` (swallow the promise rejection). Returns `true`/`false`.
+
+Target video: `document.querySelector("video.html5-main-video") || document.querySelector("video")`. Only react to `pause` events whose target is a `VIDEO` element.
+
+### 2.2 Native side (Phase 3, for reference)
+
+```
+didEnterBackgroundNotification:
+  PlaybackAudioSession.activate()
+  backgroundTask = UIApplication.shared.beginBackgroundTask(...)
+  for delay in [0.15, 0.5, 1.2, 2.5]:
+      evaluateJavaScript("window.__onlyuBg && window.__onlyuBg.resume()")
+      sleep(delay)
+  end background task
+willEnterForegroundNotification:
+  end task
+```
+
+### 2.3 Failure modes / verification
+
+- Audio stops on lock → check the audio session category/active state and that `UIBackgroundModes` contains `audio` in the built Info.plist.
+- Video pauses and stays paused when backgrounded → YouTube paused via a path other than the `pause` event (e.g. replacing the video element or `loadVideoByPlayerVars`); check what the page does in Web Inspector.
+- User pauses from the lock screen and it resumes → the 2 s window is too wide or `wasPlaying` was stale; tighten.
+- "Still watching?" prompt appears while backgrounded → handled by `adblock.js` §1.4; verify the dialog selector.
+
+---
+
+## 3. `fullscreen.js` — injected at document start, all frames
+
+Goal: a working fullscreen button on iPhone that sends the `<video>` to iOS's native fullscreen player (which supplies PiP, AirPlay and the lock-screen controls), and helpers for a native PiP trigger.
+
+### 3.1 Fullscreen restoration
+
+If `document.fullscreenEnabled` and `document.webkitFullscreenEnabled` are both falsy (which is the iPhone situation):
+
+- Define `document.fullscreenEnabled` / `document.webkitFullscreenEnabled` getters returning `true`.
+- Replace `Element.prototype.requestFullscreen` / `webkitRequestFullscreen` / `webkitRequestFullScreen` with a function that finds the target video (`this` if it is a `VIDEO`, else the page's main video) and calls `video.webkitEnterFullscreen()` when available, returning `Promise.resolve()` / `Promise.reject(TypeError)` accordingly.
+- `document.exitFullscreen` / `document.webkitExitFullscreen` → if `document.fullscreenElement`/`webkitFullscreenElement` exists call `document.webkitCancelFullScreen?.()` or the video's `webkitExitFullscreen()`; return `Promise.resolve()`.
+- Leave everything untouched when the real API exists (iPad, macOS).
+
+### 3.2 PiP helpers
+
+- Strip `disablePictureInPicture` from videos as they appear (MutationObserver or on `play`), and cancel YouTube's `leavepictureinpicture` handlers if they immediately exit PiP (verify on device before adding any suppression; some builds do not need it).
+- Expose:
+  ```js
+  window.__onlyuFs = {
+    version: "0.1.0",
+    enterFullscreen: function () { ... video.webkitEnterFullscreen() ... },
+    enterPiP: function () { ... }
+  };
+  ```
+  `enterPiP` tries `video.webkitSetPresentationMode("picture-in-picture")`, then `video.requestPictureInPicture()`. It is called from a native button tap; if WebKit refuses it because the call did not originate from a page gesture, the system fullscreen player's own PiP button remains the fallback (same as Video Lite's behaviour).
+
+### 3.3 Failure modes / verification
+
+- Fullscreen button missing → the script did not install before the page's feature detection ran, or YouTube's own handler overrides ours; verify with Web Inspector.
+- Native player opens but no PiP button → check `allowsPictureInPictureMediaPlayback`, the audio session category, and the `audio` background mode.
+- PiP opens then immediately closes → YouTube's `leavepictureinpicture` handler or the video element being torn down; record in diagnostics.
+- Exiting fullscreen leaves the page in a broken state (black player, no controls) → note which videos reproduce; usually YouTube's own player reacting to presentation-mode changes.
+
+---
+
+## 4. `ui-cleanup.js` — injected at document end, all frames
+
+Goal: remove web-only clutter that breaks the "native app" feel, and support hiding Shorts and other options. None of this is playback-critical.
+
+### 4.1 Stylesheet
+
+Inject (once) a `<style id="onlyu-style">` with rules grouped by purpose:
+
+| Group | Candidate selectors (verify on device) |
+| --- | --- |
+| "Open in YouTube app" banners/interstitials | `ytm-smart-app-banner`, `#smartbanner`, `ytd-smart-app-banner-renderer`, `.smartbanner`, `ytm-promo-shelf-renderer` app promos |
+| Feed ad containers (backup to pruning) | `ytd-ad-slot-renderer`, `ytd-companion-slot-renderer`, `ytd-promoted-sparkles-web-renderer`, `ytd-display-ad-renderer`, `ytd-promoted-video-renderer`, `ytm-companion-slot`, `ytd-in-feed-ad-layout-renderer` |
+| Promo/consent dialogs | `ytd-popup-container tp-yt-paper-dialog` matching known copy (click dismiss in JS instead of blind hiding), `ytd-mealbar-promo-renderer` |
+| Shorts (only when the "Hide Shorts" setting is on) | `ytd-reel-shelf-renderer`, `ytd-rich-shelf-renderer[is-shorts]`, `ytd-guide-entry-renderer:has(a[title="Shorts"])`, `ytm-pivot-bar-item-renderer:has([title="Shorts"])` |
+| Merch / ticket / shop shelves (optional) | `ytd-merch-shelf-renderer`, `ytd-ticket-shelf-renderer` |
+
+Settings come from a `window.__onlyuSettings` object injected by Swift (or read from `localStorage` under `onlyu.*` keys). Start with `hideShorts: false` until Phase 6 decides the default.
+
+### 4.2 Behaviour
+
+- Force the dark theme where possible (verify what YouTube's mobile web reads: `prefers-color-scheme`, `html[dark]`, cookie `PREF`). The native shell already uses dark appearance and a black background, so the worst case is a brief mismatch.
+- Respect consent/compliance dialogs: never auto-accept legal consents; only dismiss "open app" and promo dialogs.
+- Optional click-dismiss logic for dialogs that cannot be hidden by CSS alone (find button whose text matches `Not now|No thanks|Dismiss|Close|Skip`).
+
+### 4.3 Failure modes / verification
+
+- Home feed blank or missing sections → a selector is too broad; narrow to the ad/promo elements.
+- Sign-in broken → cleanup must not touch accounts.google.com; scope selectors so they never match on Google domains (check `location.hostname` before running).
+- Shorts hiding removes the Shorts tab but also hides a legitimate shelf on channel pages → acceptable; document.
+
+---
+
+## 5. `queue-bridge.js` — injected at document end, all frames
+
+Goal: tell the native side what is playing and when a video ends, so `QueueStore` can advance, and expose small helpers for the queue UI.
+
+### 5.1 What it does
+
+- Track the main video element (`video.html5-main-video` or first `video`). Attach listeners (once per element, via a `WeakSet`): `play`, `playing`, `pause`, `ended`, `ratechange`, `timeupdate` (throttled to one message per 5 s), `loadedmetadata`.
+- On `ended`: post `{ type: "player", event: "ended", videoId }`. Extract `videoId` from `location.href` (`v=` parameter) or the player element's `getVideoData().video_id` when available.
+- On `yt-navigate-finish` / `yt-page-data-updated` (document-level events YouTube fires on SPA navigation): post `{ type: "navigation", url: location.href }` and a fresh `player` state message. Title: `document.title` (strip " - YouTube").
+- Expose helpers for native calls:
+  ```js
+  window.__onlyuQueue = {
+    version: "0.1.0",
+    playVideoById: function (id) { /* movie_player.loadVideoByPlayerVars({videoId:id}) or location.href = watch URL */ },
+    pause: function () { ... }, play: function () { ... },
+    seekTo: function (s) { ... }, setRate: function (r) { ... }
+  };
+  ```
+  Prefer `document.querySelector("#movie_player").loadVideoByPlayerVars({ videoId: id })`; fall back to `location.href = "https://m.youtube.com/watch?v=" + id`.
+
+### 5.2 Interaction with YouTube playlists/autoplay
+
+- If the user has not enqueued anything natively, native ignores `ended` and lets YouTube autoplay as normal.
+- If the native queue is non-empty, native calls `playVideoById` with the next item on `ended`. If the user is in a YouTube playlist and uses its own queue, leave it alone.
+
+### 5.3 Failure modes / verification
+
+- `ended` never fires because YouTube replaces the video element → re-attach listeners via MutationObserver or `yt-player-updated` events.
+- Advancing loads the next video but audio stays paused (YouTube's background pause logic) → call `play()` after `loadVideoByPlayerVars` and let `background.js` handle visibility.
+- Duplicate messages from iframes → only report from the top frame (`window.top === window`) for `queue-bridge.js`.
+
+---
+
+## 6. Version tracking
+
+Each module keeps `var VERSION = "x.y.z"` and posts `scriptInstalled`. Bump the version whenever behaviour changes, and record the matching app build in the diagnostics screen. When YouTube changes something, the diagnostics screen should make it obvious which module is stale (e.g. `adblock` installed but `pruned` counter not rising).

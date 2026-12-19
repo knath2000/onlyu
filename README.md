@@ -1,0 +1,81 @@
+# Onlyu
+
+A personal-use iPhone app for watching YouTube **without ads**, with **background playback**, **Picture-in-Picture**, a **queue**, and **Google sign-in**.
+
+Onlyu does not rebuild YouTube. It wraps YouTube's own mobile web client (`m.youtube.com`) in a `WKWebView` and adds a thin native Swift shell plus a handful of injected scripts. That keeps 100% of the browsing, feed, search, comments, playlists and sign-in UI as YouTube's own, and leaves streaming (SABR, PoToken, etc.) to YouTube's own web player.
+
+> Personal project. Built and installed on one iPhone with a free Apple Personal Team. Not for App Store distribution.
+
+## Status
+
+| Phase | What | State |
+| --- | --- | --- |
+| 0 | Workspace, docs, compiling skeleton | ✅ done |
+| 1 | Browser shell & sign-in | ⬜ next |
+| 2 | Ad blocking | ⬜ |
+| 3 | Background play | ⬜ |
+| 4 | Fullscreen & Picture-in-Picture | ⬜ |
+| 5 | Queue & sleep timer | ⬜ |
+| 6 | Hardening & diagnostics | ⬜ |
+
+## How it works
+
+```
+WKWebView (m.youtube.com)  ──  adblock.js, background.js, fullscreen.js,
+        │                       ui-cleanup.js, queue-bridge.js
+        │  JS ⇄ Swift bridge (window.webkit.messageHandlers.onlyu)
+        ▼
+Thin native shell  ──  audio session, background task, queue store, sleep timer,
+                       fullscreen/PiP hand-off to iOS's own video player
+```
+
+The reasoning behind this design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/RESEARCH.md](docs/RESEARCH.md).
+
+## Docs
+
+| Doc | What is in it |
+| --- | --- |
+| [docs/PLAN.md](docs/PLAN.md) | Goal, decisions, phases with tasks and acceptance criteria, risks, maintenance |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, file map, script loading, JS⇄Swift bridge protocol, data model |
+| [docs/USERSCRIPTS.md](docs/USERSCRIPTS.md) | Spec for each injected script: hooks, fields pruned, selectors, bridge events, failure modes |
+| [docs/RESEARCH.md](docs/RESEARCH.md) | What Video Lite and ProTube do to get ad-free YouTube, the evidence, and the implications for Onlyu |
+| [docs/SETUP.md](docs/SETUP.md) | Xcode signing with the personal team, running on the iPhone, free-team expiry, debugging with Web Inspector |
+| [docs/TESTING.md](docs/TESTING.md) | Manual acceptance test checklist for ads, background play, PiP, queue, sign-in |
+
+## Quickstart
+
+Requirements: macOS with Xcode 27+, the paired iPhone with Developer Mode enabled, and the Apple ID signed in to Xcode (Personal Team `ZF7B8XHJ8P`).
+
+```bash
+# compile check, no signing
+scripts/build.sh
+
+# build + install + launch on the paired iPhone
+scripts/run-device.sh
+```
+
+Or open `Onlyu.xcodeproj` in Xcode, pick the **Onlyu** scheme and the iPhone, and press Run. Details in [docs/SETUP.md](docs/SETUP.md).
+
+## Repository layout
+
+```
+Onlyu.xcodeproj/           Xcode project (synchronized-folder project, shared scheme)
+Onlyu/
+  App/                     App entry point, audio session, root view
+  Web/                     WKWebView configuration, script loader, content-rule loader, browser controller
+  Bridge/                  JS ⇄ Swift message plumbing (Phase 1+)
+  Features/                Native queue store, sleep timer, diagnostics (Phase 5+)
+  Scripts/                 Injected user scripts (bundled resources)
+  Resources/               Content-blocker rules (adblock-rules.json)
+  Assets.xcassets/         App icon and accent colour
+Config/Info.plist          Partial plist merged with generated keys (UIBackgroundModes, etc.)
+scripts/                   build.sh, run-device.sh
+docs/                      Plan and design documents
+```
+
+## Ground rules (from the plan)
+
+- **No remote code.** All injected JavaScript ships inside the app bundle. Remote *data* (selector lists, rule sets) is acceptable later; remotely downloaded executable JS is not.
+- **No custom player as the primary engine.** Playback stays in YouTube's web player; the only native player is iOS's own fullscreen player, which the web `<video>` hands off to for PiP/AirPlay.
+- **No YouTube branding or "ad-free" promises** in bundle display name, metadata, or user-facing marketing (keeps the "generic browser" posture the working apps use; relevant if this ever leaves the phone).
+- **Keep scripts small, isolated, and versioned** so one broken module cannot take playback down.

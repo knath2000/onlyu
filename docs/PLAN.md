@@ -1,0 +1,177 @@
+# Onlyu — Implementation Plan
+
+Status: **Phase 0 done** (workspace, docs, compiling skeleton). Next: Phase 1.
+Last updated: 2026-12-19.
+
+## 1. Goal
+
+A personal iPhone app that plays YouTube with:
+
+- **No ads** — no preroll, midroll, feed, search or Shorts ads, and no anti-adblock modals
+- **Background playback** — audio continues when the screen is locked or another app is in front
+- **Picture-in-Picture** — a floating video window that keeps playing
+- **A queue** — add videos, reorder, auto-advance, persisted across launches
+- **Google sign-in** — subscriptions, history, playlists, likes, personalised home all work
+- **A native feel** — YouTube's own mobile UI for everything, with as little of our own UI as possible
+
+### Non-goals for v1
+
+Public distribution, App Store submission, iPad/Apple TV/Mac, video downloads, Chromecast (needs a direct media URL), a custom feed or recommendation UI, SponsorBlock, DeArrow, a custom player, offline playback.
+
+## 2. Chosen approach
+
+**Web-native wrapper.** A `WKWebView` loads `https://m.youtube.com/`. YouTube's own web client provides every screen (home, subscriptions, search, watch page, comments, playlists, Shorts, settings, login). Five small injected JavaScript modules and a thin native Swift shell add the capabilities the web does not have:
+
+| Goal | Where it is implemented |
+| --- | --- |
+| No ads | `adblock.js` prunes `adPlacements`, `playerAds`, `adSlots`, `adBreakHeartbeatParams` and feed ad renderers from player/feed responses; `adblock-rules.json` blocks ad hosts; `ui-cleanup.js` hides leftovers |
+| Background play | `AVAudioSession(.playback)` + `UIBackgroundModes: audio`; `background.js` fakes page visibility and re-plays within a 2 s window; Swift calls `window.__onlyuBg.resume()` on backgrounding |
+| PiP + fullscreen | `fullscreen.js` restores the fullscreen button and routes it to `video.webkitEnterFullscreen()`; iOS's native fullscreen player provides PiP, AirPlay and lock-screen controls |
+| Queue | `QueueStore` in Swift + `queue-bridge.js` events; auto-advance via `loadVideoByPlayerVars` |
+| Sign-in | Normal Google login in the web view with `WKWebsiteDataStore.default()` and the default Safari-like user agent; popup handling in `WKUIDelegate` |
+| Native feel | YouTube's own UI, forced dark theme, black launch background, swipe back/forward gestures, no app-specific UI except a queue sheet, sleep timer and diagnostics |
+
+### Why not the alternatives
+
+- **Hybrid / custom "Enhanced Player" (AVPlayer + extracted stream):** this is the part of Video Lite that kept breaking (`docs/RESEARCH.md` §1). SABR, PoToken and server-stitched ads make direct stream extraction a moving target. It would be a second full-time project and is not needed for any of the five goals.
+- **Fully native client (InnerTube + AVPlayer):** gives robust background/PiP/queue but requires rebuilding feeds, search, comments, playlists and login (SmartTubeIOS/Yattee style). That directly violates "as little UI reinvention as possible".
+
+Both alternatives remain possible as later add-ons (Phase 7), never as the primary engine.
+
+## 3. Decisions
+
+| ID | Decision | Rationale |
+| --- | --- | --- |
+| D1 | Web-native wrapper on `m.youtube.com` | Zero UI reinvention; streaming stays YouTube's problem |
+| D2 | All injected JS ships in the app bundle; no remote code | Security, and App Review rules if it ever leaves the phone; remote *data* is acceptable later |
+| D3 | Injected scripts run in the page world, all frames, fixed order `adblock → background → fullscreen → ui-cleanup → queue-bridge` | Hooks must patch the page's own objects; ordering guarantees pruning is installed before the page runs |
+| D4 | PiP and fullscreen come from iOS's system player via `webkitEnterFullscreen()`, not an `AVPlayer` we own | No stream extraction; PiP and background-while-PiP come for free |
+| D5 | Queue, sleep timer, settings and diagnostics are native Swift | Small state machines; not worth doing in the page |
+| D6 | Personal distribution only: free Apple Personal Team `ZF7B8XHJ8P`, bundle ID `com.knath88.onlyu`, iPhone 14 Pro `00008120-000A75340AC0201E` | Free re-sign every 7 days is acceptable for a personal app; see `SETUP.md` |
+| D7 | No `SFSafariViewController`, no custom user agent suffix, no `WKURLSchemeHandler` for https | Cannot inject scripts in SFSafariViewController; branding the UA breaks Google sign-in; WKWebView cannot intercept https |
+| D8 | iOS 17.0 minimum, iPhone only | Uses modern WebKit APIs (`isElementFullscreenEnabled`, PiP content source) and matches the target device |
+| D9 | Keep the generic "browser" posture; no YouTube branding, no "ad-free" promises in bundle name or metadata | Matches what working apps do; matters if distribution ever changes |
+
+## 4. Phases
+
+Each phase is shippable on its own: if a later phase misbehaves, earlier capabilities keep working. Check items off here as they land and bump the status table in `README.md`.
+
+### Phase 0 — Workspace, docs, compiling skeleton ✅ (done 2026-12-19)
+
+- [x] Root docs: `README.md`, `docs/PLAN.md`, `docs/ARCHITECTURE.md`, `docs/USERSCRIPTS.md`, `docs/RESEARCH.md`, `docs/SETUP.md`, `docs/TESTING.md`
+- [x] `Onlyu.xcodeproj` (synchronized-folder project, shared scheme, automatic signing with team `ZF7B8XHJ8P`)
+- [x] Swift skeleton: `OnlyuApp`, `ContentView`, `WebViewContainer`, `BrowserController`, `WebViewConfigurationBuilder`, `ScriptLoader`, `ContentRuleStore`, `PlaybackAudioSession`, `WeakScriptMessageHandler`
+- [x] Bundle resources: placeholder script modules that announce themselves over the bridge, starter `adblock-rules.json`, asset catalog, partial `Config/Info.plist` with `UIBackgroundModes: audio`
+- [x] Helper scripts: `scripts/build.sh` (unsigned compile check), `scripts/run-device.sh` (build → install → launch on the paired iPhone)
+- [x] Unsigned generic-device build verified with `xcodebuild`
+
+**Exit criteria:** project builds; docs describe every module; skeleton loads `m.youtube.com` on device (verified in Phase 1).
+
+### Phase 1 — Browser shell & sign-in
+
+- [ ] Install on the paired iPhone with `scripts/run-device.sh`; trust the developer certificate; confirm the app stays signed in across relaunch
+- [ ] Verify Google sign-in end to end: account chooser popup, consent screens, 2FA if enabled; no bounce to Safari or the YouTube app
+- [ ] Navigation policy check: `youtube://`, `intent://`, `itms-apps://` cancelled; external `https` links (channel links, merch, etc.) stay in the web view in v1
+- [ ] `WKUIDelegate` popup handling verified for `window.open` used by Google login (currently loads in the same web view)
+- [ ] First `ui-cleanup.js` rules: hide "Open in YouTube" smart banners/interstitials; force dark theme; no visible web chrome beyond YouTube's own
+- [ ] Native polish: black background (no white flash), swipe-back gesture, safe-area/rotation behaviour (portrait + landscape), status bar style, no app-specific tab bar
+- [ ] `BridgeMessage` decoding in `Bridge/` (typed) + `scriptInstalled` diagnostics log
+- [ ] Add a minimal, hidden diagnostics entry point (e.g. three-finger double tap or shake) that just lists installed scripts for now; expand in Phase 6
+
+**Exit criteria:** `TESTING.md` §1 passes (sign-in, relaunch persistence, subscriptions, history, likes, playlists, no app bounces).
+
+### Phase 2 — Ad blocking
+
+- [ ] `adblock.js` hooks installed at document start in all frames: `fetch`, XHR, `JSON.parse`, `ytInitialPlayerResponse` and `ytInitialData` setters; idempotent guard; fail-soft
+- [ ] Prune player-response keys: `adPlacements`, `playerAds`, `adSlots`, `adBreakHeartbeatParams`, `auxiliaryUi.messageRenderers.upsellDialogRenderer`
+- [ ] Prune feed/search/next ad renderers (`adSlotRenderer`, `promotedSparklesWebRenderer`, `promotedVideoRenderer`, `displayAdRenderer`, `companionAdRenderer`, `brandVideoSingletonRenderer`, `statementBannerRenderer`, `feedAdViewModel`, `searchPyvRenderer`) — confirm exact names on device before committing the list
+- [ ] Enforcement dialogs: `ytd-enforcement-message-view-model` removal + resume playback if paused; "Experiencing interruptions?" prompt dismissal; "Video paused. Still watching?" auto-continue
+- [ ] Validate `adblock-rules.json` starter rules on device with Web Inspector; remove anything that interferes with playback; never block `googlevideo.com` or `youtubei` broadly
+- [ ] `stats` bridge messages → counters (pruned responses, dismissed dialogs, SSAI marker seen)
+- [ ] `ui-cleanup.js` backup selectors for ad containers in feed/search/watch next
+
+**Exit criteria:** `TESTING.md` §2 passes: no preroll/midroll/feed/search/Shorts ads across the test set; no enforcement modal; seeking, quality and captions unaffected; home feed still populates.
+
+### Phase 3 — Background play
+
+- [ ] `background.js`: visibility spoof (`hidden`, `webkitHidden`, `visibilityState`, `hasFocus`), capture-phase swallowing of `visibilitychange`/`webkitvisibilitychange`/`pagehide`/`freeze`/`blur`, 2 s pause-resume safety net, `window.__onlyuBg.resume()`
+- [ ] Native: observe `didEnterBackgroundNotification` / `willEnterForegroundNotification`; activate audio session; `beginBackgroundTask` with expiration handler; call `resume()` at 0.15/0.5/1.2/2.5 s; end task cleanly
+- [ ] Verify audio session stays `.playback` + active after interruptions (phone call, Siri, other audio apps)
+- [ ] Lock-screen behaviour: play/pause works and a manual pause is not overridden; Now Playing metadata comes from the page's Media Session (verify; add `MPNowPlayingInfoCenter` only if missing)
+- [ ] "Still watching?" confirm auto-handled while backgrounded (from Phase 2) and no other idle prompts interrupt audio
+
+**Exit criteria:** `TESTING.md` §3 passes: 10+ minutes of locked-screen playback, app switching, Control Center, headphone pause/resume.
+
+### Phase 4 — Fullscreen & Picture-in-Picture
+
+- [ ] `fullscreen.js`: expose `fullscreenEnabled`, patch `requestFullscreen`/`webkitRequestFullscreen` → `video.webkitEnterFullscreen()`, patch exits; no-op where the real API exists
+- [ ] Strip `disablePictureInPicture`; add `window.__onlyuFs.enterFullscreen()` / `enterPiP()` helpers
+- [ ] Confirm the system fullscreen player shows the PiP button and PiP keeps playing when the app is backgrounded
+- [ ] Optional native PiP button overlay: a small button that calls `__onlyuFs.enterPiP()` from a tap; if WebKit rejects the gesture, hide the button and document the fullscreen-player path as the supported one
+- [ ] Suppress YouTube handlers that exit PiP immediately, only if observed on device
+- [ ] Verify state after leaving PiP/fullscreen: page controls, captions and quality still usable, video not duplicated or reloaded
+
+**Exit criteria:** `TESTING.md` §4 passes: PiP from watch page, PiP while backgrounded, AirPlay route picker in fullscreen player, exit returns to a working page.
+
+### Phase 5 — Queue & sleep timer
+
+- [ ] `QueueStore` (JSON at `Application Support/Onlyu/queue.json`; add/remove/reorder/clear; `next(after:)`)
+- [ ] `queue-bridge.js`: video event tracking, `ended` + `navigation` messages, `window.__onlyuQueue.playVideoById/pause/play/seekTo/setRate`, top-frame only
+- [ ] Native queue sheet: list, reorder, remove, tap to play, "Clear"; presentation as a compact sheet from a small button (the only new UI in v1)
+- [ ] "Add to queue" entry: inject into YouTube's three-dot menu via a bridge/context approach, or a native share-sheet/share-extension-free alternative: a "Paste link → add to queue" row in the queue sheet (pick whichever is less brittle on device first)
+- [ ] Auto-advance on `ended` when native queue is non-empty; never fight YouTube's own playlist/autoplay when the native queue is empty
+- [ ] `SleepTimer`: 5/10/15/30/45/60 min and "end of video"; pauses via page JS; cancel from queue/settings sheet
+- [ ] Persist queue across launches and across sign-in changes
+
+**Exit criteria:** `TESTING.md` §5 passes.
+
+### Phase 6 — Hardening, diagnostics & polish
+
+- [ ] Diagnostics sheet: app/build, script versions installed, content-rule compile status + rule count, prune/dismiss counters, SSAI seen, current URL, video present, last log lines, "Reload page", "Copy diagnostics"
+- [ ] `os_log` category per subsystem (`web`, `bridge`, `ads`, `bg`, `pip`, `queue`) so Console.app / `devicectl` logs are usable without a debugger
+- [ ] Selector/key cleanup pass using Web Inspector on the device; remove dead selectors; keep tables at the top of each script
+- [ ] Performance pass: launch time, scroll smoothness, memory after 20 minutes of playback, battery drain in background audio
+- [ ] Rotation, Dynamic Island/notch layout, and status-bar/background colour checks
+- [ ] Decide "Hide Shorts" default and expose it in a small settings section (queue sheet); any other toggles from `ui-cleanup.js`
+- [ ] Write the 7-day re-sign reminder/workflow (see `SETUP.md`) and do one full re-sign cycle to prove it
+
+**Exit criteria:** full `TESTING.md` run passes on the physical iPhone; diagnostics screen explains the state of every module.
+
+### Phase 7 — Later ideas (not committed)
+
+- SponsorBlock (segment skip via `sponsor.ajay.app` API) and DeArrow
+- Optional "Enhanced Player" experiment behind a setting, with automatic fallback — only if YouTube ever makes direct playback stable again
+- Chromecast via Google Cast SDK (needs a playable URL, so depends on the above)
+- Share extension / Shortcuts intent to enqueue links from other apps
+- "Open in Safari" link action
+- iPad layout polish
+
+## 5. Risks
+
+| Risk | Likelihood | Impact | Mitigation |
+| --- | --- | --- | --- |
+| YouTube renames ad fields / changes enforcement | High, recurring | Ads return or playback blocked | Keep key tables at top of `adblock.js`; diagnostics makes staleness obvious; ship fixes quickly |
+| Server-stitched ads (SSAI/SSAP) grow | Medium | Some ads cannot be removed | Accept; log when detected; no client workaround attempted |
+| YouTube changes PiP/background behaviour | Medium | PiP or background breaks | Scripts isolated; diagnostics counters; fall back to system fullscreen player |
+| Google refuses or challenges web-view sign-in | Low–Medium | Cannot sign in | Default UA, persistent store, popup handling; retry guidance; app still works signed out |
+| Free-team provisioning expires after 7 days | Certain | App stops launching | `scripts/run-device.sh` re-sign; calendar reminder; optional paid account or on-device re-sign later |
+| Ad block breaks page structure | Medium | Blank feed / broken watch page | Narrow selector lists; delete-and-retry with `ui-cleanup.js` disabled; fail-soft IIFEs |
+| Debugging blind without Web Inspector | Medium | Slow fixes | Enable Web Inspector on iPhone; `os_log` bridge logging |
+
+**Terms-of-service note:** blocking YouTube ads and background playback violate YouTube's Terms of Service. For a personal, undeveloped app the practical risk is limited to YouTube breaking the techniques or challenging sign-in; there is no account-ban pattern in the evidence reviewed. No YouTube trademarks or branding are used in the app.
+
+## 6. Definition of done for v1
+
+All sections of [TESTING.md](TESTING.md) pass on the physical iPhone in one continuous session: signed in, ad-free across the test set, 10+ minutes of locked-screen playback, PiP from fullscreen, queue of three videos auto-advancing and surviving relaunch, sleep timer firing, and no bounces out of the app.
+
+## 7. Maintenance routine
+
+- Once a week when re-signing the app (free team), open it over cellular and Wi-Fi and run the short smoke test from `TESTING.md` (ads on one long video with midrolls, background 5 minutes, PiP, queue advance).
+- When something breaks: open diagnostics, note which module is stale, use Web Inspector to inspect `ytInitialPlayerResponse` / DOM, update the key/selector table in the affected script, bump its version, rebuild.
+- Never bundle two unrelated script fixes in one change without noting which YouTube change prompted them; keep a short breakage log at the bottom of this file.
+
+### Breakage log
+
+| Date | Symptom | Cause | Fix |
+| --- | --- | --- | --- |
+| — | — | — | — |
