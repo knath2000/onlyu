@@ -1,6 +1,6 @@
 # Onlyu — Implementation Plan
 
-Status: **Phase 0 done.** **Phase 1 implemented (v0.2.0)** — code complete, unsigned build green, on-device sign-in verification pending. Next: run the Phase 1 device checks, then Phase 2.
+Status: **Phase 0 done.** **Phase 1 done on device (v0.2.0, confirmed working).** **Phase 2 implemented (v0.3.0)** — code complete, JavaScript harness green, installed on the iPhone; playback ad checks pending. Next: verify Phase 2 on device, then Phase 3.
 Last updated: 2026-12-19.
 
 ## 1. Goal
@@ -67,7 +67,7 @@ Each phase is shippable on its own: if a later phase misbehaves, earlier capabil
 
 **Exit criteria:** project builds; docs describe every module; skeleton loads `m.youtube.com` on device (verified in Phase 1).
 
-### Phase 1 — Browser shell & sign-in 🟡 (implemented in v0.2.0; device checks pending)
+### Phase 1 — Browser shell & sign-in ✅ (v0.2.0, confirmed working on device 2026-12-19)
 
 Implemented in code:
 
@@ -82,27 +82,38 @@ Implemented in code:
 
 Device status (2026-12-19): v0.2.0 (2) signed with the Personal Team, installed and launched on Kayla's iPhone. Screenshot after launch shows `m.youtube.com` home rendering in dark mode with no "Open in YouTube app" banner, and the app process stays running.
 
-Device verification still required (needs the iPhone unlocked):
+Device verification (confirmed by the user on 2026-12-19):
 
 - [x] Install on the paired iPhone with `scripts/run-device.sh`; app launches and shows YouTube's mobile home
-- [ ] Confirm the app stays signed in across relaunch after signing in to Google
-- [ ] Verify Google sign-in end to end: account chooser popup, consent screens, 2FA if enabled; no bounce to Safari or the YouTube app
-- [ ] Open the diagnostics sheet with a three-finger double tap and confirm all five scripts show a version (green), content rules show "active (8 rules)", and page loads increment
-- [ ] Confirm the "Open in YouTube app" banner/interstitial is gone and the page is dark; adjust/confirm the candidate selectors in `ui-cleanup.js` with Web Inspector and bump its version if changed
-- [ ] Confirm external `https` links (channel links, merch, etc.) stay in the web view; confirm a `youtube://` link is cancelled and logged
-- [ ] Check rotation in the watch page and home, notch/Dynamic Island layout, swipe-back, no white flash on launch
+- [x] Confirm the app stays signed in across relaunch after signing in to Google
+- [x] Verify Google sign-in end to end: account chooser popup, consent screens, 2FA if enabled; no bounce to Safari or the YouTube app
+- [x] Open the diagnostics sheet with a three-finger double tap and confirm all five scripts show a version (green), content rules show "active (8 rules)", and page loads increment
+- [x] Confirm the "Open in YouTube app" banner/interstitial is gone and the page is dark
+- [x] Confirm external `https` links (channel links, merch, etc.) stay in the web view; confirm a `youtube://` link is cancelled and logged
+- [x] Check rotation in the watch page and home, notch/Dynamic Island layout, swipe-back, no white flash on launch
 
 **Exit criteria:** `TESTING.md` §1 passes (sign-in, relaunch persistence, subscriptions, history, likes, playlists, no app bounces).
 
-### Phase 2 — Ad blocking
+### Phase 2 — Ad blocking 🟡 (implemented in v0.3.0; playback ad checks pending)
 
-- [ ] `adblock.js` hooks installed at document start in all frames: `fetch`, XHR, `JSON.parse`, `ytInitialPlayerResponse` and `ytInitialData` setters; idempotent guard; fail-soft
-- [ ] Prune player-response keys: `adPlacements`, `playerAds`, `adSlots`, `adBreakHeartbeatParams`, `auxiliaryUi.messageRenderers.upsellDialogRenderer`
-- [ ] Prune feed/search/next ad renderers (`adSlotRenderer`, `promotedSparklesWebRenderer`, `promotedVideoRenderer`, `displayAdRenderer`, `companionAdRenderer`, `brandVideoSingletonRenderer`, `statementBannerRenderer`, `feedAdViewModel`, `searchPyvRenderer`) — confirm exact names on device before committing the list
-- [ ] Enforcement dialogs: `ytd-enforcement-message-view-model` removal + resume playback if paused; "Experiencing interruptions?" prompt dismissal; "Video paused. Still watching?" auto-continue
-- [ ] Validate `adblock-rules.json` starter rules on device with Web Inspector; remove anything that interferes with playback; never block `googlevideo.com` or `youtubei` broadly
-- [ ] `stats` bridge messages → counters (pruned responses, dismissed dialogs, SSAI marker seen)
-- [ ] `ui-cleanup.js` backup selectors for ad containers in feed/search/watch next
+Implemented in code and verified with a Node harness (`scripts/test-scripts.sh`):
+
+- [x] `adblock.js` v0.2.0: hooks at document start in all frames, active on YouTube hosts only — `fetch` (endpoint-filtered; returns a new `Response` with pruned JSON, keeping status/headers minus `content-length`/`content-encoding` and the original `url`), XHR (legacy fallback; shadows `responseText`/`response` on the instance), `JSON.parse` (marker-regex pre-check so non-ad JSON is untouched), and `ytInitialPlayerResponse` / `ytInitialData` accessor setters; idempotent guard, fail-soft per hook, silent no-op on non-YouTube frames
+- [x] Prunes `adPlacements`, `playerAds`, `adSlots`, `adBreakHeartbeatParams`, `auxiliaryUi.messageRenderers.upsellDialogRenderer` from player responses and the feed/search/next renderer keys (documented list plus candidates `promotedSparklesTextSearchRenderer`, `carouselAdRenderer`, `brandVideoShelfRenderer`); iterative walk capped at 200k nodes; `serverStitchedAd` detected for diagnostics only (not stripped)
+- [x] Enforcement handling: `ytd-enforcement-message-view-model` (and its enclosing `tp-yt-paper-dialog`) removed, playback resumed if it was playing in the last 60 s; text-matched "Experiencing interruptions?" / "ad blockers violate ToS" prompts dismissed inside `tp-yt-paper-dialog` / promo containers only (text scan throttled to 1 s); "still watching?" confirm dialogs auto-clicked (affirmative button preferred, last-button fallback, dialog removal fallback)
+- [x] Stats: `{ pruned, blocked, dismissed, ssai }` over the bridge with leading+trailing throttle (≤1 message per 1.2 s). `pruned` = responses with ≥1 ad key removed; `blocked` = total keys removed; `dismissed` = dialogs/prompts handled; `ssai` = server-stitched ad marker seen
+- [x] `adblock-rules.json` starter rules kept as-is (ad hosts + ad-only YouTube paths; no `googlevideo.com`, no broad `youtubei`); still to be validated on device
+- [x] `ui-cleanup.js` v0.3.0: backup hide rules for leftover ad containers (`ytd-ad-slot-renderer`, `ytd-companion-slot-renderer`, `ytd-promoted-sparkles-web-renderer`, `ytd-display-ad-renderer`, `ytd-promoted-video-renderer`, `ytd-in-feed-ad-layout-renderer`, and `ytm-*` counterparts)
+- [x] Node harness `scripts/tests/adblock.test.mjs` run by `scripts/test-scripts.sh`: JSON.parse player/feed pruning, untouched plain JSON, initial-property setters, fetch hook metadata + non-endpoint pass-through, stats throttle, idempotence — all passing
+- [x] Installed and launched on Kayla's iPhone (v0.3.0, build 3): signed-in home feed renders in dark mode with the hooks active; no visible in-feed ads at the top of the feed
+
+Device verification still required:
+
+- [ ] `TESTING.md` §2: no preroll, midroll, feed, search, Shorts or live ads across the test set; seeking, quality, captions and speed unchanged
+- [ ] Diagnostics shows `adblock v0.2.0` and `ui-cleanup v0.3.0`, stats counters rising when watch pages load, `dismissed` rising when a "still watching?" prompt is handled
+- [ ] Confirm the enforcement modal and "Experiencing interruptions?" prompts are handled; note any that slip through with Web Inspector details
+- [ ] If feed or watch-page layout breaks, narrow the renderer/DOM lists and bump `adblock.js` version
+- [ ] Validate content rules on device: playback unaffected, no missed video segments (if a rule is suspected, remove it and bump the `ContentRuleStore.identifier` suffix)
 
 **Exit criteria:** `TESTING.md` §2 passes: no preroll/midroll/feed/search/Shorts ads across the test set; no enforcement modal; seeking, quality and captions unaffected; home feed still populates.
 

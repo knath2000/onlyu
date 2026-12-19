@@ -12,7 +12,8 @@ Onlyu does not rebuild YouTube. It wraps YouTube's own mobile web client (`m.you
 | --- | --- | --- |
 | 0 | Workspace, docs, compiling skeleton | ✅ done |
 | 1 | Browser shell & sign-in | 🟡 v0.2.0 installed & launching on the iPhone — sign-in flow verification pending |
-| 2 | Ad blocking | ⬜ next |
+| 2 | Ad blocking | 🟡 v0.3.0 installed on the iPhone (home feed renders ad-free) — playback ad checks pending |
+| 3 | Background play | ⬜ next |
 | 3 | Background play | ⬜ |
 | 4 | Fullscreen & Picture-in-Picture | ⬜ |
 | 5 | Queue & sleep timer | ⬜ |
@@ -52,6 +53,9 @@ Requirements: macOS with Xcode 27+, the paired iPhone with Developer Mode enable
 # compile check, no signing
 scripts/build.sh
 
+# syntax-check injected scripts + adblock.js pruning harness (Node 18+)
+scripts/test-scripts.sh
+
 # build + install + launch on the paired iPhone
 scripts/run-device.sh
 ```
@@ -72,7 +76,7 @@ Onlyu/
   Resources/               Content-blocker rules (adblock-rules.json)
   Assets.xcassets/         App icon and accent colour
 Config/Info.plist          Partial plist merged with generated keys (UIBackgroundModes, etc.)
-scripts/                   build.sh, run-device.sh
+scripts/                   build.sh, run-device.sh, test-scripts.sh, tests/adblock.test.mjs
 docs/                      Plan and design documents
 ```
 

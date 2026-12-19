@@ -10,6 +10,15 @@ Selectors and response keys change as YouTube ships new web builds. Treat every 
 
 Goal: YouTube's player never sees an ad to play, and enforcement prompts do not block playback.
 
+**Status (v0.2.0, Phase 2):** implemented as specified below; verified by `scripts/tests/adblock.test.mjs` (`scripts/test-scripts.sh`). On non-YouTube hosts the module only posts `scriptInstalled` and does nothing else. The key tables at the top of the file are the single place to edit when YouTube changes payloads.
+
+Implementation notes:
+
+- `fetch` hook only inspects URLs matching `/youtubei/v1/(player|next|browse|search|reel|guide)`, returns a new `Response` built from the pruned JSON (original status, headers minus `content-length`/`content-encoding`, and `url` re-attached), and clones the original body before reading it.
+- XHR is a fallback only; it shadows `responseText`/`response` on the instance (WebKit may refuse, in which case the page sees the unpruned body).
+- `JSON.parse` runs a marker regex over the raw text first, so JSON without any ad key is returned untouched and uncounted.
+- Pruning is an iterative walk (explicit stack, 200,000-node cap) so deep payloads cannot blow the call stack.
+
 ### 1.1 Response hooks
 
 Install once (guard `window.__onlyuAds`). All hooks must preserve the original behaviour for non-matching data and must not throw into page code.
@@ -69,7 +78,11 @@ Use a `MutationObserver` on `document.documentElement` (childList + subtree, thr
 
 ### 1.5 Stats and logs
 
-- `stats`: `{ type: "stats", script: "adblock", pruned: <count of player responses pruned>, blocked: <DOM dialogs dismissed>, ssai: <bool> }`, throttled to at most once per 2 s.
+- `stats`: `{ type: "stats", script: "adblock", pruned, blocked, dismissed, ssai }`, leading + trailing throttle of 1.2 s (at most one message per 1.2 s; the latest counters always flush).
+  - `pruned` — number of responses that had at least one ad key removed (player response, feed/search/next response, or an object assigned to `ytInitialPlayerResponse`/`ytInitialData`)
+  - `blocked` — total number of ad keys removed across those responses
+  - `dismissed` — dialogs/prompts handled: enforcement modal, "Experiencing interruptions?", "still watching?" auto-continue
+  - `ssai` — `true` once a `serverStitchedAd` marker has been seen in any response
 - `log` on hook installation failure or unexpected shape.
 
 ### 1.6 Failure modes / verification
@@ -167,7 +180,7 @@ If `document.fullscreenEnabled` and `document.webkitFullscreenEnabled` are both 
 
 Goal: remove web-only clutter that breaks the "native app" feel, and support hiding Shorts and other options. None of this is playback-critical.
 
-**Status (v0.2.0, Phase 1):** the module currently injects the hide-style for the "Open in YouTube app" banners/promos listed in the first two rows below, appends `html { color-scheme: dark !important; }`, sets `<html dark>` (re-applied on `yt-navigate-finish` / `yt-page-data-updated` and whenever YouTube removes the attribute), and only acts on YouTube hosts (`youtube.com`, `*.youtube.com`, `youtu.be`). Everything else in this section is Phase 2/6 work. The selectors below are *candidates* until verified on the device with Web Inspector.
+**Status (v0.3.0, Phase 2):** the module injects the hide-style for the "Open in YouTube app" banners/promos (first two groups), **backup selectors for leftover ad containers** (third group: `ytd-ad-slot-renderer`, `ytd-companion-slot-renderer`, `ytd-promoted-sparkles-web-renderer`, `ytd-display-ad-renderer`, `ytd-promoted-video-renderer`, `ytd-in-feed-ad-layout-renderer`, `ytm-companion-slot`, `ytm-companion-slot-renderer`, `ytm-ad-slot-renderer`, `ytm-promoted-video-renderer`), appends `html { color-scheme: dark !important; }`, sets `<html dark>` (re-applied on `yt-navigate-finish` / `yt-page-data-updated` and whenever YouTube removes the attribute), and only acts on YouTube hosts (`youtube.com`, `*.youtube.com`, `youtu.be`). Shorts hiding, settings and merch shelves are Phase 6 work. The selectors below are *candidates* until verified on the device with Web Inspector.
 
 ### 4.1 Stylesheet
 

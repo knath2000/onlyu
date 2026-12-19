@@ -209,7 +209,7 @@ Onlyu/
 Config/
   Info.plist
 scripts/
-  build.sh  run-device.sh
+  build.sh  run-device.sh  test-scripts.sh  tests/adblock.test.mjs
 ```
 
 ## 10. Threading & lifecycle notes
