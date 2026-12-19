@@ -100,6 +100,7 @@ container.className = 'ytp-right-controls';
 mainVideo.parentNode = new FakeNode('div'); // standalone; query map handles nesting
 const ccButton = new FakeNode('button');
 ccButton.className = 'ytp-button ytp-subtitles-button';
+ccButton.textContent = 'CC';
 ccButton.parentNode = container;
 const settingsButton = new FakeNode('button');
 settingsButton.className = 'ytp-button ytp-settings-button';
@@ -118,6 +119,7 @@ function queryAll(selector, scope) {
   if (selector === 'video') return [mainVideo];
   if (selector === '[data-onlyu-pip-button="1"]') return allButtons();
   if (selector === '.ytp-subtitles-button' || selector === '#movie_player .ytp-subtitles-button') return [ccButton];
+  if (selector === '#movie_player' || selector === '.html5-video-player') return [{ tagName: 'DIV', id: 'movie_player', appendChild() {} }];
   if (selector === '.ytp-right-controls' || selector === '#movie_player .ytp-right-controls') return [container];
   if (selector === '#movie_player video.html5-main-video' || selector === '#movie_player video' ||
       selector === 'video.html5-main-video' || selector === 'video') return [mainVideo];
@@ -144,6 +146,7 @@ globalThis.document = {
     if (String(tag).toLowerCase() === 'style') return new FakeNode('style');
     return new FakeNode(tag);
   },
+  createElementNS(ns, tag) { return new FakeNode(tag); },
   getElementById(id) { return styles.find((s) => s === id) || null; },
   querySelector(selector) { return queryAll(selector)[0] || null; },
   querySelectorAll(selector) { return queryAll(selector); },
@@ -184,7 +187,7 @@ const logs = () => messages.filter((m) => m.type === 'log').map((m) => m.message
 
 // --- install -------------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.2.0'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.2.1'),
   'scriptInstalled posted'
 );
 
@@ -215,7 +218,8 @@ let buttons = allButtons();
 assert.equal(buttons.length, 1, 'exactly one PiP button inserted');
 assert.equal(container.children[0], buttons[0], 'PiP button is the first control');
 assert.equal(container.children[1], ccButton, 'PiP button sits immediately before the CC button');
-assert.ok(buttons[0].innerHTML.includes('<svg'), 'button has the PiP icon');
+assert.ok(buttons[0].children.some((c) => c.tagName === 'SVG'), 'button has the PiP icon (built with createElementNS)');
+assert.equal(buttons[0].textContent, '', 'icon does not rely on innerHTML text');
 assert.equal(buttons[0].getAttribute('aria-label'), 'Picture in picture', 'accessible label');
 assert.ok(logs().some((m) => /PiP button added before CC button/.test(m)), 'insertion logged');
 
@@ -280,6 +284,16 @@ mainVideo._mode = 'picture-in-picture';
 fire(winListeners, 'webkitpresentationmodechanged', mainVideo);
 fire(winListeners, 'leavepictureinpicture', mainVideo);
 assert.equal(window.__onlyuFs.isPiPWanted(), false, 'leavepictureinpicture clears the guard and propagates');
+
+// --- CC found by visible "CC" text even without the ytp-subtitles-button class --------
+ccButton.className = 'mobile-cc-button';
+ccButton.attrs = {};
+assert.equal(ccButton.getAttribute('class'), null, 'precondition: no class attrs');
+fire(docListeners, 'yt-navigate-finish', mainVideo);
+buttons = allButtons();
+assert.equal(buttons.length, 1, 'single PiP button after CC class removal');
+assert.equal(container.children[0], buttons[0], 'button still immediately before the text-CC button');
+assert.ok(logs().some((m) => /PiP button added before CC button \(/.test(m)), 'insertion with anchor details logged');
 
 // --- tab-hidden / frequent sweeps keep only one button --------------------------
 fire(docListeners, 'yt-navigate-finish', mainVideo);

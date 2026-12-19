@@ -19,10 +19,17 @@
 //     phase and programmatic inline exits are refused while Onlyu's PiP is active. When the
 //     user closes PiP / returns from PiP the mode becomes inline again, the guard clears and
 //     YouTube's exit event is allowed through so the watch page restores normally.
+// v0.2.1 (app v0.5.1): the mobile watch page draws its top-right controls (autoplay toggle,
+//         CC, gear) with different markup than the desktop player, so the CC lookup missed
+//         and the button was never inserted. The CC button is now found by visibility + text
+//         "CC" / aria-label, with the class selectors as extra candidates; the icon is built
+//         with createElementNS (no innerHTML / Trusted Types issues); styling is self-
+//         contained; and there is a positioned overlay fallback in the player if no control
+//         anchor exists. The autoplay toggle is left untouched.
 (function () {
   'use strict';
 
-  var VERSION = '0.2.0';
+  var VERSION = '0.2.1';
 
   function post(payload) {
     try {
@@ -484,6 +491,8 @@
   // 4. In-player PiP button, immediately left of the CC button
   // ===========================================================================
 
+  var lastMissingLogAt = 0;
+
   function ensureStyle() {
     if (document.getElementById && document.getElementById(STYLE_ID)) { return; }
     var parent = document.head || document.documentElement;
@@ -492,10 +501,22 @@
       var style = document.createElement('style');
       style.id = STYLE_ID;
       style.textContent = [
-        '.onlyu-pip-button { vertical-align: top !important; position: relative !important; }',
-        '.onlyu-pip-button svg { position: absolute; top: 50%; left: 50%; width: 24px; height: 24px;',
-        '  margin: -12px 0 0 -12px; pointer-events: none; display: block; }',
-        '.onlyu-pip-button[data-onlyu-pip-active="1"] { color: #f00 !important; }',
+        '.onlyu-pip-button {',
+        '  display: inline-flex !important; align-items: center !important; justify-content: center !important;',
+        '  width: 44px !important; height: 44px !important; min-width: 44px !important; padding: 0 !important;',
+        '  margin: 0 2px !important; background: transparent !important; border: 0 !important;',
+        '  color: #fff !important; vertical-align: middle !important; position: relative !important;',
+        '  flex: 0 0 auto !important; box-sizing: border-box !important; cursor: pointer !important;',
+        '  -webkit-tap-highlight-color: transparent !important; z-index: 2 !important;',
+        '}',
+        '.onlyu-pip-button svg { width: 26px !important; height: 26px !important; display: block !important;',
+        '  pointer-events: none !important; }',
+        '.onlyu-pip-button.onlyu-pip-overlay {',
+        '  position: absolute !important; top: 8px !important; right: 104px !important;',
+        '  z-index: 2147483000 !important; background: rgba(0, 0, 0, 0.45) !important;',
+        '  border-radius: 50% !important; width: 40px !important; height: 40px !important;',
+        '  min-width: 40px !important;',
+        '}',
         '.onlyu-pip-button[data-onlyu-pip-active="1"] svg rect.onlyu-pip-frame { stroke: #f00 !important; }',
         '.onlyu-pip-button[data-onlyu-pip-active="1"] svg rect.onlyu-pip-inner { fill: #f00 !important; }'
       ].join('\n');
@@ -503,13 +524,129 @@
     } catch (e) {}
   }
 
-  function pipButtonInnerHTML() {
-    // Standard PiP glyph: an outlined screen with a filled mini screen in the bottom-right.
-    return '<svg viewBox="0 0 24 24" focusable="false" aria-hidden="true">' +
-      '<rect class="onlyu-pip-frame" x="2" y="4" width="20" height="16" rx="2" ry="2" ' +
-      'fill="none" stroke="#fff" stroke-width="1.7"></rect>' +
-      '<rect class="onlyu-pip-inner" x="11.5" y="12" width="8.5" height="5.5" rx="1" ry="1" fill="#fff"></rect>' +
-      '</svg>';
+  function createPipIcon() {
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('focusable', 'false');
+    svg.setAttribute('aria-hidden', 'true');
+    var frame = document.createElementNS(ns, 'rect');
+    frame.setAttribute('class', 'onlyu-pip-frame');
+    frame.setAttribute('x', '2');
+    frame.setAttribute('y', '4');
+    frame.setAttribute('width', '20');
+    frame.setAttribute('height', '16');
+    frame.setAttribute('rx', '2');
+    frame.setAttribute('ry', '2');
+    frame.setAttribute('fill', 'none');
+    frame.setAttribute('stroke', '#fff');
+    frame.setAttribute('stroke-width', '1.7');
+    svg.appendChild(frame);
+    var inner = document.createElementNS(ns, 'rect');
+    inner.setAttribute('class', 'onlyu-pip-inner');
+    inner.setAttribute('x', '11.5');
+    inner.setAttribute('y', '12');
+    inner.setAttribute('width', '8.5');
+    inner.setAttribute('height', '5.5');
+    inner.setAttribute('rx', '1');
+    inner.setAttribute('ry', '1');
+    inner.setAttribute('fill', '#fff');
+    svg.appendChild(inner);
+    return svg;
+  }
+
+  function isVisible(el) {
+    if (!el) { return false; }
+    try {
+      if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) { return false; }
+      if (typeof el.getBoundingClientRect === 'function') {
+        var rect = el.getBoundingClientRect();
+        if (rect && (rect.width <= 0 || rect.height <= 0)) { return false; }
+      }
+    } catch (e) {}
+    return true;
+  }
+
+  function describeControl(el) {
+    if (!el) { return 'none'; }
+    var out = String(el.tagName || '').toLowerCase();
+    try {
+      var cls = el.getAttribute('class') || el.className || '';
+      if (typeof cls === 'string' && cls) { out += '.' + cls.trim().split(/\s+/).join('.'); }
+      var aria = el.getAttribute('aria-label');
+      if (aria) { out += ' aria="' + aria + '"'; }
+      var text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (text && text.length <= 12) { out += ' text="' + text + '"'; }
+    } catch (e) {}
+    return out;
+  }
+
+  function matchesCC(el) {
+    if (!el) { return false; }
+    try {
+      if (el.classList && el.classList.contains('ytp-subtitles-button')) { return true; }
+      var aria = (el.getAttribute && el.getAttribute('aria-label')) || '';
+      if (/subtitles|closed\s*captions?|captions?/i.test(aria)) { return true; }
+      var text = (el.textContent || '').replace(/\s+/g, '').toUpperCase();
+      if (text === 'CC' || text === 'CC✓') { return true; }
+    } catch (e) {}
+    return false;
+  }
+
+  function findCCButton() {
+    var candidates = [];
+    var selectors = [
+      '#movie_player .ytp-subtitles-button',
+      '.html5-video-player .ytp-subtitles-button',
+      '.ytp-subtitles-button',
+      '#movie_player button[aria-label*="caption" i]',
+      '#movie_player button[aria-label*="subtitle" i]',
+      '#movie_player button',
+      '#movie_player [role="button"]',
+      '#movie_player yt-button-shape',
+      '.html5-video-player button',
+      '.html5-video-player [role="button"]',
+      '.html5-video-player yt-button-shape'
+    ];
+    for (var i = 0; i < selectors.length; i++) {
+      var found;
+      try { found = document.querySelectorAll(selectors[i]); } catch (e) { found = []; }
+      for (var j = 0; j < found.length; j++) {
+        if (candidates.indexOf(found[j]) < 0 && isVisible(found[j]) && matchesCC(found[j])) {
+          candidates.push(found[j]);
+        }
+      }
+      if (candidates.length) { break; }
+    }
+    if (!candidates.length) {
+      // Last resort: scan every clickable element for visible "CC" text / caption aria-label.
+      var all;
+      try { all = document.querySelectorAll('button, [role="button"], yt-button-shape, tp-yt-paper-button'); } catch (e) { all = []; }
+      for (var k = 0; k < all.length; k++) {
+        if (isVisible(all[k]) && matchesCC(all[k])) { candidates.push(all[k]); }
+      }
+    }
+    if (!candidates.length) { return null; }
+    // Prefer an actual <button>, then the smallest text node (the CC control itself, not a
+    // toolbar containing it).
+    candidates.sort(function (a, b) {
+      var ab = String(a.tagName).toUpperCase() === 'BUTTON' ? 0 : 1;
+      var bb = String(b.tagName).toUpperCase() === 'BUTTON' ? 0 : 1;
+      if (ab !== bb) { return ab - bb; }
+      var at = (a.textContent || '').length;
+      var bt = (b.textContent || '').length;
+      return at - bt;
+    });
+    return candidates[0];
+  }
+
+  function findPlayerContainer() {
+    try {
+      return document.querySelector('#movie_player') ||
+        document.querySelector('.html5-video-player') ||
+        document.querySelector('ytm-player') ||
+        null;
+    } catch (e) { return null; }
   }
 
   function onPipButtonClick(event) {
@@ -537,61 +674,99 @@
     }
   }
 
-  function findCCButton() {
-    try {
-      return document.querySelector('#movie_player .ytp-subtitles-button') ||
-        document.querySelector('.ytp-subtitles-button') ||
-        document.querySelector('button[aria-label*="caption" i]') ||
-        document.querySelector('button[aria-label*="subtitle" i]');
-    } catch (e) { return null; }
+  function createPipButton(overlay) {
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'onlyu-pip-button' + (overlay ? ' onlyu-pip-overlay' : '');
+    button.setAttribute(PIP_BUTTON_ATTR, '1');
+    button.setAttribute('aria-label', 'Picture in picture');
+    button.setAttribute('title', 'Picture in picture');
+    button.setAttribute('aria-pressed', 'false');
+    try { button.appendChild(createPipIcon()); } catch (e) { button.textContent = 'PiP'; }
+    button.addEventListener('click', onPipButtonClick, true);
+    return button;
   }
 
   function ensurePipButton() {
     ensureStyle();
     var cc = findCCButton();
+    var player = findPlayerContainer();
     var rightControls = null;
     try {
       rightControls = document.querySelector('#movie_player .ytp-right-controls') ||
+        document.querySelector('.html5-video-player .ytp-right-controls') ||
         document.querySelector('.ytp-right-controls');
     } catch (e) {}
 
-    // Preferred location: the control bar that owns the CC button, immediately before it.
-    var container = (cc && cc.parentNode) ? cc.parentNode : rightControls;
-    if (!container) { return; }
+    // Target placement: in the CC button's own row, immediately before CC (keeps the autoplay
+    // toggle and every other control intact). If the CC button is not in the light DOM yet,
+    // append to the player's control bar; if there is no control bar at all, overlay a
+    // positioned button inside the player so PiP is still reachable.
+    var anchor = (cc && cc.parentNode) ? cc : null;
+    var container = anchor ? anchor.parentNode : (rightControls || player);
+    var overlay = !anchor && !rightControls && !!player;
+    if (!container) {
+      var now = Date.now();
+      if (now - lastMissingLogAt > 5000) {
+        lastMissingLogAt = now;
+        log('debug', 'PiP button: no CC button / control bar / player found yet');
+      }
+      return;
+    }
 
     var buttons;
     try { buttons = document.querySelectorAll('[' + PIP_BUTTON_ATTR + '="1"]'); } catch (e) { buttons = []; }
     var button = null;
     for (var i = 0; i < buttons.length; i++) {
       var existing = buttons[i];
-      if (existing.parentNode === container && (!cc || existing.nextElementSibling === cc || existing.nextSibling === cc)) {
+      if (!button) {
         button = existing;
-      } else if (existing.parentNode) {
+        continue;
+      }
+      // Drop duplicates left behind by re-renders.
+      if (existing !== button && existing.parentNode) {
         try { existing.parentNode.removeChild(existing); } catch (e) {}
       }
     }
 
+    var isPlaced = !!button && button.parentNode === container && (
+      (anchor && button.nextElementSibling === anchor) ||
+      (overlay && button.className.indexOf('onlyu-pip-overlay') >= 0) ||
+      (!anchor && !overlay)
+    );
+    if (isPlaced) {
+      updateButtonState();
+      return;
+    }
+
     if (!button) {
       try {
-        button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'ytp-button onlyu-pip-button';
-        button.setAttribute(PIP_BUTTON_ATTR, '1');
-        button.setAttribute('aria-label', 'Picture in picture');
-        button.setAttribute('title', 'Picture in picture');
-        button.setAttribute('aria-pressed', 'false');
-        button.innerHTML = pipButtonInnerHTML();
-        button.addEventListener('click', onPipButtonClick, true);
-        if (cc && cc.parentNode === container) {
-          container.insertBefore(button, cc);
-        } else {
-          container.appendChild(button);
-        }
-        log('info', 'PiP button added before ' + (cc ? 'CC button' : 'control bar end'));
+        button = createPipButton(overlay);
       } catch (e) {
-        log('warn', 'PiP button insert failed: ' + e);
+        log('warn', 'PiP button create failed: ' + e);
         return;
       }
+    } else {
+      try {
+        button.className = 'onlyu-pip-button' + (overlay ? ' onlyu-pip-overlay' : '');
+        if (button.parentNode) { button.parentNode.removeChild(button); }
+      } catch (e) {}
+    }
+
+    try {
+      if (anchor) {
+        container.insertBefore(button, anchor);
+        log('info', 'PiP button added before CC button (' + describeControl(cc) + ')');
+      } else if (overlay) {
+        container.appendChild(button);
+        log('info', 'PiP button added as player overlay (no CC anchor found yet)');
+      } else {
+        container.appendChild(button);
+        log('info', 'PiP button added to control bar end (no CC anchor found yet)');
+      }
+    } catch (e) {
+      log('warn', 'PiP button insert failed: ' + e);
+      return;
     }
     updateButtonState();
   }

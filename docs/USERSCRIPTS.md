@@ -185,7 +185,7 @@ AVAudioSession.interruptionNotification .ended:
 
 Goal: a working fullscreen button on iPhone that sends the `<video>` to iOS's native fullscreen player (which supplies PiP, AirPlay and the lock-screen controls), a PiP button in YouTube's standard player controls (left of CC), and helpers for native/JS PiP.
 
-**Status (v0.2.0, Phase 4, app v0.5.0):** implemented as specified below; verified by `scripts/tests/fullscreen.test.mjs`. Adds besides §3.1–3.2: the in-player PiP button and the PiP guard described at the end of this section.
+**Status (v0.2.1, Phase 4, app v0.5.1):** implemented as specified below; verified by `scripts/tests/fullscreen.test.mjs`. Adds besides §3.1–3.2: the in-player PiP button and the PiP guard described at the end of this section.
 
 ### 3.1 Fullscreen restoration
 
@@ -202,7 +202,7 @@ If `document.fullscreenEnabled` and `document.webkitFullscreenEnabled` are both 
 - Expose:
   ```js
   window.__onlyuFs = {
-    version: "0.2.0",
+    version: "0.2.1",
     enterFullscreen: function () { ... video.webkitEnterFullscreen() ... },
     enterPiP: function () { ... },
     exitPiP: function () { ... },       // clears the guard, then switches inline
@@ -224,6 +224,18 @@ If `document.fullscreenEnabled` and `document.webkitFullscreenEnabled` are both 
 - **PiP button (standard player):** `ensurePipButton()` finds the CC button (`.ytp-subtitles-button` inside `#movie_player`, with aria-label fallbacks) and inserts a `button.ytp-button.onlyu-pip-button` immediately before it in the same control bar (fallback: end of `.ytp-right-controls`). The button has an inline SVG PiP glyph (outlined screen + filled mini screen), `aria-label`/`title` `Picture in picture`, and an active style (`data-onlyu-pip-active="1"`, red) while PiP is active. Its capture-phase `click` handler stops the event so YouTube's player controls do not also toggle playback, then calls `enterPiP()` synchronously in the tap gesture. A MutationObserver (debounced 120 ms) + 1.2 s sweep + `yt-navigate-finish` / `yt-page-data-updated` / `play` / `loadedmetadata` events strip `disablePictureInPicture` and keep exactly one button in place after YouTube re-renders the player. Insertion logs `PiP button added before CC button`.
 - **Why PiP snapped back:** YouTube's player reacts to PiP entry (`webkitpresentationmodechanged` → `picture-in-picture`, `enterpictureinpicture`, or leaving native fullscreen into PiP) by switching the video back inline (`webkitSetPresentationMode("inline")` / `exitPictureInPicture()`). The guard sets `pipWanted` as soon as Onlyu requests PiP or observes PiP begin; it swallows those entry events at window capture (registered at document start, before YouTube), refuses programmatic `"inline"` calls while the video is actually in PiP, and logs each suppressed attempt once per 1.5 s as `PiP guard: suppressed <reason>; mode=…`. When the user closes PiP or taps the PiP window to return, the mode becomes `inline`; the guard clears, the exit event is allowed to propagate, and YouTube restores its inline player (this also allows YouTube's own inline switch again). `exitPiP()` clears the guard before switching inline so Onlyu itself is never blocked.
 - **Diagnostics:** `PiP button added before CC button`, `enterPiP: webkitSetPresentationMode("picture-in-picture") requested; mode=…`, `PiP started (presentationmodechanged -> picture-in-picture)`, `PiP guard: suppressed …`, `PiP ended (…)`, `PiP did not start; …` (after a 1.8 s verify if the mode never became PiP, e.g. a refused gesture).
+
+
+### 3.5 v0.2.1 fix (app v0.5.1): standard-player PiP button not showing
+
+The v0.2.0 button only looked for `.ytp-subtitles-button` / caption aria-labels and built its SVG with `innerHTML`. On the current mobile watch page the top-right controls (autoplay toggle, `CC`, gear) use different markup, so the CC button was not found (or the insert was rejected), and no PiP button appeared. v0.2.1:
+
+- `findCCButton()` scans `#movie_player` (and `.html5-video-player`) buttons, `[role="button"]`, `yt-button-shape` and the old `.ytp-subtitles-button` selectors, keeps only **visible** candidates (`getClientRects().length > 0`, non-zero box), and matches class `.ytp-subtitles-button`, aria-label `subtitles` / `closed captions` / `captions`, or textContent `CC`. Actual `<button>` elements win over wrappers; a final global scan of clickable elements covers unusual markup.
+- The button is inserted immediately **before the CC button** in the CC button's own row, so the autoplay toggle and all other controls stay exactly where they were.
+- Icon SVG is created with `createElementNS` (no `innerHTML`), so Trusted Types / CSP never blocks it.
+- Button styling is self-contained in `#onlyu-pip-style` (`display: inline-flex; width/height 44px; background transparent;` 26 px SVG) and no longer depends on YouTube's `.ytp-button` rules. Active PiP state turns the glyph red via `data-onlyu-pip-active="1"`.
+- If no CC anchor is visible yet, the button is appended to `.ytp-right-controls` or, as a last resort, absolutely positioned as an overlay in `#movie_player` (top: 8 px; right: 104 px; translucent circle) and later moved next to CC once it appears. A throttled debug line `PiP button: no CC button / control bar / player found yet` is logged when there is nothing to attach to.
+- Insertion logs `PiP button added before CC button (<tag.class aria="…" text="CC">)` with the matched element description, or the overlay/control-bar fallback line.
 
 ---
 
