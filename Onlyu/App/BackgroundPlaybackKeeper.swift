@@ -8,7 +8,8 @@ import WebKit
 ///  - on `willResignActive` (app still on screen) tells `background.js` to snapshot whether
 ///    the video was playing — the system pause that follows must not erase that fact;
 ///  - on `didEnterBackground` activates the `.playback` audio session, takes a background
-///    task and calls `window.__onlyuBg.resume()` a few times over the first ~4.5 s;
+///    task and calls `window.__onlyuBg.resume()` immediately and then every 250 ms for up to
+///    8 s (background.js also runs its own page-side self-heal interval in that window);
 ///  - on `didBecomeActive` tells `background.js` the background cycle is over;
 ///  - resumes playback after audio-session interruptions (calls, Siri, other audio apps)
 ///    when the system says `.shouldResume`.
@@ -20,15 +21,10 @@ final class BackgroundPlaybackKeeper {
     private static let isPlayingJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.isPlaying && window.__onlyuBg.isPlaying());}catch(e){return false;}})()"
     private static let resumeAfterInterruptionJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.resumeAfterInterruption && window.__onlyuBg.resumeAfterInterruption());}catch(e){return false;}})()"
 
-    /// Step delays after entering the background; cumulative 0.15, 0.5, 1.0, 1.8, 3.0, 4.5 s.
-    private static let resumeStepDelays: [Duration] = [
-        .milliseconds(150),
-        .milliseconds(350),
-        .milliseconds(500),
-        .milliseconds(800),
-        .milliseconds(1200),
-        .milliseconds(1500),
-    ]
+    /// Background resume cadence: one attempt immediately on `didEnterBackground`, then one
+    /// every 250 ms until the 8 s transition window in background.js has passed.
+    private static let resumeInterval: Duration = .milliseconds(250)
+    private static let resumeAttempts = 33
 
     private let webView: WKWebView
     private let diagnostics: DiagnosticsStore
@@ -91,13 +87,17 @@ final class BackgroundPlaybackKeeper {
     /// Fires while the app is still on screen (lock button, Home, app switcher). The video has
     /// not been paused by the system yet, so this is the authoritative "was playing" snapshot.
     private func handleWillResignActive() {
-        PlaybackAudioSession.activate()
+        let activated = PlaybackAudioSession.activate()
         Task { [weak self] in
             guard let self else { return }
             let playing = await self.evaluateBool(Self.leaveForegroundJS)
-            Log.background.debug("willResignActive: leaveForeground -> \(playing, privacy: .public)")
-            if playing {
-                self.diagnostics.appendLog(script: "background", level: "debug", message: "left foreground while playing")
+            Log.background.debug("willResignActive: audioActive=\(activated, privacy: .public) leaveForeground -> \(playing, privacy: .public)")
+            if !playing {
+                self.diagnostics.appendLog(
+                    script: "background",
+                    level: "debug",
+                    message: "left foreground (not playing; audioSession=\(activated))"
+                )
             }
         }
     }
@@ -112,27 +112,38 @@ final class BackgroundPlaybackKeeper {
     }
 
     private func handleDidEnterBackground() {
-        Log.background.info("didEnterBackground: activating audio session and resuming playback")
-        PlaybackAudioSession.activate()
-        beginBackgroundTask()
+        let activated = PlaybackAudioSession.activate()
+        let hasTask = beginBackgroundTask()
+        Log.background.info("didEnterBackground: audioActive=\(activated, privacy: .public) task=\(hasTask, privacy: .public)")
+        diagnostics.appendLog(
+            script: "background",
+            level: "debug",
+            message: "entered background (audioSession=\(activated), task=\(hasTask))"
+        )
 
         resumeTask?.cancel()
         resumeTask = Task { [weak self] in
-            for delay in Self.resumeStepDelays {
-                do {
-                    try await Task.sleep(for: delay)
-                } catch {
-                    return
+            var announcedResume = false
+            for attempt in 1...Self.resumeAttempts {
+                if attempt > 1 {
+                    do {
+                        try await Task.sleep(for: Self.resumeInterval)
+                    } catch {
+                        return
+                    }
                 }
                 guard let self, !Task.isCancelled else { return }
-                let resumed = await self.evaluateBool(Self.resumeJS)
-                Log.background.debug("background resume attempt -> \(resumed, privacy: .public)")
-                if resumed {
-                    self.diagnostics.appendLog(
-                        script: "background",
-                        level: "info",
-                        message: "resumed playback after backgrounding"
-                    )
+                let result = await self.evaluateBoolReportingErrors(Self.resumeJS, label: "resume#\(attempt)")
+                if result.value {
+                    Log.background.debug("background resume#\(attempt) -> true")
+                    if !announcedResume {
+                        announcedResume = true
+                        self.diagnostics.appendLog(
+                            script: "background",
+                            level: "info",
+                            message: "resumed playback after backgrounding"
+                        )
+                    }
                 }
             }
             self?.endBackgroundTask()
@@ -195,15 +206,18 @@ final class BackgroundPlaybackKeeper {
 
     // MARK: Background task
 
-    private func beginBackgroundTask() {
-        guard backgroundTask == .invalid else { return }
+    @discardableResult
+    private func beginBackgroundTask() -> Bool {
+        guard backgroundTask == .invalid else { return false }
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Onlyu.KeepPlaying") { [weak self] in
             // Expiration handler: called shortly before the system suspends the app.
             Task { @MainActor in
                 Log.background.info("background task expired")
+                self?.diagnostics.appendLog(script: "background", level: "warn", message: "background task expired")
                 self?.endBackgroundTask()
             }
         }
+        return backgroundTask != .invalid
     }
 
     private func endBackgroundTask() {
@@ -218,12 +232,30 @@ final class BackgroundPlaybackKeeper {
     // MARK: JS evaluation
 
     private func evaluateBool(_ script: String) async -> Bool {
+        await evaluateBoolReportingErrors(script, label: nil).value
+    }
+
+    /// Evaluates a JS snippet returning a boolean. When `label` is set, errors are appended to
+    /// diagnostics (throttled) so a failing background evaluation is visible in the app.
+    private func evaluateBoolReportingErrors(_ script: String, label: String?) async -> (value: Bool, error: String?) {
         do {
             let value = try await webView.evaluateJavaScript(script)
-            if let number = value as? NSNumber { return number.boolValue }
-            return value as? Bool ?? false
+            if let number = value as? NSNumber { return (number.boolValue, nil) }
+            return (value as? Bool ?? false, nil)
         } catch {
-            return false
+            let message = error.localizedDescription
+            if let label {
+                Log.background.error("\(label, privacy: .public) evaluate failed: \(message, privacy: .public)")
+                let attempt = Int(label.dropFirst("resume#".count)) ?? 0
+                if attempt <= 3 || attempt % 8 == 0 {
+                    diagnostics.appendLog(
+                        script: "background",
+                        level: "warn",
+                        message: "\(label) JS evaluate failed: \(message)"
+                    )
+                }
+            }
+            return (false, message)
         }
     }
 }

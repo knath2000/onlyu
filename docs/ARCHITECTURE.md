@@ -157,7 +157,7 @@ struct QueueItem: Codable, Identifiable, Equatable {
 
 - `setCategory(.playback, mode: .default)` and `setActive(true)`.
 - `UIBackgroundModes = [audio]` in `Config/Info.plist`.
-- Category is set once at app launch (`OnlyuApp.init`); `activate()` is called by `BackgroundPlaybackKeeper` on backgrounding, on returning to the foreground, and after audio-session interruptions.
+- Category `.playback` / mode `.moviePlayback` is set and the session activated once at app launch (`OnlyuApp.init`); `activate()` is called again by `BackgroundPlaybackKeeper` on `willResignActive`, on backgrounding, on returning to the foreground, and after audio-session interruptions.
 
 ### `BackgroundPlaybackKeeper` (Phase 3)
 
@@ -167,12 +167,12 @@ Owned by `BrowserController`; created after the web view. Listens on `Notificati
 | --- | --- |
 | `UIApplication.willResignActiveNotification` | App is still on screen and the video is not yet paused: activate the audio session and evaluate `window.__onlyuBg.leaveForeground()`, which snapshots "was playing" as the authoritative state for the background cycle (v0.4.1) |
 | `UIApplication.didBecomeActiveNotification` | Evaluate `window.__onlyuBg.enterForeground()` to reset the background cycle |
-| `UIApplication.didEnterBackgroundNotification` | `PlaybackAudioSession.activate()`; begin a `UIBackgroundTask` named `Onlyu.KeepPlaying` (expiration handler ends it); start a cancellable `Task` that evaluates `window.__onlyuBg.resume()` after cumulative delays 0.15 / 0.5 / 1.0 / 1.8 / 3.0 / 4.5 s, logs an `os_log` debug line per attempt, and appends an info entry to diagnostics only when a resume actually happened; end the task when the loop finishes |
+| `UIApplication.didEnterBackgroundNotification` | `PlaybackAudioSession.activate()`; begin a `UIBackgroundTask` named `Onlyu.KeepPlaying` (expiration handler ends it); start a cancellable `Task` that evaluates `window.__onlyuBg.resume()` immediately and then every 250 ms for up to 8 s (33 attempts), appends a diagnostics error line if the JS evaluation throws, and appends an info entry to diagnostics once when a resume was issued; end the task when the loop finishes |
 | `UIApplication.willEnterForegroundNotification` | Cancel the resume task, end the background task, re-activate the audio session |
 | `AVAudioSession.interruptionNotification` `.began` | Evaluate `window.__onlyuBg.isPlaying()` and remember the answer in `wasPlayingAtInterruption` |
 | `AVAudioSession.interruptionNotification` `.ended` | If the system passed `.shouldResume`: re-activate the audio session; if the video was playing when the interruption began, evaluate `window.__onlyuBg.resumeAfterInterruption()` and log/diagnostics on success |
 
-The page-side counterpart is `background.js` (docs/USERSCRIPTS.md §2): visibility spoof, swallowed lifecycle events that never overwrite the `leaveForeground()` snapshot, 2 s pause safety net, and the JS entry points `leaveForeground()`, `enterForeground()`, `resume()`, `isPlaying()`, `resumeAfterInterruption()`.
+The page-side counterpart is `background.js` (docs/USERSCRIPTS.md §2): visibility spoof, swallowed lifecycle events that never overwrite the `leaveForeground()` snapshot, an 8 s transition window with a pause event net and a 250 ms page-side self-heal interval, and the JS entry points `leaveForeground()`, `enterForeground()`, `resume()`, `isPlaying()`, `resumeAfterInterruption()`.
 
 ### `DiagnosticsStore` + hidden diagnostics sheet (Phase 1, grows in Phase 6)
 

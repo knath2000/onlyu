@@ -4,14 +4,16 @@ import AVFoundation
 /// while Onlyu is in the background. Paired with `UIBackgroundModes: audio`
 /// in Config/Info.plist. See docs/ARCHITECTURE.md §7.
 enum PlaybackAudioSession {
-    /// Sets the category once at launch. Safe to call repeatedly.
+    /// Sets the category once at launch and activates the session right away so WebKit's
+    /// media starts on an active `.playback` session. Safe to call repeatedly.
     static func configure() {
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playback, mode: .default, options: [])
+            try session.setCategory(.playback, mode: .moviePlayback, options: [])
         } catch {
             NSLog("[Onlyu] audio session category failed: \(error.localizedDescription)")
         }
+        activate()
     }
 
     /// Re-activates the session after an interruption or before background playback.

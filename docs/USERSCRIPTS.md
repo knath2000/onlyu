@@ -98,15 +98,17 @@ Use a `MutationObserver` on `document.documentElement` (childList + subtree, thr
 
 Goal: YouTube's page keeps playing when the app is backgrounded or the screen locks. Based on the technique in `Arthurdotself/Youtube-no-ads`, with a narrow resume window so that a user-initiated pause is respected.
 
-**Status (v0.3.0, Phase 3):** implemented as specified below; verified by `scripts/tests/background.test.mjs` (`scripts/test-scripts.sh`). Only the **top YouTube frame** is active; sub-frames (embeds/iframes) and non-YouTube hosts get only the `window.__onlyuBg = { version }` marker and `scriptInstalled`, so they cannot fight the main player or touch Google sign-in pages.
+**Status (v0.4.0, Phase 3):** implemented as specified below; verified by `scripts/tests/background.test.mjs` (`scripts/test-scripts.sh`). Only the **top YouTube frame** is active; sub-frames (embeds/iframes) and non-YouTube hosts get only the `window.__onlyuBg = { version }` marker and `scriptInstalled`, so they cannot fight the main player or touch Google sign-in pages.
 
-v0.3.0 (shipped in app v0.4.1) fix: v0.2.0 snapshotted `wasPlaying` only when a swallowed visibility event arrived, which could be after the system had already paused the video (recording "not playing"). Now Swift calls `leaveForeground()` on `willResignActive` while the app is still on screen and the video is still playing; swallowed events later in the same cycle keep that snapshot.
+v0.3.0 (app v0.4.1) fix: v0.2.0 snapshotted `wasPlaying` only when a swallowed visibility event arrived, which could be after the system had already paused the video (recording "not playing"). Now Swift calls `leaveForeground()` on `willResignActive` while the app is still on screen and the video is still playing; swallowed events later in the same cycle keep that snapshot.
+
+v0.4.0 (app v0.4.2) fix: on device the v0.4.1 snapshot worked (`left foreground while playing`) but no `resume()` attempt succeeded. The transition window is now 8 s (any pause inside it is undone; pauses after it, e.g. from the lock screen later, are respected) and three independent paths undo a transition pause: the `pause` event net, a page-side `setInterval` self-heal started by `leaveForeground()` (every 250 ms while in the window and `wasPlaying`), and native `resume()` calls (immediate, then every 250 ms for 8 s). Every resume attempt and every `play()` promise outcome is logged through the bridge to diagnostics.
 
 ### 2.1 What it does
 
 ```js
 window.__onlyuBg = {
-  version: "0.3.0",
+  version: "0.4.0",
   leaveForeground: function () { ... },     // native, on willResignActive (authoritative snapshot)
   enterForeground: function () { ... },     // native, on didBecomeActive
   resume: function () { ... },              // native, on didEnterBackground
@@ -125,8 +127,8 @@ window.__onlyuBg = {
    `visibilitychange`, `webkitvisibilitychange`, `pagehide`, `freeze`, `blur`.
    A swallowed event opens the background cycle only if none is active: it sets `hiddenAt = Date.now()` and `wasPlaying = !!video && !video.paused && !video.ended`, then calls `stopImmediatePropagation()` so YouTube's own listeners never run. Within an active cycle it never overwrites the snapshot.
    **`leaveForeground()`** (from Swift on `willResignActive`, while the app is still on screen) opens the cycle with the authoritative `wasPlaying` snapshot; if the cycle was already opened by a swallowed event with `wasPlaying = false`, it re-checks the video now and treats a `pause` within the last 150 ms as the system's transition pause. **`enterForeground()`** resets the cycle when the app becomes active again. Paused-before-leave therefore records `wasPlaying = false` and nothing will resume it.
-3. **Pause safety net**: capture-phase `pause` listener on `document` (only for the main video element). If `wasPlaying && hiddenAt && Date.now() - hiddenAt <= 2000`, call `video.play()` immediately and once more after 250 ms (the second call is a no-op if the first succeeded). Pauses later than 2 s after leaving the foreground are left alone, so pausing from the lock screen works.
-4. **`resume()`**: called from Swift on `didEnterBackgroundNotification` (retried over ~4.5 s). If a video exists, it is paused and not ended, `wasPlaying` is true, `hiddenAt` is within 6000 ms, and no pause later than 2 s after leaving was recorded, call `video.play()` (swallow the promise rejection) and return `true`; otherwise `false`.
+3. **Transition pause handling**: inside the 8 s window after leaving the foreground, a pause of the main video is undone by three independent paths: (a) a capture-phase `pause` listener on `document` calls `video.play()` immediately; (b) the page-side `setInterval` self-heal started by `leaveForeground()` calls `video.play()` every 250 ms while the video is paused and the window has not expired; (c) native `resume()` calls. Pauses after the window are left alone, so pausing from the lock screen later works.
+4. **`resume()`**: called from Swift on `didEnterBackgroundNotification` (immediately, then every 250 ms for 8 s). If a video exists, is paused and not ended, `wasPlaying` is true and `hiddenAt` is within 8000 ms, call `video.play()` and return `true`; otherwise `false`. Each attempt logs its status (`play-called`, `skip:not-in-cycle`, `skip:not-was-playing`, `skip:window-expired`, `skip:no-video`, `skip:ended`, `skip:not-paused`) plus video/cycle state to diagnostics (attempts 1–3 and every 4th afterwards); `play()` logs `resolved` or `rejected (name message)`.
 5. **`isPlaying()`**: true while the main video is actively playing (read by Swift when an audio interruption begins).
 6. **`resumeAfterInterruption()`**: if a video exists and is paused (not ended), call `video.play()` and return `true`. Swift calls it only after an interruption ends with `.shouldResume` and only if `isPlaying()` was true when it began.
 

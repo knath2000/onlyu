@@ -5,17 +5,19 @@
 // Goal: YouTube's page keeps playing when the app is backgrounded or the screen locks.
 //   1. Visibility spoof: the page always believes it is visible and focused.
 //   2. Background cycle: Swift calls leaveForeground() from willResignActiveNotification —
-//      while the video is still on screen — which snapshots whether it was playing. Later
-//      swallowed lifecycle events (visibilitychange / pagehide / freeze / blur) keep that
-//      snapshot instead of overwriting it with "not playing" after the system pauses.
-//   3. Pause safety net: a pause within 2 s of leaving the foreground is undone (play now
-//      and again after 250 ms). A later pause (e.g. from the lock screen) is left alone.
+//      while the video is still on screen — which snapshots whether it was playing.
+//   3. Transition window: for 8 s after leaving the foreground, a pause is treated as the
+//      system / page reacting to the app leaving and is undone by three independent paths:
+//        a) the pause event listener (immediate),
+//        b) a page-side interval started by leaveForeground() (every 250 ms),
+//        c) native resume() calls from BackgroundPlaybackKeeper (immediate, then every 250 ms).
+//      A pause after the window (e.g. from the lock screen later on) is respected.
 //   4. Native API on window.__onlyuBg: leaveForeground(), enterForeground(), resume(),
 //      isPlaying(), resumeAfterInterruption().
 (function () {
   'use strict';
 
-  var VERSION = '0.3.0';
+  var VERSION = '0.4.0';
 
   function post(payload) {
     try {
@@ -48,14 +50,16 @@
     return;
   }
 
-  var RESUME_WINDOW_MS = 2000;        // a pause within 2 s of leaving foreground is undone
-  var RESUME_CALL_WINDOW_MS = 6000;   // native resume() calls are honoured for 6 s
-  var TRANSITION_PAUSE_TOLERANCE_MS = 150; // pause this close to leaveForeground counts as the system pause
+  var TRANSITION_WINDOW_MS = 8000;          // pauses within 8 s of leaving the foreground are undone
+  var TRANSITION_PAUSE_TOLERANCE_MS = 150;  // pause this close to leaveForeground counts as the system pause
+  var HEAL_INTERVAL_MS = 250;               // page-side self-heal cadence during the window
 
   var inBackgroundCycle = false;
   var hiddenAt = 0;
   var wasPlaying = false;
   var lastPauseAt = 0;
+  var healTimer = null;
+  var resumeAttempts = 0;
 
   function currentVideo() {
     return document.querySelector('video.html5-main-video') || document.querySelector('video');
@@ -65,13 +69,33 @@
     return !!video && !video.paused && !video.ended;
   }
 
-  function tryPlay(video) {
+  function stateText() {
+    var video = currentVideo();
+    return 'video=' + (video ? 'yes' : 'no') +
+      ' paused=' + (video ? String(!!video.paused) : '-') +
+      ' ended=' + (video ? String(!!video.ended) : '-') +
+      ' cycle=' + String(inBackgroundCycle) +
+      ' wasPlaying=' + String(wasPlaying) +
+      ' elapsed=' + (hiddenAt ? String(Date.now() - hiddenAt) : '-') +
+      ' pauseDelta=' + (lastPauseAt && hiddenAt ? String(lastPauseAt - hiddenAt) : '-');
+  }
+
+  function tryPlay(video, source) {
+    if (!video || !video.paused || video.ended) { return false; }
     try {
-      if (!video || !video.paused || video.ended) { return false; }
       var promise = video.play();
-      if (promise && promise.catch) { promise.catch(function () {}); }
+      if (promise && typeof promise.then === 'function') {
+        promise.then(function () {
+          log('info', source + ': play() resolved; ' + stateText());
+        }, function (error) {
+          var name = (error && error.name) || 'Error';
+          var message = (error && error.message) || '';
+          log('warn', source + ': play() rejected (' + name + ' ' + message + '); ' + stateText());
+        });
+      }
       return true;
     } catch (e) {
+      log('warn', source + ': play() threw (' + e + ')');
       return false;
     }
   }
@@ -113,10 +137,32 @@
   // 2. Background cycle — snapshot taken while the app is still on screen.
   // ===========================================================================
 
+  function stopHealTimer() {
+    if (healTimer !== null) {
+      try { clearInterval(healTimer); } catch (e) {}
+      healTimer = null;
+    }
+  }
+
+  function healTick() {
+    if (!inBackgroundCycle || !wasPlaying) { stopHealTimer(); return; }
+    if (!hiddenAt || Date.now() - hiddenAt > TRANSITION_WINDOW_MS) { stopHealTimer(); return; }
+    var video = currentVideo();
+    if (video && video.paused && !video.ended) {
+      tryPlay(video, 'self-heal');
+    }
+  }
+
+  function startHealTimer() {
+    stopHealTimer();
+    healTimer = setInterval(healTick, HEAL_INTERVAL_MS);
+  }
+
   function startCycle() {
     hiddenAt = Date.now();
     wasPlaying = isPlaying(currentVideo());
     inBackgroundCycle = true;
+    resumeAttempts = 0;
     return wasPlaying;
   }
 
@@ -126,12 +172,11 @@
    */
   bg.leaveForeground = function () {
     var now = Date.now();
-    if (!inBackgroundCycle || now - hiddenAt > RESUME_CALL_WINDOW_MS) {
-      return startCycle();
-    }
-    // A swallowed lifecycle event may already have opened the cycle (and seen the system
-    // pause). willResignActive fires while the app is still on screen, so re-check now.
-    if (!wasPlaying) {
+    if (!inBackgroundCycle || now - hiddenAt > TRANSITION_WINDOW_MS) {
+      startCycle();
+    } else if (!wasPlaying) {
+      // A swallowed lifecycle event may already have opened the cycle (and seen the system
+      // pause). willResignActive fires while the app is still on screen, so re-check now.
       wasPlaying = isPlaying(currentVideo());
       // The system pause that comes with leaving the foreground can land just before this
       // call. Treat a pause from the last moment as part of the transition, not a user pause.
@@ -139,14 +184,19 @@
         wasPlaying = true;
       }
     }
+    if (wasPlaying) { startHealTimer(); }
+    log('debug', 'leaveForeground: playing=' + String(wasPlaying) + ' ' + stateText());
     return wasPlaying;
   };
 
   /** Called from Swift when the app becomes active again (or after a transient inactive state). */
   bg.enterForeground = function () {
+    stopHealTimer();
+    var wasCycle = inBackgroundCycle;
     inBackgroundCycle = false;
     hiddenAt = 0;
     wasPlaying = false;
+    if (wasCycle) { log('debug', 'enterForeground: cycle reset'); }
     return true;
   };
 
@@ -167,9 +217,8 @@
   }
 
   // ===========================================================================
-  // 3. Pause safety net — if the video pauses within 2 s of leaving the foreground
-  //    (WebKit or the page pausing it for any reason), call play() immediately and once
-  //    more after 250 ms. Pauses later than that (e.g. from the lock screen) are left alone.
+  // 3. Pause safety net — if the main video pauses inside the transition window, try to
+  //    play it again right away. The self-heal interval and native retries cover the rest.
   // ===========================================================================
 
   try {
@@ -180,10 +229,11 @@
 
       lastPauseAt = Date.now();
       if (!inBackgroundCycle || !wasPlaying) { return; }
-      if (lastPauseAt - hiddenAt > RESUME_WINDOW_MS) { return; }
+      var elapsed = lastPauseAt - hiddenAt;
+      log('debug', 'pause during transition elapsed=' + String(elapsed) + ' ' + stateText());
+      if (elapsed > TRANSITION_WINDOW_MS) { return; }
 
-      tryPlay(target);
-      setTimeout(function () { tryPlay(target); }, 250);
+      tryPlay(target, 'pause-net');
     }, true);
   } catch (e) {
     log('warn', 'pause safety net failed: ' + e);
@@ -194,20 +244,32 @@
   // ===========================================================================
 
   /**
-   * Called from Swift on didEnterBackgroundNotification (retried at cumulative
-   * 0.15 / 0.5 / 1.0 / 1.8 / 3.0 / 4.5 s). Only undoes a pause that belongs to the
-   * foreground→background transition; a later user pause is respected.
+   * Called from Swift on didEnterBackgroundNotification (immediately, then every 250 ms for
+   * up to 8 s). Only undoes a pause that belongs to the foreground→background transition;
+   * a later user pause is respected.
+   * Returns true when a play() call was issued. Every attempt is logged for diagnostics so a
+   * failed background resume can be diagnosed from the diagnostics sheet.
    */
   bg.resume = function () {
+    resumeAttempts += 1;
+    var n = resumeAttempts;
     try {
       var video = currentVideo();
-      if (!video || isPlaying(video) || video.ended) { return false; }
-      if (!inBackgroundCycle || !wasPlaying) { return false; }
-      if (!hiddenAt || Date.now() - hiddenAt > RESUME_CALL_WINDOW_MS) { return false; }
-      // A pause well after leaving the foreground was the user's decision (lock screen etc.).
-      if (lastPauseAt && lastPauseAt - hiddenAt > RESUME_WINDOW_MS) { return false; }
-      return tryPlay(video);
+      var status;
+      if (!inBackgroundCycle) { status = 'skip:not-in-cycle'; }
+      else if (!wasPlaying) { status = 'skip:not-was-playing'; }
+      else if (!hiddenAt || Date.now() - hiddenAt > TRANSITION_WINDOW_MS) { status = 'skip:window-expired'; }
+      else if (!video) { status = 'skip:no-video'; }
+      else if (video.ended) { status = 'skip:ended'; }
+      else if (!video.paused) { status = 'skip:not-paused'; }
+      else { status = tryPlay(video, 'resume#' + n) ? 'play-called' : 'skip:play-refused'; }
+
+      if (status === 'play-called' || n <= 3 || n % 4 === 0) {
+        log('debug', 'resume#' + n + ': ' + status + ' ' + stateText());
+      }
+      return status === 'play-called';
     } catch (e) {
+      log('warn', 'resume#' + n + ': threw (' + e + ')');
       return false;
     }
   };
@@ -225,7 +287,7 @@
     try {
       var video = currentVideo();
       if (!video || isPlaying(video) || video.ended) { return false; }
-      return tryPlay(video);
+      return tryPlay(video, 'interruption');
     } catch (e) {
       return false;
     }

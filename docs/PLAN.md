@@ -1,6 +1,6 @@
 # Onlyu — Implementation Plan
 
-Status: **Phases 0–2 done on device** (Phase 1 v0.2.0; Phase 2 v0.3.1 ad blocking, header fix, confirmed working by the user). **Phase 3 implemented (v0.4.0; v0.4.1 fixes after first device test)** — background auto-resume now snapshots "was playing" on `willResignActive` via `leaveForeground()` before the system pause, and the header "Open App" pill is hidden. Harnesses green, v0.4.1 (6) installed on the iPhone; lock-screen/background re-verification pending. Next: verify Phase 3 on device, then Phase 4.
+Status: **Phases 0–2 done on device** (Phase 1 v0.2.0; Phase 2 v0.3.1 ad blocking, header fix, confirmed working by the user). **Phase 3 implemented (v0.4.0; v0.4.1/v0.4.2 fixes after device tests)** — header "Open App" pill hidden (v0.4.1, confirmed fixed). Background auto-resume (v0.4.2): v0.4.1's `leaveForeground()` snapshot fired correctly but no native `resume()` succeeded on device, so v0.4.2 widens the transition window to 8 s, adds a page-side self-heal interval + immediate/every-250 ms native retries, activates the `.playback` audio session at launch (`.moviePlayback`), and logs every resume attempt to diagnostics. Harnesses green, v0.4.2 (7) installed on the iPhone; auto-resume re-verification pending. Next: verify Phase 3 on device, then Phase 4.
 Last updated: 2026-12-19.
 
 ## 1. Goal
@@ -130,16 +130,17 @@ Implemented in code and verified with a Node harness (`scripts/test-scripts.sh`)
   - API on `window.__onlyuBg`: `leaveForeground()`, `enterForeground()`, `resume()` (only when paused, `wasPlaying`, and `hiddenAt` is within 6 s, and no late user pause was recorded), `isPlaying()`, `resumeAfterInterruption()`
 - [x] Native `App/BackgroundPlaybackKeeper.swift` (owned by `BrowserController`): observes `willResignActiveNotification`, `didBecomeActiveNotification`, `didEnterBackgroundNotification`, `willEnterForegroundNotification`, `AVAudioSession.interruptionNotification`; on `willResignActive` calls `leaveForeground()`; on background activates the `.playback` audio session, begins a background task named `Onlyu.KeepPlaying` with expiration handler, and calls `resume()` after cumulative delays 0.15 / 0.5 / 1.0 / 1.8 / 3.0 / 4.5 s from a cancellable `Task`; ends the task when done, expired, or on foreground; logs notable events to diagnostics
 - [x] Interruption handling: on `.began` records whether the video was playing (`isPlaying()`); on `.ended` with `.shouldResume` re-activates the audio session and calls `resumeAfterInterruption()` only if it was playing
-- [x] Node harness `scripts/tests/background.test.mjs`: visibility spoof, swallowed events, pause safety net within/after 2 s, transition pause before `leaveForeground`, `resume()` within/after 6 s, paused-before-leave respected, `resumeAfterInterruption()`, sub-frame passivity — all passing
+- [x] Node harness `scripts/tests/background.test.mjs`: visibility spoof, swallowed events, pause net, silent-pause self-heal, later swallowed event, transition pause before `leaveForeground`, paused-before-leave respected, user pause after the 8 s window respected, `resumeAfterInterruption()`, sub-frame passivity — all passing
 - [x] `ui-cleanup.js` v0.4.0: hide the header "Open App" pill button (no stable tag/class — matched by visible text/aria-label within the top 160 px and max 260×90 px, marked `data-onlyu-hidden="1"`; small button wrappers hidden too; swept on DOM mutations); harness `scripts/tests/ui-cleanup.test.mjs`
-- [x] Installed and launched on Kayla's iPhone (v0.4.0, build 5; v0.4.1, build 6)
+- [x] **v0.4.2 fix** (`background.js` v0.4.0, keeper, `PlaybackAudioSession`): v0.4.1 diagnostics showed `left foreground while playing` but no successful resume. Now: 8 s transition window; pause event net + page-side `setInterval` self-heal (250 ms) + native `resume()` immediately and every 250 ms for 8 s, all independent; `PlaybackAudioSession.configure()` activates `.playback`/`.moviePlayback` at launch; every resume attempt logs its state (`resume#N: play-called|skip:... video= paused= cycle= wasPlaying= elapsed= pauseDelta=`) and `play()` promise resolution/rejection to diagnostics
+- [x] Installed and launched on Kayla's iPhone (v0.4.0, build 5; v0.4.1, build 6; v0.4.2, build 7)
 
 Device verification still required:
 
 - [ ] `TESTING.md` §3.1–3.8: 10+ minutes of locked-screen playback, app switching, Control Center / lock-screen play & pause, manual pause respected, Siri/call interruption resume, foreground return state, cellular, headphone route change
 - [ ] v0.4.1: audio keeps playing on lock and app switch without tapping play; manual pause on lock screen/Control Center still sticks
 - [ ] v0.4.1: "Open App" pill is gone from the header, search/menu/YouTube logo still visible
-- [ ] Diagnostics shows `background v0.3.0` and `ui-cleanup v0.4.0`; "resumed playback after backgrounding" appears in recent logs only when a resume was actually needed
+- [ ] Diagnostics shows `background v0.4.0` and `ui-cleanup v0.4.0`; after locking/switching apps, look for `entered background (audioSession=true, task=true)`, `resume#N: ...` / `self-heal` lines and `play() resolved` (or a `play() rejected (...)` line — send it if so)
 - [ ] Now Playing metadata and controls on the lock screen come from the page's Media Session (confirm; only add `MPNowPlayingInfoCenter`/`MPRemoteCommandCenter` if missing)
 - [ ] "Still watching?" prompt does not stop background audio (handled by `adblock.js`); confirm `dismissed` rises if it appears
 
