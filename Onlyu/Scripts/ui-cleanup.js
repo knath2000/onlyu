@@ -7,9 +7,12 @@
 // v0.4.0: hide the "Open App" pill button in the header. It has no stable tag or class, so it
 //         is located by its visible text / aria-label near the top of the page and marked
 //         with data-onlyu-hidden="1".
+// v0.5.0: never let thumbnails / feed previews play video. Only the main player's video may
+//         play; every other <video> is refused synchronously, paused on a play event, and
+//         swept back to a paused first frame.
 (function () {
   'use strict';
-  var VERSION = '0.4.0';
+  var VERSION = '0.5.0';
   if (window.__onlyuCleanup) { return; }
   window.__onlyuCleanup = { version: VERSION };
 
@@ -133,8 +136,77 @@
     setTimeout(function () {
       sweepScheduled = false;
       try { hideOpenAppButtons(); } catch (e) {}
+      try { stopThumbnailVideos(); } catch (e) {}
     }, 400);
   }
+
+  // ---------------------------------------------------------------------------
+  // Thumbnail / preview video guard
+  // ---------------------------------------------------------------------------
+
+  // Containers that legitimately play video: the watch-page main player (also carries the
+  // miniplayer) and the Shorts player. Anything else is a thumbnail / inline preview.
+  var MAIN_PLAYER_SELECTOR = '#movie_player, .html5-video-player, #shorts-player, ytm-shorts-player, ytd-reel-video-renderer';
+  var PREVIEW_ATTR = 'data-onlyu-preview';
+
+  function isMainPlayerVideo(video) {
+    try {
+      if (video.classList && video.classList.contains('html5-main-video')) { return true; }
+      return !!(video.closest && video.closest(MAIN_PLAYER_SELECTOR));
+    } catch (e) {
+      return true; // when in doubt, do not touch the element
+    }
+  }
+
+  function stopThumbnailVideo(video) {
+    if (!video || video.tagName !== 'VIDEO') { return; }
+    if (isMainPlayerVideo(video)) { return; }
+    try {
+      if (!video.paused) { video.pause(); }
+      if (video.autoplay) { video.autoplay = false; }
+      try { video.removeAttribute('autoplay'); } catch (e) {}
+      if (video.loop) { video.loop = false; }
+      if (!video.muted) { video.muted = true; }
+      if (video.currentTime > 0.05) { try { video.currentTime = 0; } catch (e) {} }
+      if (video.getAttribute && video.getAttribute(PREVIEW_ATTR) !== '1') {
+        video.setAttribute(PREVIEW_ATTR, '1');
+      }
+    } catch (e) {}
+  }
+
+  function stopThumbnailVideos() {
+    if (!isYouTubeHost() || !document.querySelectorAll) { return; }
+    var nodes;
+    try { nodes = document.querySelectorAll('video'); } catch (e) { return; }
+    for (var i = 0; i < nodes.length; i++) {
+      stopThumbnailVideo(nodes[i]);
+    }
+  }
+
+  // 1. Synchronous refusal: YouTube's own code calls video.play() on preview clips. Refuse
+  //    for anything that is not the main player and report success so callers stay quiet.
+  try {
+    var mediaProto = window.HTMLMediaElement && HTMLMediaElement.prototype;
+    if (mediaProto && typeof mediaProto.play === 'function' && !mediaProto.__onlyuPlayGuarded) {
+      var originalPlay = mediaProto.play;
+      mediaProto.play = function () {
+        if (this && this.tagName === 'VIDEO' && !isMainPlayerVideo(this)) {
+          stopThumbnailVideo(this);
+          return Promise.resolve();
+        }
+        return originalPlay.apply(this, arguments);
+      };
+      try { mediaProto.__onlyuPlayGuarded = true; } catch (e) {}
+    }
+  } catch (e) {}
+
+  // 2. If a preview video starts playing through any other path, pause it immediately.
+  try {
+    document.addEventListener('play', function (event) {
+      var target = event && event.target;
+      if (target && target.tagName === 'VIDEO') { stopThumbnailVideo(target); }
+    }, true);
+  } catch (e) {}
 
   function apply() {
     // Never touch accounts.google.com or any non-YouTube page.
@@ -142,6 +214,7 @@
     installStyle();
     applyDark();
     hideOpenAppButtons();
+    stopThumbnailVideos();
     scheduleSweep();
   }
 

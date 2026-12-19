@@ -55,6 +55,40 @@ const zeroSize = chain(body, makeElement({ tagName: 'BUTTON', textContent: 'Open
 
 const candidates = [renderer, shape, openAppButton, searchButton, menuButton, cardLink, bigTopLink, ariaPill, zeroSize];
 
+// --- fake <video> elements for the thumbnail autoplay guard ---------------------
+class FakeMedia {
+  constructor(opts = {}) {
+    this.tagName = 'VIDEO';
+    this.paused = true;
+    this.autoplay = true;
+    this.loop = true;
+    this.muted = false;
+    this.currentTime = 0;
+    this.nativePlayCalls = 0;
+    this.pauseCalls = 0;
+    this.attrs = {};
+    this._main = !!opts.main;
+    this._inMain = !!opts.inMain;
+    this.classList = { contains: (name) => this._main && name === 'html5-main-video' };
+  }
+  getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
+  setAttribute(name, value) { this.attrs[name] = String(value); }
+  removeAttribute(name) { delete this.attrs[name]; }
+  closest() { return this._inMain ? {} : null; }
+  play() { this.nativePlayCalls += 1; this.paused = false; return Promise.resolve('native'); }
+  pause() { this.pauseCalls += 1; this.paused = true; }
+}
+globalThis.HTMLMediaElement = FakeMedia;
+const originalPlay = FakeMedia.prototype.play;
+
+const mainVideo = new FakeMedia({ main: true });
+const shortsVideo = new FakeMedia({ inMain: true });
+const thumbVideo = new FakeMedia();
+const sneakyThumb = new FakeMedia();
+sneakyThumb.currentTime = 12;
+const videos = [mainVideo, shortsVideo, thumbVideo, sneakyThumb];
+
+const docListeners = {};
 const styles = [];
 globalThis.window = globalThis;
 globalThis.top = globalThis;
@@ -65,8 +99,8 @@ globalThis.document = {
   head: { appendChild(node) { styles.push(node); } },
   getElementById(id) { return styles.find((s) => s.id === id) || null; },
   createElement(tag) { return { tagName: tag.toUpperCase() }; },
-  querySelectorAll() { return candidates; },
-  addEventListener() {},
+  querySelectorAll(selector) { return selector === 'video' ? videos : candidates; },
+  addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
 };
 globalThis.MutationObserver = class { observe() {} };
 globalThis.window.webkit = {
@@ -77,7 +111,7 @@ vm.runInThisContext(code, { filename: 'ui-cleanup.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'ui-cleanup' && m.version === '0.4.0'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'ui-cleanup' && m.version === '0.5.0'),
   'scriptInstalled posted'
 );
 assert.equal(styles.length, 1, 'style injected once');
@@ -101,6 +135,42 @@ assert.equal(menuButton.getAttribute('data-onlyu-hidden'), null, 'menu button ke
 assert.equal(cardLink.getAttribute('data-onlyu-hidden'), null, 'content card titled "Open App" lower on page kept');
 assert.equal(bigTopLink.getAttribute('data-onlyu-hidden'), null, 'wide top link kept');
 assert.equal(zeroSize.getAttribute('data-onlyu-hidden'), null, 'zero-size node ignored');
+
+// --- thumbnail autoplay guard -----------------------------------------------------
+// 1. The sweep pre-emptively neutralises every non-main-player video at install time.
+assert.equal(thumbVideo.getAttribute('data-onlyu-preview'), '1', 'preview video marked');
+assert.equal(thumbVideo.autoplay, false, 'preview autoplay disabled');
+assert.equal(thumbVideo.getAttribute('autoplay'), null, 'preview autoplay attribute removed');
+assert.equal(thumbVideo.muted, true, 'preview muted');
+assert.equal(sneakyThumb.currentTime, 0, 'preview reset to first frame');
+assert.equal(mainVideo.getAttribute('data-onlyu-preview'), null, 'main player video untouched');
+assert.equal(shortsVideo.getAttribute('data-onlyu-preview'), null, 'Shorts player video untouched');
+assert.equal(mainVideo.autoplay, true, 'main player autoplay flag untouched');
+
+// 2. play() on a preview is refused synchronously (never reaches the native play()).
+await thumbVideo.play();
+assert.equal(thumbVideo.nativePlayCalls, 0, 'preview play() does not reach the native implementation');
+assert.equal(thumbVideo.paused, true, 'preview stays paused');
+assert.equal(thumbVideo.muted, true, 'preview stays muted');
+
+// 3. play() on the main player and on Shorts still reaches the native implementation.
+await mainVideo.play();
+assert.equal(mainVideo.nativePlayCalls, 1, 'main player play() allowed');
+assert.equal(mainVideo.paused, false, 'main player plays');
+await shortsVideo.play();
+assert.equal(shortsVideo.nativePlayCalls, 1, 'Shorts player play() allowed');
+
+// 4. A preview that started through some other path is paused by the capture 'play' listener.
+await originalPlay.call(sneakyThumb);
+assert.equal(sneakyThumb.paused, false, 'precondition: sneaky preview is playing');
+const playEvent = { target: sneakyThumb };
+for (const fn of docListeners.play || []) fn(playEvent);
+assert.equal(sneakyThumb.paused, true, 'preview paused on play event');
+assert.ok(sneakyThumb.pauseCalls >= 1, 'pause() called on preview');
+assert.equal(sneakyThumb.currentTime, 0, 'preview reset to first frame on play event');
+assert.equal(mainVideo.paused, false, 'main player keeps playing after a preview play event');
+for (const fn of docListeners.play || []) fn({ target: mainVideo });
+assert.equal(mainVideo.paused, false, 'play event for the main player leaves it alone');
 
 // --- non-YouTube host does nothing on a second run -------------------------------
 console.log('ui-cleanup.js harness: all checks passed');

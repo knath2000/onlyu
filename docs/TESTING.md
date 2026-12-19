@@ -58,6 +58,7 @@ Test-set note: keep a stable list of at least five videos that normally show a p
 | 3.10 | While a video is playing, press Home and open another app; do not touch the Dynamic Island | Audio keeps playing on its own |
 | 3.11 | Pause from the Lock Screen / Dynamic Island, then wait and play again | Stays paused until you press play; pressing play resumes audio in the background |
 | 3.12 | Look at the YouTube web header on home / watch / search | No "Open App" pill; search, menu and YouTube logo still visible and tappable |
+| 3.13 | Browse home feed / search / watch-next; leave thumbnails on screen and scroll slowly | No thumbnail starts playing video or audio; thumbnails stay static images; tapping one opens the watch page; the watch-page player and Shorts still play normally |
 
 ## 4. Fullscreen & Picture-in-Picture (Phase 4)
 
