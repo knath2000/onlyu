@@ -34,10 +34,17 @@
 //         sibling immediately before it (row reflows; autoplay toggle stays in place) with
 //         smaller 40 px / 24 px styling and explicit gaps. The overlay fallback (only when
 //         no CC exists at all) sits top-left so it never covers autoplay.
+// v0.2.3 (app v0.5.3): the mobile top bar lays out the autoplay toggle independently of the
+//         CC/gear controls, so inserting the PiP button before CC made it collide with the
+//         autoplay toggle (user screenshot). After inserting, fullscreen.js now measures the
+//         PiP button's on-screen rect, finds any same-row control to its left that overlaps
+//         or sits closer than 10 px (the autoplay toggle), and shifts that control left by
+//         the overlap + gap using the CSS `translate` property. It re-checks on every sweep,
+//         so it stays spaced after re-renders without moving YouTube's controls in the DOM.
 (function () {
   'use strict';
 
-  var VERSION = '0.2.2';
+  var VERSION = '0.2.3';
 
   function post(payload) {
     try {
@@ -746,6 +753,97 @@
     return button;
   }
 
+  // ---------------------------------------------------------------------------
+  // Spacing guard: keep the PiP button clear of the controls to its left
+  // ---------------------------------------------------------------------------
+  // The mobile watch page positions the autoplay toggle separately from the CC/gear
+  // buttons, so a sibling inserted before CC can land on top of it. We never move
+  // YouTube's controls in the DOM; instead we measure rects after layout and shift an
+  // overlapping left-hand control left with the independent CSS `translate` property.
+  var PIP_GAP_PX = 10;
+  var pipShiftMemo = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+  function shiftControlLeft(el, dx) {
+    if (!el || dx <= 0) { return false; }
+    try {
+      var state = pipShiftMemo ? pipShiftMemo.get(el) : null;
+      if (!state) {
+        state = { x: 0 };
+        if (pipShiftMemo) { pipShiftMemo.set(el, state); }
+      }
+      state.x -= dx;
+      if (el.style && typeof el.style.setProperty === 'function') {
+        el.style.setProperty('translate', state.x + 'px 0', 'important');
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function layoutPipButton(button) {
+    if (!button) { return; }
+    var br = rectOf(button);
+    if (!br || br.width <= 0 || br.height <= 0) { return; } // not laid out yet
+    var scope = findPlayerContainer() || document;
+    var maxW = Math.max(140, br.width * 3);
+    var maxH = Math.max(80, br.height * 2);
+    var skipTags = { VIDEO: 1, CANVAS: 1, IFRAME: 1, BODY: 1, HTML: 1, IMG: 1 };
+
+    function collect(all, candidates) {
+      for (var i = 0; i < all.length; i++) {
+        var el = all[i];
+        if (!el || el === button) { continue; }
+        if (skipTags[String(el.tagName || '').toUpperCase()]) { continue; }
+        if (button.contains && button.contains(el)) { continue; }
+        if (el.contains && el.contains(button)) { continue; } // a row/container holding us
+        if (!isVisible(el)) { continue; }
+        var r = rectOf(el);
+        if (!r || r.width <= 0 || r.height <= 0) { continue; }
+        if (r.width > maxW || r.height > maxH) { continue; } // video/overlay/whole toolbar
+        if (!(r.bottom > br.top && r.top < br.bottom)) { continue; } // different row
+        if (r.left >= br.left - 1) { continue; } // not to our left
+        if (r.right <= br.left - PIP_GAP_PX + 0.5) { continue; } // already spaced
+        candidates.push({ el: el, rect: r });
+      }
+      return candidates;
+    }
+
+    var all;
+    try {
+      all = scope.querySelectorAll('button, [role="button"], [class*="autonav"], [class*="autoplay"], yt-button-shape, label');
+    } catch (e) { all = []; }
+    var candidates = collect(all, []);
+    if (!candidates.length) {
+      // The mobile autoplay toggle can be a custom element (like the CC control), so fall
+      // back to a size-bounded scan of every element in the player.
+      try { all = scope.querySelectorAll('*'); } catch (e) { all = []; }
+      candidates = collect(all, []);
+    }
+    if (!candidates.length) { return; }
+    // Only shift outermost overlapping controls (an inner glyph moves with its button).
+    var outer = candidates.filter(function (c) {
+      for (var k = 0; k < candidates.length; k++) {
+        var o = candidates[k];
+        if (o.el !== c.el && o.el.contains && o.el.contains(c.el)) { return false; }
+      }
+      return true;
+    });
+    // Closest control first (largest right edge).
+    outer.sort(function (a, b) { return b.rect.right - a.rect.right; });
+    for (var m = 0; m < outer.length; m++) {
+      var c = outer[m];
+      // Re-measure: previous shifts in this pass may have changed nothing on c, but keep
+      // the math against the button rect which has not moved.
+      var overlap = c.rect.right + PIP_GAP_PX - br.left;
+      if (overlap <= 0.5) { continue; }
+      if (shiftControlLeft(c.el, overlap)) {
+        log('debug', 'PiP spacing: shifted control left by ' + Math.round(overlap) + 'px (' +
+          describeControl(c.el) + '; left=' + Math.round(c.rect.left) + ' right=' + Math.round(c.rect.right) +
+          ', button left=' + Math.round(br.left) + ')');
+      }
+    }
+  }
+
   function ensurePipButton() {
     ensureStyle();
     var player = findPlayerContainer();
@@ -759,6 +857,7 @@
       var next = current.nextElementSibling;
       if (current.parentNode && next && next !== current && isVisible(next) && matchesCC(next)) {
         updateButtonState();
+        layoutPipButton(current);
         return;
       }
     }
@@ -809,6 +908,7 @@
     );
     if (isPlaced) {
       updateButtonState();
+      layoutPipButton(button);
       return;
     }
 
@@ -842,6 +942,11 @@
       return;
     }
     updateButtonState();
+    layoutPipButton(button);
+    // Layout may settle a frame later; re-check once after insertion.
+    setTimeout(function () {
+      try { layoutPipButton(button); } catch (e) {}
+    }, 250);
   }
 
   // Re-insert after YouTube re-renders the player / navigates between videos.

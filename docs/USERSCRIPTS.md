@@ -185,7 +185,7 @@ AVAudioSession.interruptionNotification .ended:
 
 Goal: a working fullscreen button on iPhone that sends the `<video>` to iOS's native fullscreen player (which supplies PiP, AirPlay and the lock-screen controls), a PiP button in YouTube's standard player controls (left of CC), and helpers for native/JS PiP.
 
-**Status (v0.2.2, Phase 4, app v0.5.2):** implemented as specified below; verified by `scripts/tests/fullscreen.test.mjs`. Adds besides §3.1–3.2: the in-player PiP button and the PiP guard described at the end of this section.
+**Status (v0.2.3, Phase 4, app v0.5.3):** implemented as specified below; verified by `scripts/tests/fullscreen.test.mjs`. Adds besides §3.1–3.2: the in-player PiP button and the PiP guard described at the end of this section.
 
 ### 3.1 Fullscreen restoration
 
@@ -202,7 +202,7 @@ If `document.fullscreenEnabled` and `document.webkitFullscreenEnabled` are both 
 - Expose:
   ```js
   window.__onlyuFs = {
-    version: "0.2.2",
+    version: "0.2.3",
     enterFullscreen: function () { ... video.webkitEnterFullscreen() ... },
     enterPiP: function () { ... },
     exitPiP: function () { ... },       // clears the guard, then switches inline
@@ -247,6 +247,16 @@ v0.2.1's class/button/aria scan still did not recognise the mobile watch page's 
 - Sizing and spacing: button 40×40 px, inline SVG 24×24 px, `margin: 0 3px`, transparent background, white glyph (red while PiP is active). No longer relies on YouTube's `.ytp-button` dimensions.
 - Fast path: once the button is immediately before a CC-like sibling, sweeps only update its active state instead of rescanning the player. Duplicates are removed after re-renders.
 - Overlay fallback (only if no CC control exists anywhere) is now top-left (`top: 8px; left: 8px`) with a translucent circle, so it can never cover the autoplay toggle. Insertion logs `PiP button added before CC button (<matched control description>)`.
+
+
+### 3.7 v0.2.3 fix (app v0.5.3): real collision with the autoplay toggle
+
+v0.2.2 inserted the PiP button as a sibling immediately before the mobile CC control, but the mobile top bar positions the autoplay toggle independently of the CC/gear group, so the new button landed on top of the autoplay pill's right half (user screenshot). v0.2.3 keeps the sibling insertion and adds a measured spacing guard:
+
+- `layoutPipButton()` runs after insertion, 250 ms later, and on every sweep/fast-path call. It measures the PiP button's rect and collects visible controls in the player whose rect is on the same row, starts to its left, and reaches closer than 10 px to the button's left edge.
+- The first pass searches `button`, `[role="button"]`, `[class*="autonav"]`, `[class*="autoplay"]`, `yt-button-shape`, `label`. If nothing matches (the autoplay toggle can be a custom element, like the mobile CC control), it scans every element in the player subject to a control size bound (max 140 px wide and 80 px tall, or 3×/2× the PiP button size) and skips video/canvas/iframe/img.
+- Only outermost overlapping candidates are kept (so an inner pill and its wrapper are not shifted twice); the closest one (largest right edge) is shifted left by `overlap + 10 px` using the independent CSS `translate` property with `!important`. The DOM position of YouTube's controls is never changed, and the PiP button itself is not moved.
+- Shifts accumulate per element so repeated sweeps do not oscillate; once the rect is 10 px clear no further shift is applied. The guard logs `PiP spacing: shifted control left by Npx (<control>; left=… right=…, button left=…)`.
 
 ---
 

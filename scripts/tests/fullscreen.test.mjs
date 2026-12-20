@@ -29,6 +29,11 @@ class FakeNode {
     this.id = '';
     this.rect = { left: 0, top: 0, width: 40, height: 40 };
     this.visible = true;
+    this.style = {
+      props: {},
+      setProperty(name, value, priority) { this.props[name] = { value, priority }; },
+      getPropertyValue(name) { return this.props[name] ? this.props[name].value : ''; },
+    };
   }
   get classList() {
     const self = this;
@@ -38,7 +43,10 @@ class FakeNode {
     };
   }
   getClientRects() { return this.visible ? [{}] : []; }
-  getBoundingClientRect() { return this.rect; }
+  getBoundingClientRect() {
+    const r = this.rect;
+    return { left: r.left, top: r.top, width: r.width, height: r.height, right: r.left + r.width, bottom: r.top + r.height };
+  }
   contains(other) {
     let node = other;
     while (node) { if (node === this) return true; node = node.parentNode; }
@@ -163,6 +171,9 @@ function queryAll(selector, scope) {
   if (selector === 'button, [role="button"], yt-button-shape, tp-yt-paper-button') {
     return [autoplayToggle, ccButton, settingsButton];
   }
+  if (selector.includes('autonav') || selector.includes('autoplay')) {
+    return globalThis.__spacingSpecific === false ? [] : [autoplayToggle, ccButton, settingsButton];
+  }
   if (selector === '#movie_player video.html5-main-video' || selector === '#movie_player video' ||
       selector === 'video.html5-main-video' || selector === 'video') return [mainVideo];
   return [];
@@ -231,7 +242,7 @@ const logs = () => messages.filter((m) => m.type === 'log').map((m) => m.message
 
 // --- install -------------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.2.2'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.2.3'),
   'scriptInstalled posted'
 );
 
@@ -354,6 +365,44 @@ hiddenCC.className = 'ytp-subtitles-button';
 hiddenCC.textContent = 'CC';
 hiddenCC.visible = false;
 assert.equal(hiddenCC.getClientRects().length, 0, 'precondition: hidden duplicate has no client rects');
+
+
+// --- spacing guard: an independently-positioned autoplay toggle overlapping the PiP button
+// --- is shifted left by overlap + 10 px gap (mobile top bar collision from user screenshot)
+{
+  const b = allButtons()[0];
+  b.rect = { left: 250, top: 14, width: 40, height: 40 };
+  autoplayToggle.rect = { left: 190, top: 12, width: 72, height: 40 }; // right=262 overlaps b.left=250
+  fire(docListeners, 'yt-navigate-finish', mainVideo);
+  const shift = autoplayToggle.style.props.translate;
+  assert.ok(shift, 'autoplay toggle shifted left with CSS translate');
+  assert.equal(shift.value, '-22px 0', 'shift = overlap (12) + gap (10) = 22px');
+  assert.equal(shift.priority, 'important', 'shift marked important');
+  assert.ok(logs().some((m) => /PiP spacing: shifted control left by 22px/.test(m)), 'spacing shift logged');
+  // Simulate the browser applying the translate: now spaced, no further shift.
+  autoplayToggle.rect = { left: 168, top: 12, width: 72, height: 40 }; // right=240 = b.left-10
+  fire(docListeners, 'yt-navigate-finish', mainVideo);
+  assert.equal(autoplayToggle.style.props.translate.value, '-22px 0', 'no double shift once spaced');
+  // PiP button itself is not moved and stays immediately before CC in the DOM.
+  assert.equal(container.children.indexOf(b), container.children.indexOf(ccButton) - 1, 'PiP sibling order unchanged');
+  assert.equal(b.style.props.translate, undefined, 'PiP button is not translated');
+}
+
+
+// --- spacing guard fallback: custom-element autoplay control found by broad scan ---------
+{
+  const b = allButtons()[0];
+  b.rect = { left: 250, top: 14, width: 40, height: 40 };
+  autoplayToggle.rect = { left: 196, top: 12, width: 68, height: 40 }; // right=264 overlaps b.left=250
+  globalThis.__spacingSpecific = false; // specific control selector misses the custom element
+  fire(docListeners, 'yt-navigate-finish', mainVideo);
+  globalThis.__spacingSpecific = true;
+  const shift = autoplayToggle.style.props.translate;
+  assert.ok(shift, 'custom autoplay control found by broad scan and shifted');
+  assert.equal(shift.value, '-46px 0', 'shift adds overlap (14) + gap (10) = 24px to the earlier 22px (total 46px)');
+  assert.equal(b.style.props.translate, undefined, 'PiP button itself still not translated');
+  assert.ok(!logs().some((m) => /shifted control left by .*video/i.test(m)), 'video element never shifted');
+}
 
 // --- tab-hidden / frequent sweeps keep only one button --------------------------
 fire(docListeners, 'yt-navigate-finish', mainVideo);
