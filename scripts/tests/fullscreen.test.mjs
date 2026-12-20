@@ -242,7 +242,7 @@ const logs = () => messages.filter((m) => m.type === 'log').map((m) => m.message
 
 // --- install -------------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.2.3'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.2.4'),
   'scriptInstalled posted'
 );
 

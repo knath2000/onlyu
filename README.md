@@ -18,10 +18,14 @@ Onlyu does not rebuild YouTube. It wraps YouTube's own mobile web client (`m.you
 | 5 | Queue & sleep timer | 🟡 v0.6.0 (build 20) installed — queue core done: "Play next in queue" / "Play last in queue" at the top of YouTube's three-dot video menu (Shorts ignored), native queue panel + pill, drag reorder/remove, tap-to-play, auto-advance, repeat/shuffle, persistence; sleep timer still to come |
 | 6 | Hardening & diagnostics | ⬜ |
 
+**v0.7.0 (build 21, installed on the iPhone, verification pending):** high-resolution playback stutter fix — native hardware-decode requirement for VP9/AV1 plus `codec-guard.js` fallback, and injected-script hot-path throttling; harnesses green.
+
+Known limitation (v0.7.0): on the iPhone 14 Pro (A16) the quality menu now stops at 1080p. That is the hardware policy working as intended — VP9/AV1 have no hardware decoder in a third-party web view and YouTube serves no H.264 above 1080p — and it is the price of removing the 1440p/2160p stutter. The stock YouTube app can still show 2K/4K because it has its own decoders and a private Apple entitlement; restoring >1080p here is tracked as a tabled investigation in [docs/PLAN.md](docs/PLAN.md).
+
 ## How it works
 
 ```
-WKWebView (m.youtube.com)  ──  adblock.js, background.js, fullscreen.js,
+WKWebView (m.youtube.com)  ──  codec-guard.js, adblock.js, background.js, fullscreen.js,
         │                       ui-cleanup.js, queue-bridge.js
         │  JS ⇄ Swift bridge (window.webkit.messageHandlers.onlyu)
         ▼
@@ -52,7 +56,7 @@ Requirements: macOS with Xcode 27+, the paired iPhone with Developer Mode enable
 # compile check, no signing
 scripts/build.sh
 
-# syntax-check injected scripts + adblock.js pruning harness (Node 18+)
+# syntax-check injected scripts + all script harnesses (Node 18+)
 scripts/test-scripts.sh
 
 # build + install + launch on the paired iPhone
@@ -75,7 +79,7 @@ Onlyu/
   Resources/               Content-blocker rules (adblock-rules.json)
   Assets.xcassets/         App icon and accent colour
 Config/Info.plist          Partial plist merged with generated keys (UIBackgroundModes, etc.)
-scripts/                   build.sh, run-device.sh, test-scripts.sh, tests/*.test.mjs (adblock, background, fullscreen, ui-cleanup, queue-bridge)
+scripts/                   build.sh, run-device.sh, test-scripts.sh, tests/*.test.mjs (adblock, background, codec-guard, fullscreen, ui-cleanup, queue-bridge)
 docs/                      Plan and design documents
 ```
 

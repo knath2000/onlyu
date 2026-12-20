@@ -2,9 +2,9 @@
 
 Run on the physical iPhone ("Kayla's iPhone"), Debug build, signed in to a Google account with a normal (ad-supported) YouTube profile, on Wi-Fi unless stated. Mark a section as passing only when every row passes. Record date, app build and script versions at the top (visible in the diagnostics sheet from Phase 6; before that, check the bridge logs).
 
-| Run | Date | Build | adblock.js | background.js | fullscreen.js | queue-bridge.js | Pass? |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 |  |  |  |  |  |  |  |
+| Run | Date | Build | codec-guard.js | adblock.js | background.js | fullscreen.js | ui-cleanup.js | queue-bridge.js | Pass? |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 |  |  |  |  |  |  |  |  |  |
 
 Test-set note: keep a stable list of at least five videos that normally show a preroll, at least two 10+ minute videos with midrolls, one live stream, and one Short with ads. Links can live in a private note; the list is deliberately not stored in this repo.
 
@@ -106,10 +106,15 @@ Sleep timer rows 5.14–5.16 are implemented in the Phase 5 follow-up; the queue
 | --- | --- | --- |
 | 6.1 | Continuous mixed session: 20 minutes of video, background audio, PiP, queue advances, rotation, lock/unlock | No crash, no hang; audio never stuck; memory returns to baseline after leaving watch pages |
 | 6.2 | Launch from cold start | Reaches YouTube home in a reasonable time (note seconds); no flash of white |
-| 6.3 | Diagnostics sheet | Shows all five script versions, rule list compiled + count, prune/dismiss stats, current URL, recent logs; "Reload page" works; "Copy diagnostics" produces text |
+| 6.3 | Diagnostics sheet | Shows all six script versions, rule list compiled + count, prune/dismiss stats, current URL, recent logs; "Reload page" works; "Copy diagnostics" produces text |
 | 6.4 | Turn airplane mode on, play a cached-free page, turn it off | Graceful offline page; reconnect works without relaunch |
 | 6.5 | 20 minutes of background audio | Battery drain acceptable (record %/20 min for comparison) |
 | 6.6 | Re-sign cycle: wait for 7-day expiry (or revoke profile), run `scripts/run-device.sh` | App reinstalls and launches; signed-in account and queue are still there |
+| 6.7 | Play a 1440p/2160p test video on the iPhone 14 Pro (A16) and open YouTube's quality menu | Highest offered quality is smooth (hardware H.264, typically up to 1080p); 1440p/2160p is absent from the menu or clearly hardware-decodable. No dropped frames/stutter in 1080p, 60 fps, or 10+ minutes of playback |
+| 6.8 | Check diagnostics logs / Web Inspector after 6.7 | `codec guard installed; native hardware policy=true` and `codec guard: hid VP9 …` / `hid AV1 …` appear once each; page uses H.264 (`avc1`) rather than software VP9/AV1 |
+| 6.9 | Scroll the home feed and watch a 1080p video for 5 minutes; open/close the three-dot menu and tap the PiP button | No scroll jank or playback stalls; PiP button appears spaced between autoplay and CC; queue rows still inject and close the sheet; thumbnails remain static |
+| 6.10 | On an A17 Pro or later device (if available) | Hardware AV1 is allowed (4K offered); otherwise record that A16 caps at hardware H.264 ≤1080p by design |
+| 6.11 | Record the quality menu on the iPhone 14 Pro (A16) | **Known limitation (v0.7.0):** max 1080p. `VTIsHardwareDecodeSupported` is false for VP9/AV1 in the app process and YouTube serves no H.264 above 1080p, so the hardware policy removes 1440p/2160p. The stock YouTube app can show 2K/4K because it has its own VP9/AV1 decoders and Apple's private VP9 entitlement. See PLAN.md "Open investigation — >1080p under the hardware-decode policy" |
 
 ## 7. Smoke test for the weekly re-sign
 

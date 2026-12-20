@@ -14,9 +14,13 @@
 //         (i.ytimg.com/an_webp/<id>/..., an_avif, video-preview) and preview videos wrapped in
 //         a generic .html5-video-player box. Those are frozen to the static thumbnail and a
 //         .html5-video-player wrapper no longer counts as the main player.
+// v0.6.2 (app v0.7.0): reduced main-thread work during playback: the "Open App" pill scan is
+//         scoped to the header (falling back to the document), mutation sweeps are debounced
+//         to 750 ms with at most one header scan per second, the currentSrc <img> verification
+//         scan is throttled to 5 s, and the observer no longer wakes on every img src change.
 (function () {
   'use strict';
-  var VERSION = '0.6.1';
+  var VERSION = '0.6.2';
   if (window.__onlyuCleanup) { return; }
   window.__onlyuCleanup = { version: VERSION };
 
@@ -107,10 +111,22 @@
     return OPEN_APP_TEXT_RE.test(text);
   }
 
+  function headerScope() {
+    // The pill lives in the top header; scanning only that subtree keeps the sweep cheap on
+    // long feeds. Fall back to the document when YouTube's header markup is not present.
+    try {
+      if (typeof document.querySelector === 'function') {
+        var header = document.querySelector('ytm-header, #header, header, ytd-masthead, #masthead-container');
+        if (header) { return header; }
+      }
+    } catch (e) {}
+    return document;
+  }
+
   function hideOpenAppButtons() {
     if (!document.body || !isYouTubeHost()) { return; }
     var nodes;
-    try { nodes = document.querySelectorAll(CLICKABLE_SELECTOR); } catch (e) { return; }
+    try { nodes = headerScope().querySelectorAll(CLICKABLE_SELECTOR); } catch (e) { return; }
 
     for (var i = 0; i < nodes.length; i++) {
       var el = nodes[i];
@@ -143,14 +159,19 @@
   }
 
   var sweepScheduled = false;
+  var lastHideSweepAt = 0;
   function scheduleSweep() {
     if (sweepScheduled) { return; }
     sweepScheduled = true;
     setTimeout(function () {
       sweepScheduled = false;
-      try { hideOpenAppButtons(); } catch (e) {}
-      try { stopThumbnailVideos(); } catch (e) {}
-    }, 400);
+      var now = Date.now();
+      if (now - lastHideSweepAt >= 1000) {
+        lastHideSweepAt = now;
+        try { hideOpenAppButtons(); } catch (e) {}
+      }
+      try { stopThumbnailVideos(false); } catch (e) {}
+    }, 750);
   }
 
   // ---------------------------------------------------------------------------
@@ -274,7 +295,10 @@
     } catch (e) {}
   }
 
-  function stopThumbnailVideos() {
+  var lastImageCurrentSrcScanAt = 0;
+  var IMAGE_CURRENTSRC_SCAN_MS = 5000;
+
+  function stopThumbnailVideos(forceImageScan) {
     if (!isYouTubeHost() || !document.querySelectorAll) { return; }
     var videos;
     try { videos = document.querySelectorAll('video'); } catch (e) { videos = []; }
@@ -286,7 +310,12 @@
     for (var j = 0; j < animated.length; j++) {
       freezeAnimatedElement(animated[j]);
     }
-    // Guard currentSrc as well: srcset selection can differ from the src attribute.
+    // Guard currentSrc as well: srcset selection can differ from the src attribute. Walking
+    // every <img> in a long feed is expensive, so throttle it to every 5 s (and run it on
+    // the initial/navigation apply).
+    var now = Date.now();
+    if (!forceImageScan && now - lastImageCurrentSrcScanAt < IMAGE_CURRENTSRC_SCAN_MS) { return; }
+    lastImageCurrentSrcScanAt = now;
     var images;
     try { images = document.querySelectorAll('img'); } catch (e) { images = []; }
     for (var k = 0; k < images.length; k++) {
@@ -327,8 +356,9 @@
     if (!isYouTubeHost()) { return; }
     installStyle();
     applyDark();
+    lastHideSweepAt = Date.now();
     hideOpenAppButtons();
-    stopThumbnailVideos();
+    stopThumbnailVideos(true);
     scheduleSweep();
   }
 
@@ -337,6 +367,8 @@
   document.addEventListener('yt-page-data-updated', apply, true);
 
   // YouTube re-renders its header on SPA navigation and rewrites <html> attributes; watch both.
+  // Do not watch img `src`/`srcset`: feed scrolling changes them constantly; new nodes arrive
+  // via childList and currentSrc is re-checked by the throttled sweep above.
   try {
     var root = document.documentElement || document;
     var observer = new MutationObserver(function () {
@@ -344,7 +376,7 @@
       if (!document.documentElement.hasAttribute('dark')) { applyDark(); }
       scheduleSweep();
     });
-    observer.observe(root, { attributes: true, attributeFilter: ['dark', 'src', 'srcset'] });
+    observer.observe(root, { attributes: true, attributeFilter: ['dark'] });
     observer.observe(root, { childList: true, subtree: true });
   } catch (e) {}
 

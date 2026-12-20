@@ -148,7 +148,7 @@ vm.runInThisContext(code, { filename: 'ui-cleanup.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'ui-cleanup' && m.version === '0.6.1'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'ui-cleanup' && m.version === '0.6.2'),
   'scriptInstalled posted'
 );
 assert.equal(styles.length, 1, 'style injected once');

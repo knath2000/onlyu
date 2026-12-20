@@ -14,6 +14,8 @@ struct ScriptLoader {
     /// own scripts run. Scripts are injected into the page world (WKUserScript default)
     /// so they can patch the page's `fetch`, `JSON`, and `ytInitialPlayerResponse`.
     static let modules: [Module] = [
+        // Must run before YouTube's player scripts probe codec support.
+        Module(name: "codec-guard", injectionTime: .atDocumentStart, forMainFrameOnly: false),
         Module(name: "adblock", injectionTime: .atDocumentStart, forMainFrameOnly: false),
         Module(name: "background", injectionTime: .atDocumentStart, forMainFrameOnly: false),
         Module(name: "fullscreen", injectionTime: .atDocumentStart, forMainFrameOnly: false),

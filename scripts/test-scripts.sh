@@ -14,6 +14,7 @@ for f in Onlyu/Scripts/*.js; do
   echo "syntax ok: $f"
 done
 
+node scripts/tests/codec-guard.test.mjs Onlyu/Scripts/codec-guard.js
 node scripts/tests/adblock.test.mjs Onlyu/Scripts/adblock.js
 node scripts/tests/fullscreen.test.mjs Onlyu/Scripts/fullscreen.js
 node scripts/tests/background.test.mjs Onlyu/Scripts/background.js

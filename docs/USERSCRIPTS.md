@@ -6,6 +6,19 @@ Selectors and response keys change as YouTube ships new web builds. Treat every 
 
 ---
 
+## 0. `codec-guard.js` — injected at document start, all frames
+
+Goal: stop YouTube from selecting 1440p/2160p formats that the phone must software-decode (VP9/AV1). On an A16 iPhone (iPhone 14 Pro) there is no hardware AV1 decoder, and third-party apps cannot use the private VP9 hardware-decoder entitlement, so those streams stutter in `WKWebView`. Hardware-decodable H.264 (up to 1080p) plays smoothly; A17 Pro and later also have hardware AV1 for 4K.
+
+**Status (v0.1.0, app v0.7.0):** implemented as specified below; verified by `scripts/tests/codec-guard.test.mjs` (`scripts/test-scripts.sh`).
+
+- **Native policy (`WebViewConfigurationBuilder`):** appends `video/mp4;codecs=vp9|vp09|av01|av1` to WebKit's private `_mediaContentTypesRequiringHardwareSupport` list (preserving the default HEVC entries) and sets `_allowMediaContentTypesRequiringHardwareSupportAsFallback` to `false` via guarded KVC calls. WebKit then rejects software-only formats in `MediaSource.isTypeSupported` and `HTMLMediaElement.canPlayType`, so YouTube falls back to hardware H.264 (or hardware AV1 on newer phones). A tiny bootstrap script injects `window.__onlyuMediaPolicy = { version: 1, hardwareDecodeRequired: bool }` before the modules.
+- **JS fallback (`codec-guard.js`):** installs only on YouTube hosts (`youtube.com`, `*.youtube.com`, `youtube-nocookie.com`, `youtu.be`) and guards on `window.__onlyuCodec`. It wraps `MediaSource.isTypeSupported` and `HTMLMediaElement.prototype.canPlayType`: VP9 (`vp9`/`vp09`) is always rejected, because no iPhone gives third-party apps a hardware VP9 decoder; AV1 (`av01`/`av1`) is rejected only when `window.__onlyuMediaPolicy.hardwareDecodeRequired` is false, so with the native policy active WebKit itself decides AV1 support (hardware-capable devices keep 4K). All other codecs pass through unchanged. Each hidden codec is logged once (`codec guard: hid VP9|AV1 from the player (native hardware policy active|JS fallback)`), install failures log a warning instead of throwing, and non-YouTube pages (including Google sign-in) are untouched.
+- **Tradeoff:** the native setting is private API. It is used defensively (selector/KVC presence checks, read-back verification) and acceptable only for this personal, sideloaded app. If a future iOS removes the selectors, the JS fallback still caps playback at hardware H.264 1080p and everything else keeps working.
+- **Failure modes / verification:** if a quality menu still offers 1440p/2160p and stutters, inspect `MediaSource.isTypeSupported` results with Web Inspector and look for the `codec guard: hid …` log; if neither appears, YouTube's player may be bypassing these probes. On the iPhone 14 Pro the menu now stops at 1080p by design — see `docs/PLAN.md` "Open investigation — >1080p under the hardware-decode policy" for the measured evidence and the remaining options. `codec-guard.test.mjs` covers the fallback (VP9+AV1 hidden), native-policy mode (AV1 deferred to WebKit, VP9 hidden), hardware-capable vs. non-capable AV1 answers, idempotence, and non-YouTube passivity.
+
+---
+
 ## 1. `adblock.js` — injected at document start, all frames
 
 Goal: YouTube's player never sees an ad to play, and enforcement prompts do not block playback.
@@ -185,7 +198,7 @@ AVAudioSession.interruptionNotification .ended:
 
 Goal: a working fullscreen button on iPhone that sends the `<video>` to iOS's native fullscreen player (which supplies PiP, AirPlay and the lock-screen controls), a PiP button in YouTube's standard player controls (left of CC), and helpers for native/JS PiP.
 
-**Status (v0.2.3, Phase 4, app v0.5.3):** implemented as specified below; verified by `scripts/tests/fullscreen.test.mjs`. Adds besides §3.1–3.2: the in-player PiP button and the PiP guard described at the end of this section.
+**Status (v0.2.4, Phase 4, app v0.7.0):** implemented as specified below; verified by `scripts/tests/fullscreen.test.mjs`. Adds besides §3.1–3.2: the in-player PiP button and the PiP guard described at the end of this section.
 
 ### 3.1 Fullscreen restoration
 
@@ -202,7 +215,7 @@ If `document.fullscreenEnabled` and `document.webkitFullscreenEnabled` are both 
 - Expose:
   ```js
   window.__onlyuFs = {
-    version: "0.2.3",
+    version: "0.2.4",
     enterFullscreen: function () { ... video.webkitEnterFullscreen() ... },
     enterPiP: function () { ... },
     exitPiP: function () { ... },       // clears the guard, then switches inline
@@ -258,21 +271,31 @@ v0.2.2 inserted the PiP button as a sibling immediately before the mobile CC con
 - Only outermost overlapping candidates are kept (so an inner pill and its wrapper are not shifted twice); the closest one (largest right edge) is shifted left by `overlap + 10 px` using the independent CSS `translate` property with `!important`. The DOM position of YouTube's controls is never changed, and the PiP button itself is not moved.
 - Shifts accumulate per element so repeated sweeps do not oscillate; once the rect is 10 px clear no further shift is applied. The guard logs `PiP spacing: shifted control left by Npx (<control>; left=… right=…, button left=…)`.
 
+### 3.8 v0.2.4 performance pass (app v0.7.0)
+
+Reduced main-thread work during playback while keeping the PiP button and spacing intact:
+
+- `MutationObserver` callbacks throttle `allowPiPAll()` to once per 500 ms and only schedule a placement check (200 ms debounce) without measuring layout. Layout measurement runs on explicit sweeps, navigation/play events, insertion and the 250 ms post-insertion check (which skips the broad `*` scan).
+- The broad `scope.querySelectorAll('*')` fallback scan for custom-element controls is throttled to once per second unless an explicit sweep forces it.
+- The periodic sweep interval moved from 1.2 s to 2 s.
+
 ---
 
 ## 4. `ui-cleanup.js` — injected at document end, all frames
 
 Goal: remove web-only clutter that breaks the "native app" feel, and support hiding Shorts and other options. None of this is playback-critical.
 
-**Status (v0.6.1, Phase 2 + header fix + preview guard):** the module injects the hide-style `<style id="onlyu-cleanup-style">` for the "Open in YouTube app" banners/promos (first two groups), **backup selectors for leftover ad containers** (third group: `ytd-ad-slot-renderer`, `ytd-companion-slot-renderer`, `ytd-promoted-sparkles-web-renderer`, `ytd-display-ad-renderer`, `ytd-promoted-video-renderer`, `ytd-in-feed-ad-layout-renderer`, `ytm-companion-slot`, `ytm-companion-slot-renderer`, `ytm-ad-slot-renderer`, `ytm-promoted-video-renderer`), appends `html { color-scheme: dark !important; }`, sets `<html dark>` (re-applied on `yt-navigate-finish` / `yt-page-data-updated` and whenever YouTube removes the attribute), and only acts on YouTube hosts (`youtube.com`, `*.youtube.com`, `youtu.be`). Shorts hiding, settings and merch shelves are Phase 6 work. The CSS selectors below are *candidates* until verified on the device with Web Inspector, and the rules are hide-only so an unknown selector is harmless.
+**Status (v0.6.2, Phase 2 + header fix + preview guard):** the module injects the hide-style `<style id="onlyu-cleanup-style">` for the "Open in YouTube app" banners/promos (first two groups), **backup selectors for leftover ad containers** (third group: `ytd-ad-slot-renderer`, `ytd-companion-slot-renderer`, `ytd-promoted-sparkles-web-renderer`, `ytd-display-ad-renderer`, `ytd-promoted-video-renderer`, `ytd-in-feed-ad-layout-renderer`, `ytm-companion-slot`, `ytm-companion-slot-renderer`, `ytm-ad-slot-renderer`, `ytm-promoted-video-renderer`), appends `html { color-scheme: dark !important; }`, sets `<html dark>` (re-applied on `yt-navigate-finish` / `yt-page-data-updated` and whenever YouTube removes the attribute), and only acts on YouTube hosts (`youtube.com`, `*.youtube.com`, `youtu.be`). Shorts hiding, settings and merch shelves are Phase 6 work. The CSS selectors below are *candidates* until verified on the device with Web Inspector, and the rules are hide-only so an unknown selector is harmless.
 
-**"Open App" header pill (added v0.4.0):** the pill has no stable tag or class, so `hideOpenAppButtons()` scans clickable elements (`a, button, yt-button-renderer, yt-button-shape, tp-yt-paper-button, [role="button"]`), matches visible text `Open App` / `Open in app` / `Get the app` (or an `aria-label` ending in `open … app`) up to 24 characters, and requires the element to be in the header area (`rect.top` in −10…160 px, width > 0 and < 260 px, height > 0 and < 90 px) so content cards are never hit. Matches get `data-onlyu-hidden="1"` (CSS `display: none !important`), and up to three enclosing `*BUTTON*` wrappers smaller than the same size limits are marked too. Re-swept (debounced 400 ms) on `MutationObserver` child-list changes and on YouTube navigation events; verified by `scripts/tests/ui-cleanup.test.mjs`.
+**"Open App" header pill (added v0.4.0):** the pill has no stable tag or class, so `hideOpenAppButtons()` scans clickable elements (`a, button, yt-button-renderer, yt-button-shape, tp-yt-paper-button, [role="button"]`), matches visible text `Open App` / `Open in app` / `Get the app` (or an `aria-label` ending in `open … app`) up to 24 characters, and requires the element to be in the header area (`rect.top` in −10…160 px, width > 0 and < 260 px, height > 0 and < 90 px) so content cards are never hit. Matches get `data-onlyu-hidden="1"` (CSS `display: none !important`), and up to three enclosing `*BUTTON*` wrappers smaller than the same size limits are marked too. Re-swept (750 ms debounce, at most one header scan per second) on `MutationObserver` child-list changes and applied immediately on YouTube navigation events; the pill scan is scoped to the header element and falls back to `document` if no header selector matches; verified by `scripts/tests/ui-cleanup.test.mjs`.
 
-**Thumbnail / preview video guard (added v0.5.0):** thumbnails must never start playing video. A `<video>` is considered the real player only when it has class `html5-main-video` or is inside `#movie_player`, `.html5-video-player`, `#shorts-player`, `ytm-shorts-player` or `ytd-reel-video-renderer`; that includes the miniplayer. Every other `<video>` is neutralised three ways: (1) `HTMLMediaElement.prototype.play` is wrapped at document end — calls on non-player videos call `stopThumbnailVideo()` and return `Promise.resolve()` without starting playback; (2) a capture-phase `play` listener pauses any preview that started another way; (3) `apply()` and the 400 ms sweep pause preview videos, clear `autoplay`, set `loop=false`, `muted=true`, reset `currentTime` to 0 and mark them `data-onlyu-preview="1"`. Non-video media and non-YouTube hosts are untouched.
+**Thumbnail / preview video guard (added v0.5.0):** thumbnails must never start playing video. A `<video>` is considered the real player only when it has class `html5-main-video` or is inside `#movie_player`, `.html5-video-player`, `#shorts-player`, `ytm-shorts-player` or `ytd-reel-video-renderer`; that includes the miniplayer. Every other `<video>` is neutralised three ways: (1) `HTMLMediaElement.prototype.play` is wrapped at document end — calls on non-player videos call `stopThumbnailVideo()` and return `Promise.resolve()` without starting playback; (2) a capture-phase `play` listener pauses any preview that started another way; (3) `apply()` and the periodic sweep pause preview videos, clear `autoplay`, set `loop=false`, `muted=true`, reset `currentTime` to 0 and mark them `data-onlyu-preview="1"`. Non-video media and non-YouTube hosts are untouched.
 
 v0.6.0 (app v0.4.6) fix: the first implementation missed the home-feed scroll preview because (a) `.html5-video-player` was in the allowed main-player selector and YouTube wraps inline previews in that class too, and (b) the preview is also delivered as animated WebP/AVIF thumbnails (`i.ytimg.com/an_webp/<id>/…`, `an_avif`, `video-preview`, `an_gif`) in `<img>`/`<source>`/`<video>`). Now the main player must be inside `#movie_player` or a Shorts player container and NOT inside a preview container list (`ytd-video-preview`, `#video-preview-container`, `ytm-video-with-context-renderer`, `ytm-media-item`, `yt-thumbnail-view-model`, feed item renderers, …). Animated thumbnails are swapped to `https://i.ytimg.com/vi/<id>/hqdefault.jpg` (srcset removed) or stopped for `<video>`; the sweep scans `currentSrc` too and the MutationObserver watches `src`/`srcset`. Each blocked preview video / frozen thumbnail is logged once as `blocked preview video: <dom path>` / `froze animated thumbnail: <dom path>`.
 
 v0.6.1 (app v0.4.7) fix: the preview-container exclusion matched the watch-page `#movie_player` on mobile (device log 15:21:21), so the real video was paused/muted and marked as a preview. `isMainPlayerVideo` is now a pure whitelist of `#movie_player` and the Shorts player containers; excluded preview containers are documented only.
+
+v0.6.2 (app v0.7.0) performance pass: the "Open App" pill scan is scoped to the header (falling back to `document`), mutation sweeps are debounced to 750 ms with at most one header scan per second, the document-wide `<img>` `currentSrc` scan is throttled to every 5 s (still immediate on navigation/apply), and the observer only watches `<html dark>` attributes plus child-list changes (no longer waking on every `img src`/`srcset` rewrite in the feed).
 
 ### 4.1 Stylesheet
 
@@ -304,7 +327,7 @@ Settings come from a `window.__onlyuSettings` object injected by Swift (or read 
 
 ## 5. `queue-bridge.js` — injected at document end, all frames
 
-Goal: put YouTube Premium's two queue actions at the top of every video's three-dot menu, tell the native side what is playing / when a video ends, and expose the small helper API the native queue drives. **Shorts are ignored entirely** (no Shorts-specific code or selectors). **v0.2.0**, app v0.6.0 (build 20).
+Goal: put YouTube Premium's two queue actions at the top of every video's three-dot menu, tell the native side what is playing / when a video ends, and expose the small helper API the native queue drives. **Shorts are ignored entirely** (no Shorts-specific code or selectors). **v0.2.1**, app v0.7.0 (introduced in v0.2.0, app v0.6.0 build 20).
 
 Only the top frame on a YouTube host (`youtube.com`, `youtube-nocookie.com`, `youtu.be`) is active; sub-frames and other hosts (Google sign-in, etc.) post only `scriptInstalled` and set `window.__onlyuQueue = { version, passive: true }`.
 
@@ -319,7 +342,7 @@ Mirrors the YouTube Premium mobile app: tapping ⋮ on a video opens the bottom 
 - **Marker check** — a sheet is enhanced only when a fresh context exists **and** at least one non-Onlyu row's label is a video-menu marker: `save to watch later`, `save to playlist`, `download video`, `not interested`, `remove from queue`, `don't recommend channel`, `report`, `save`, `share`. Playlist pickers, share sheets and description sheets are left untouched (and any stale Onlyu rows are removed).
 - **Injection** — clones a YouTube row (so styling/height/ripple match), tags it `data-onlyu-queue-action="next" | "last"`, replaces `<a>` with `<button type="button" role="menuitem">` (`ytButtonOrAnchorAnchor` class swapped for `ytButtonOrAnchorButton` so a signed-out anchor template can never navigate), sets the title text and replaces the SVG `<path d>` with the Material `playlist_play` / `playlist_add` path. Both rows are inserted before the first original row (next, then last).
 - **Sheet height** — YouTube sets an inline `max-height` on the wrapper sized to its own row count, which clipped the injected rows. `enhanceEntry` sets `wrapper.style.maxHeight = 'none'` (and on the list element) so the sheet grows upward; verified live on m.youtube.com (host stays pinned to the bottom).
-- **Re-render safety** — runs from a `MutationObserver` (60 ms debounce) and a 300 ms `setInterval` sweep; never duplicates rows (checks the first two children and the wrapper's `data-onlyu-queue-for` video id).
+- **Re-render safety** — runs from a `MutationObserver` (200 ms debounce) and a 1000 ms `setInterval` sweep; `enhanceOpenSheets()` returns immediately when no menu context was recorded, so playback mutations do not query the DOM; never duplicates rows (checks the first two children and the wrapper's `data-onlyu-queue-for` video id).
 - **Tap** — the injected button's capture click handler stops propagation, posts `{ type: "queue", action: "addNext" | "addLast", video, nowPlaying }`, logs `queued (addNext|addLast): <id> "<title>"`, clears the context and closes the sheet by clicking the visible `ytw-scrim` (fallback `.ytSpecBottomSheetLayoutScrim`, `tp-yt-iron-overlay-backdrop`, `[class*="BottomSheetLayoutScrim"]`).
 
 DOM table (verified live 2026-12-19, mobile web, iPhone UA):
@@ -342,8 +365,8 @@ Video payload sent to native: `{ videoId, title, channel, duration (seconds), th
 ### 5.2 Player events, navigation and helper API
 
 - Media events are captured at `document` (capture phase) and filtered to the **main** player's video (`play`, `playing`, `pause`, `ended`, `ratechange`, `timeupdate` throttled to 5 s). Each posts `{ type: "player", event, videoId, title, currentTime, duration, rate }`; `playing` also emits `videoChanged` if the video id differs from the last reported one. `ended` carries the ending video's id and title.
-- Navigation: a 300 ms sweep compares `location.origin + pathname + search` (the hash is ignored — YouTube appends `#bottom-sheet` while a menu is open, which is not a navigation). On change it posts `{ type: "navigation", url }`, resets the reported video and posts `videoChanged` after 500 ms and 1800 ms so SPA switches are reported once the player settles. The initial URL posts one `navigation` at load.
-- `window.__onlyuQueue` (v0.2.0):
+- Navigation: a 1000 ms sweep compares `location.origin + pathname + search` (the hash is ignored — YouTube appends `#bottom-sheet` while a menu is open, which is not a navigation). On change it posts `{ type: "navigation", url }`, resets the reported video and posts `videoChanged` after 500 ms and 1800 ms so SPA switches are reported once the player settles. The initial URL posts one `navigation` at load.
+- `window.__onlyuQueue` (v0.2.1):
 
   | Function | Behaviour |
   | --- | --- |
@@ -353,7 +376,7 @@ Video payload sent to native: `{ videoId, title, channel, duration (seconds), th
   | `setRate(r)` | 0.25–4; `player.setPlaybackRate(r)` then `video.playbackRate = r`. |
   | `getState()` | `{ videoId, title, channel, currentTime, duration, rate, paused, href }`. |
   | `sweep()` | Runs the navigation check + sheet enhancement now (diagnostics/testing). |
-  | `version` | `"0.2.0"`. |
+  | `version` | `"0.2.1"`. |
 
 - Native calls `window.__onlyuQueue.playVideoById(...)`, `.pause()`, `.play()`, `.seekTo(...)`, `.setRate(...)` through `BrowserController` (`playVideo(id:)`, `pausePlayback()`, `resumePlayback()`, `seekPlayback(to:)`, `setPlaybackRate(_:)`); ids are validated and JSON-quoted before interpolation.
 

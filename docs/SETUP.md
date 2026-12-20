@@ -82,7 +82,7 @@ Output: the built app is at `build/Build/Products/<Configuration>-iphoneos/Onlyu
 Three-finger double tap anywhere on the page (added in v0.2.0, Phase 1). It opens a sheet showing:
 
 - App version, content-rule state (`active (8 rules)` or `not loaded`), page-load count, session start time
-- Scripts: the five expected modules with their reported version and install count (green) or `not installed` (red)
+- Scripts: the six expected modules (including `codec-guard`) with their reported version and install count (green) or `not installed` (red)
 - Script stats (once scripts start reporting them in Phase 2+)
 - Current URL and the last `navigation` bridge event
 - Recent logs (last 60 of a 120-entry ring buffer)
@@ -123,7 +123,7 @@ Xcode 27's `devicectl` has no `device console` subcommand. For bridge traffic th
 
 - The Xcode target uses a **file-system-synchronized group** (`Onlyu/`): any `.swift`, `.js`, `.json`, or `.xcassets` added under `Onlyu/` is included automatically. No `project.pbxproj` edits are needed for new source or resource files.
 - New script modules must also be registered in `ScriptLoader.modules` (order matters; see `docs/ARCHITECTURE.md` §4).
-- After editing a script, run `scripts/test-scripts.sh` (needs Node 18+, takes ~5 s): it syntax-checks every `Onlyu/Scripts/*.js` and runs the harnesses `scripts/tests/adblock.test.mjs` (pruning) and `scripts/tests/background.test.mjs` (visibility/resume timing).
+- After editing a script, run `scripts/test-scripts.sh` (needs Node 18+, takes ~5 s): it syntax-checks every `Onlyu/Scripts/*.js` and runs all script harnesses under `scripts/tests/` (codec-guard, adblock, background, fullscreen, ui-cleanup, queue-bridge).
 - `Config/Info.plist` is a partial plist merged with generated keys (`GENERATE_INFOPLIST_FILE = YES`). Put only non-generated keys there (currently `UIBackgroundModes` and `ITSAppUsesNonExemptEncryption`).
 - Orientation and display-name keys live in the target build settings (`INFOPLIST_KEY_*`).
 

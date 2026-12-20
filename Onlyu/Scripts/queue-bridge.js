@@ -21,7 +21,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.0';
+  var VERSION = '0.2.1';
   var SCRIPT = 'queue-bridge';
 
   function post(payload) {
@@ -115,7 +115,7 @@
   var ACTION_ATTR = 'data-onlyu-queue-action';
 
   var MENU_CONTEXT_TTL_MS = 15000;
-  var SWEEP_INTERVAL_MS = 300;
+  var SWEEP_INTERVAL_MS = 1000;
   var NAV_SETTLE_MS = 500;
   var NAV_FALLBACK_MS = 2500;
   var TIMEUPDATE_THROTTLE_MS = 5000;
@@ -713,6 +713,9 @@
   }
 
   function enhanceOpenSheets() {
+    // The first row of a video sheet only exists after a three-dot tap recorded a context.
+    // Without one, skip the DOM queries entirely so playback mutations cost nothing.
+    if (!lastMenuContext) { return; }
     var entries = collectMenuEntries();
     for (var i = 0; i < entries.length; i++) { enhanceEntry(entries[i]); }
   }
@@ -1015,7 +1018,7 @@
       var observer = new Observer(function () {
         if (pending) { return; }
         pending = true;
-        setTimeout(function () { pending = false; sweep(); }, 60);
+        setTimeout(function () { pending = false; sweep(); }, 200);
       });
       observer.observe(document.documentElement, { childList: true, subtree: true });
     }

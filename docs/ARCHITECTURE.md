@@ -25,10 +25,12 @@ Onlyu is a **web-native wrapper**: YouTube's mobile website is the entire produc
 │     mediaTypesRequiringUserActionForPlayback = []                              │
 │     allowsPictureInPictureMediaPlayback = true                                 │
 │     preferences.isElementFullscreenEnabled = true                              │
+│     _mediaContentTypesRequiringHardwareSupport = hvc1/hev1/vp9/vp09/av01/av1   │
+│     _allowMediaContentTypesRequiringHardwareSupportAsFallback = false          │
 │     default Safari-like user agent (no applicationNameForUserAgent)            │
 │                                                                               │
 │ Injected (page world, all frames)                                              │
-│   documentStart: adblock.js → background.js → fullscreen.js                    │
+│   documentStart: codec-guard.js → adblock.js → background.js → fullscreen.js   │
 │   documentEnd:   ui-cleanup.js → queue-bridge.js                               │
 │                                                                               │
 │ Native services (added in later phases)                                        │
@@ -43,6 +45,7 @@ Onlyu is a **web-native wrapper**: YouTube's mobile website is the entire produc
 | Feeds, search, watch page, comments, playlists, Shorts, account UI | YouTube web client | Zero UI work; always current; sign-in and personalisation come for free |
 | Streaming (SABR, PoToken, formats) | YouTube web player | Has the tokens and the player JS; a third-party player cannot keep up |
 | Ad-free playback | `adblock.js` + `adblock-rules.json` | Must prune the player response before YouTube's player reads it; network rules and CSS are supporting layers |
+| Smooth high-resolution playback | `WebViewConfigurationBuilder` hardware-decode policy + `codec-guard.js` | 1440p/2160p are served as VP9/AV1, which A16 and earlier cannot hardware-decode in a third-party web view; requiring hardware decode makes YouTube fall back to hardware H.264 (≤1080p) or hardware AV1 on A17 Pro+ |
 | Background audio | `PlaybackAudioSession` + `background.js` + `BrowserController` lifecycle | WebKit needs the `.playback` session and `audio` background mode; the page needs to believe it is visible |
 | Fullscreen, PiP, AirPlay, lock-screen player controls | iOS system fullscreen player, reached through `video.webkitEnterFullscreen()` from `fullscreen.js` | Avoids owning an `AVPlayer`/stream extractor; the system player already supports PiP and background |
 | Queue | `QueueStore` (Swift) + `queue-bridge.js` | Not a YouTube web feature in the form we need; small native state advanced by page events |
@@ -60,6 +63,8 @@ These settings live in `Onlyu/Web/WebViewConfigurationBuilder.swift`. Do not cha
 | `mediaTypesRequiringUserActionForPlayback` | `[]` | Allows script-driven `play()` for autoplay and background resume without a user gesture |
 | `allowsPictureInPictureMediaPlayback` | `true` | Required for PiP to be offered |
 | `preferences.isElementFullscreenEnabled` | `true` | Lets the Fullscreen API path work where WebKit supports it |
+| `_mediaContentTypesRequiringHardwareSupport` (private) | default list plus `video/mp4;codecs=vp9`, `vp09`, `av01`, `av1` | **Fix for 1440p/2160p stutter.** YouTube serves those resolutions as VP9/AV1. iPhone 14 Pro (A16) has no hardware AV1 decoder and third-party apps lack the private VP9 hardware-decoder entitlement, so WKWebView would software-decode and drop frames. Requiring hardware decode makes `MediaSource.isTypeSupported` reject software-only codecs, so YouTube selects H.264 up to 1080p (or hardware AV1 on A17 Pro and later). WebKit parses the FourCC before the first `.`, so `vp09` covers `vp09.00.51.08` and `av01` covers `av01.0.12M.08` |
+| `_allowMediaContentTypesRequiringHardwareSupportAsFallback` (private) | `false` | Also applies the requirement to direct `<video src>` / `blob:` loads instead of only `MediaSource.isTypeSupported` probes |
 | User agent | left at default | Google blocks sign-in from web views that advertise themselves as embedded apps; do **not** set `applicationNameForUserAgent` |
 | `allowsBackForwardNavigationGestures` | `true` | Native-feeling swipe back/forward |
 | Custom `WKURLSchemeHandler` | none | WKWebView cannot intercept `https`; ad blocking happens in JS + content rules instead |
@@ -67,17 +72,24 @@ These settings live in `Onlyu/Web/WebViewConfigurationBuilder.swift`. Do not cha
 
 **Layout / safe areas (v0.3.1).** `ContentView` lays the web view out inside the top safe area and ignores only the bottom and horizontal edges (`.ignoresSafeArea(.container, edges: [.bottom, .horizontal])`), with a full-screen black background behind the status bar. YouTube's mobile page assumes browser chrome sits below the status bar and does not pad its own header, so starting the web view below the top inset is what keeps YouTube's search row, menus and back button below the status bar / Dynamic Island like the native app. Because the web view no longer extends under the status bar, `scrollView.contentInsetAdjustmentBehavior` stays `.never`.
 
+**Hardware-decode policy (v0.7.0).** The two `_mediaContentTypesRequiringHardwareSupport*` keys are private `WKWebViewConfiguration` API (no Entitlements change, no App Store distribution). `WebViewConfigurationBuilder` sets them through KVC only after `responds(to:)` checks, reads back the value, and falls back to `codec-guard.js` if the accessors disappear. The builder always injects a one-line `window.__onlyuMediaPolicy` document-start script; `codec-guard.js` blocks VP9 on every iPhone (none gives third-party apps a hardware VP9 decoder) and blocks AV1 only when the native policy is not active. With the native policy active, WebKit's own `MediaSource.isTypeSupported` answers for AV1: false on A16 and earlier, true where `VTIsHardwareDecodeSupported` is true (A17 Pro+). Tradeoff: this is private API, acceptable only because Onlyu is personal-use and sideloaded; if a future iOS removes the selectors, the JS fallback still caps playback at hardware H.264 1080p and everything else keeps working.
+
+**Measured on the iPhone 14 Pro (A16), build 21.** `VTIsHardwareDecodeSupported` returns `false` for `vp09`, `vp9`, `av01` and `av1`, and `true` for `hvc1`/`avc1`. With the policy active YouTube's player response contains only `itag 299` (`avc1`, 1080p60) at or above 1080p and playback drops no frames, but the quality menu stops at 1080p. That cap is the policy working as designed, not a script bug: YouTube does not encode H.264 above 1080p, and WebKit's software VP9/AV1 decoders are not registered on battery-powered iOS. The stock YouTube app can show 2K/4K because it ships its own decoder paths and Apple grants Google's team the private `com.apple.coremedia.allow-alternate-video-decoder-selection` entitlement; Safari gets hardware VP9 as a system app. Resuming the >1080p investigation is tracked in `docs/PLAN.md` ("Open investigation — >1080p under the hardware-decode policy"), starting with whether WebKit's GPU process reports hardware VP9 when the private policy is not set.
+
 ## 4. Injected script modules
 
 Scripts are plain `.js` files in `Onlyu/Scripts/`, copied into the bundle as resources, and turned into `WKUserScript`s by `ScriptLoader` in this fixed order:
 
 | Order | File | Injection time | Frames | Purpose |
 | --- | --- | --- | --- | --- |
-| 1 | `adblock.js` | document start | all | Hook network/JSON, prune ad fields, dismissal helpers |
-| 2 | `background.js` | document start | all | Fake page visibility, swallow lifecycle events, expose `window.__onlyuBg.resume()` |
-| 3 | `fullscreen.js` | document start | all | Make `requestFullscreen` route to `video.webkitEnterFullscreen()`; expose PiP helpers |
-| 4 | `ui-cleanup.js` | document end | all | CSS/JS cleanup: banners, feed ads, optional Shorts hiding, dark theme |
-| 5 | `queue-bridge.js` | document end | all | Inject "Play next/last in queue" into YouTube's three-dot video menu, report watch-player events/navigation, expose `window.__onlyuQueue` (top YouTube frame only) |
+| 1 | `codec-guard.js` | document start | all | Fail-soft hide VP9/AV1 from YouTube's codec probes when the native hardware-decode policy is not active; lets hardware AV1 through when it is |
+| 2 | `adblock.js` | document start | all | Hook network/JSON, prune ad fields, dismissal helpers |
+| 3 | `background.js` | document start | all | Fake page visibility, swallow lifecycle events, expose `window.__onlyuBg.resume()` |
+| 4 | `fullscreen.js` | document start | all | Make `requestFullscreen` route to `video.webkitEnterFullscreen()`; expose PiP helpers |
+| 5 | `ui-cleanup.js` | document end | all | CSS/JS cleanup: banners, feed ads, optional Shorts hiding, dark theme |
+| 6 | `queue-bridge.js` | document end | all | Inject "Play next/last in queue" into YouTube's three-dot video menu, report watch-player events/navigation, expose `window.__onlyuQueue` (top YouTube frame only) |
+
+`WebViewConfigurationBuilder` adds one tiny bootstrap `WKUserScript` before the modules (`window.__onlyuMediaPolicy = { version: 1, hardwareDecodeRequired: bool }`). It is not a separate module: it only tells `codec-guard.js` whether WebKit is already enforcing hardware decode.
 
 Rules for every module:
 
@@ -225,7 +237,7 @@ Onlyu/
     Log.swift                         os_log categories and script→category mapping
     AppInfo.swift                     Marketing version + build string
   Scripts/
-    adblock.js  background.js  fullscreen.js  ui-cleanup.js  queue-bridge.js
+    codec-guard.js  adblock.js  background.js  fullscreen.js  ui-cleanup.js  queue-bridge.js
   Resources/
     adblock-rules.json
   Assets.xcassets/

@@ -41,10 +41,14 @@
 //         or sits closer than 10 px (the autoplay toggle), and shifts that control left by
 //         the overlap + gap using the CSS `translate` property. It re-checks on every sweep,
 //         so it stays spaced after re-renders without moving YouTube's controls in the DOM.
+// v0.2.4 (app v0.7.0): reduced main-thread work during playback. DOM mutations only check
+//         that the button is still placed (no layout measurement); spacing/layout runs on the
+//         2 s sweep and on explicit navigation/play events; the broad `querySelectorAll('*')`
+//         fallback is throttled; allowPiP scans are throttled. Behaviour is unchanged.
 (function () {
   'use strict';
 
-  var VERSION = '0.2.3';
+  var VERSION = '0.2.4';
 
   function post(payload) {
     try {
@@ -762,6 +766,8 @@
   // overlapping left-hand control left with the independent CSS `translate` property.
   var PIP_GAP_PX = 10;
   var pipShiftMemo = typeof WeakMap === 'function' ? new WeakMap() : null;
+  var lastBroadScanAt = 0;
+  var BROAD_SCAN_THROTTLE_MS = 1000;
 
   function shiftControlLeft(el, dx) {
     if (!el || dx <= 0) { return false; }
@@ -780,7 +786,7 @@
     return false;
   }
 
-  function layoutPipButton(button) {
+  function layoutPipButton(button, forceBroad) {
     if (!button) { return; }
     var br = rectOf(button);
     if (!br || br.width <= 0 || br.height <= 0) { return; } // not laid out yet
@@ -815,9 +821,14 @@
     var candidates = collect(all, []);
     if (!candidates.length) {
       // The mobile autoplay toggle can be a custom element (like the CC control), so fall
-      // back to a size-bounded scan of every element in the player.
-      try { all = scope.querySelectorAll('*'); } catch (e) { all = []; }
-      candidates = collect(all, []);
+      // back to a size-bounded scan of every element in the player. Scanning `*` is costly
+      // during playback, so throttle it; explicit sweeps and re-insertions retry later.
+      var scanNow = Date.now();
+      if (forceBroad || scanNow - lastBroadScanAt >= BROAD_SCAN_THROTTLE_MS) {
+        lastBroadScanAt = scanNow;
+        try { all = scope.querySelectorAll('*'); } catch (e) { all = []; }
+        candidates = collect(all, []);
+      }
     }
     if (!candidates.length) { return; }
     // Only shift outermost overlapping controls (an inner glyph moves with its button).
@@ -844,12 +855,15 @@
     }
   }
 
-  function ensurePipButton() {
+  function ensurePipButton(forceLayout) {
+    var shouldLayout = forceLayout !== false;
     ensureStyle();
     var player = findPlayerContainer();
 
     // Fast path: if our button is already sitting immediately before a CC-like sibling, keep
-    // it there without rescanning the whole player on every mutation.
+    // it there without rescanning the whole player on every mutation. Layout measurement
+    // (getBoundingClientRect + candidate scans) is skipped for mutation-driven checks and
+    // runs on explicit sweeps / navigation / play events.
     var currentButtons;
     try { currentButtons = document.querySelectorAll('[' + PIP_BUTTON_ATTR + '="1"]'); } catch (e) { currentButtons = []; }
     if (currentButtons.length === 1) {
@@ -857,7 +871,7 @@
       var next = current.nextElementSibling;
       if (current.parentNode && next && next !== current && isVisible(next) && matchesCC(next)) {
         updateButtonState();
-        layoutPipButton(current);
+        if (shouldLayout) { layoutPipButton(current, true); }
         return;
       }
     }
@@ -908,7 +922,7 @@
     );
     if (isPlaced) {
       updateButtonState();
-      layoutPipButton(button);
+      if (shouldLayout) { layoutPipButton(button, true); }
       return;
     }
 
@@ -942,35 +956,45 @@
       return;
     }
     updateButtonState();
-    layoutPipButton(button);
+    layoutPipButton(button, true);
     // Layout may settle a frame later; re-check once after insertion.
     setTimeout(function () {
-      try { layoutPipButton(button); } catch (e) {}
+      try { layoutPipButton(button, false); } catch (e) {}
     }, 250);
   }
 
   // Re-insert after YouTube re-renders the player / navigates between videos.
   var ensureScheduled = false;
-  function scheduleEnsurePiPButton() {
+  var ensureLayoutRequested = false;
+  function scheduleEnsurePiPButton(layout) {
+    if (layout !== false) { ensureLayoutRequested = true; }
     if (ensureScheduled) { return; }
     ensureScheduled = true;
     setTimeout(function () {
       ensureScheduled = false;
-      try { ensurePipButton(); } catch (e) {}
-    }, 120);
+      var doLayout = ensureLayoutRequested;
+      ensureLayoutRequested = false;
+      try { ensurePipButton(doLayout); } catch (e) {}
+    }, 200);
   }
 
+  var lastObserverAllowAt = 0;
   try {
     var observer = new MutationObserver(function () {
-      allowPiPAll();
-      scheduleEnsurePiPButton();
+      var now = Date.now();
+      if (now - lastObserverAllowAt >= 500) {
+        lastObserverAllowAt = now;
+        allowPiPAll();
+      }
+      // Placement check only (no rect measurement / broad scans) for DOM churn.
+      scheduleEnsurePiPButton(false);
     });
     observer.observe(document.documentElement || document, { childList: true, subtree: true });
   } catch (e) {}
 
   function sweep() {
     allowPiPAll();
-    ensurePipButton();
+    ensurePipButton(true);
   }
 
   try { document.addEventListener('DOMContentLoaded', sweep); } catch (e) {}
@@ -978,11 +1002,11 @@
   try {
     document.addEventListener('yt-navigate-finish', sweep);
     document.addEventListener('yt-page-data-updated', sweep);
-    document.addEventListener('play', function () { allowPiPAll(); scheduleEnsurePiPButton(); }, true);
-    document.addEventListener('loadedmetadata', function () { allowPiPAll(); scheduleEnsurePiPButton(); }, true);
+    document.addEventListener('play', function () { allowPiPAll(); scheduleEnsurePiPButton(true); }, true);
+    document.addEventListener('loadedmetadata', function () { allowPiPAll(); scheduleEnsurePiPButton(true); }, true);
   } catch (e) {}
 
-  setInterval(sweep, 1200);
+  setInterval(sweep, 2000);
   if (document.readyState === 'loading') {
     try { document.addEventListener('readystatechange', sweep); } catch (e) {}
   } else {

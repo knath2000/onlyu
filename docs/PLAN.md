@@ -1,6 +1,6 @@
 # Onlyu — Implementation Plan
 
-Status: **Phases 0–2 done on device** (Phase 1 v0.2.0; Phase 2 v0.3.1 ad blocking, header fix, confirmed working by the user). **Phase 3 implemented (v0.4.0; v0.4.1–v0.4.3 fixes after device tests)** — header "Open App" pill hidden (v0.4.1, confirmed fixed). Background auto-resume: v0.4.2 logs showed the lock sequence on device — the system pause event fires ~41 ms BEFORE `willResignActive` reaches JS, and a stale cycle opened earlier by a swallowed `blur` had already expired, so `leaveForeground()` opened a fresh cycle and snapshotted "not playing" (the 150 ms tolerance only ran in the other branch). v0.4.3 (`background.js` v0.4.1): `leaveForeground()` always opens a fresh cycle at `willResignActive`, with a 1 s pre-pause tolerance (a pause up to 1 s before leaving counts as the system transition pause). Harnesses green, v0.4.3 (8) fixed auto-resume (user-confirmed); v0.4.4 (9) fixes pause-on-return auto-resuming. Verification pending. Next: verify Phase 3 on device, then Phase 4.
+Status: **Phases 0–2 done on device** (Phase 1 v0.2.0; Phase 2 v0.3.1 ad blocking, header fix, confirmed working by the user). **Phase 3 implemented (v0.4.0; v0.4.1–v0.4.3 fixes after device tests)** — header "Open App" pill hidden (v0.4.1, confirmed fixed). Background auto-resume: v0.4.2 logs showed the lock sequence on device — the system pause event fires ~41 ms BEFORE `willResignActive` reaches JS, and a stale cycle opened earlier by a swallowed `blur` had already expired, so `leaveForeground()` opened a fresh cycle and snapshotted "not playing" (the 150 ms tolerance only ran in the other branch). v0.4.3 (`background.js` v0.4.1): `leaveForeground()` always opens a fresh cycle at `willResignActive`, with a 1 s pre-pause tolerance (a pause up to 1 s before leaving counts as the system transition pause). Harnesses green, v0.4.3 (8) fixed auto-resume (user-confirmed); v0.4.4 (9) fixes pause-on-return auto-resuming. Verification pending. Next: verify Phase 3 on device, then Phase 4. **v0.7.0 (build 21): high-resolution playback stutter fix** — native hardware-decode requirement for VP9/AV1 plus `codec-guard.js` fallback, and injected-script hot-path throttling; harnesses green, installed on the iPhone, device verification pending.
 Last updated: 2026-12-19.
 
 ## 1. Goal
@@ -20,11 +20,12 @@ Public distribution, App Store submission, iPad/Apple TV/Mac, video downloads, C
 
 ## 2. Chosen approach
 
-**Web-native wrapper.** A `WKWebView` loads `https://m.youtube.com/`. YouTube's own web client provides every screen (home, subscriptions, search, watch page, comments, playlists, Shorts, settings, login). Five small injected JavaScript modules and a thin native Swift shell add the capabilities the web does not have:
+**Web-native wrapper.** A `WKWebView` loads `https://m.youtube.com/`. YouTube's own web client provides every screen (home, subscriptions, search, watch page, comments, playlists, Shorts, settings, login). Six small injected JavaScript modules and a thin native Swift shell add the capabilities the web does not have:
 
 | Goal | Where it is implemented |
 | --- | --- |
 | No ads | `adblock.js` prunes `adPlacements`, `playerAds`, `adSlots`, `adBreakHeartbeatParams` and feed ad renderers from player/feed responses; `adblock-rules.json` blocks ad hosts; `ui-cleanup.js` hides leftovers |
+| Smooth high-resolution playback | `WebViewConfigurationBuilder` hardware-decode policy + `codec-guard.js`; 1440p/2160p VP9/AV1 streams are refused when the device cannot hardware-decode them, so YouTube serves hardware H.264 (≤1080p) or hardware AV1 on A17 Pro+ |
 | Background play | `AVAudioSession(.playback)` + `UIBackgroundModes: audio`; `background.js` fakes page visibility and re-plays within a 2 s window; Swift calls `window.__onlyuBg.resume()` on backgrounding |
 | PiP + fullscreen | `fullscreen.js` restores the fullscreen button and routes it to `video.webkitEnterFullscreen()`; iOS's native fullscreen player provides PiP, AirPlay and lock-screen controls |
 | Queue | `QueueStore` in Swift + `queue-bridge.js` events; auto-advance via `loadVideoByPlayerVars` |
@@ -44,13 +45,14 @@ Both alternatives remain possible as later add-ons (Phase 7), never as the prima
 | --- | --- | --- |
 | D1 | Web-native wrapper on `m.youtube.com` | Zero UI reinvention; streaming stays YouTube's problem |
 | D2 | All injected JS ships in the app bundle; no remote code | Security, and App Review rules if it ever leaves the phone; remote *data* is acceptable later |
-| D3 | Injected scripts run in the page world, all frames, fixed order `adblock → background → fullscreen → ui-cleanup → queue-bridge` | Hooks must patch the page's own objects; ordering guarantees pruning is installed before the page runs |
+| D3 | Injected scripts run in the page world, all frames, fixed order `codec-guard → adblock → background → fullscreen → ui-cleanup → queue-bridge` | Hooks must patch the page's own objects; ordering guarantees pruning and codec hiding are installed before the page runs |
 | D4 | PiP and fullscreen come from iOS's system player via `webkitEnterFullscreen()`, not an `AVPlayer` we own | No stream extraction; PiP and background-while-PiP come for free |
 | D5 | Queue, sleep timer, settings and diagnostics are native Swift | Small state machines; not worth doing in the page |
 | D6 | Personal distribution only: free Apple Personal Team `ZF7B8XHJ8P`, bundle ID `com.knath88.onlyu`, iPhone 14 Pro `00008120-000A75340AC0201E` | Free re-sign every 7 days is acceptable for a personal app; see `SETUP.md` |
 | D7 | No `SFSafariViewController`, no custom user agent suffix, no `WKURLSchemeHandler` for https | Cannot inject scripts in SFSafariViewController; branding the UA breaks Google sign-in; WKWebView cannot intercept https |
 | D8 | iOS 17.0 minimum, iPhone only | Uses modern WebKit APIs (`isElementFullscreenEnabled`, PiP content source) and matches the target device |
 | D9 | Keep the generic "browser" posture; no YouTube branding, no "ad-free" promises in bundle name or metadata | Matches what working apps do; matters if distribution ever changes |
+| D10 | Require hardware decode for VP9/AV1 via the private `WKWebViewConfiguration` `_mediaContentTypesRequiringHardwareSupport` / `_allowMediaContentTypesRequiringHardwareSupportAsFallback` keys, with `codec-guard.js` as fail-soft fallback | YouTube serves 1440p/2160p as VP9/AV1; A16 cannot hardware-decode either in a third-party app and software decode stutters. Forcing hardware decode makes YouTube pick smooth H.264 ≤1080p (or hardware AV1 on A17 Pro+). Private API is acceptable for a personal, sideloaded app and guarded so a future iOS removal degrades to the JS fallback |
 
 ## 4. Phases
 
@@ -88,7 +90,7 @@ Device verification (confirmed by the user on 2026-12-19):
 - [x] Install on the paired iPhone with `scripts/run-device.sh`; app launches and shows YouTube's mobile home
 - [x] Confirm the app stays signed in across relaunch after signing in to Google
 - [x] Verify Google sign-in end to end: account chooser popup, consent screens, 2FA if enabled; no bounce to Safari or the YouTube app
-- [x] Open the diagnostics sheet with a three-finger double tap and confirm all five scripts show a version (green), content rules show "active (8 rules)", and page loads increment
+- [x] Open the diagnostics sheet with a three-finger double tap and confirm all six scripts show a version (green), content rules show "active (8 rules)", and page loads increment
 - [x] Confirm the "Open in YouTube app" banner/interstitial is gone and the page is dark
 - [x] Confirm external `https` links (channel links, merch, etc.) stay in the web view; confirm a `youtube://` link is cancelled and logged
 - [x] Check rotation in the watch page and home, notch/Dynamic Island layout, swipe-back, no white flash on launch
@@ -152,7 +154,7 @@ Device verification still required:
 - [x] Home feed / search / watch-next thumbnails stay static (no inline preview video or animated thumbnail) and the watch-page player + Shorts still play (v0.4.6/v0.4.7, confirmed by user)
 - [ ] v0.4.10: swiping up to the home screen with a video playing (fast or slow swipe) keeps audio playing in the background for at least 30+ s (log: `leaveForeground: playing=true ...` then `resumed playback after backgrounding`; the background task now stays alive ~28 s instead of ~1.2 s)
 - [ ] v0.4.10: tapping the Dynamic Island / Now Playing card opens the app playing if background playback was ongoing and paused if it was paused; an in-app pause followed by a quick swipe home stays paused
-- [ ] Diagnostics shows `background v0.4.5`, `fullscreen v0.2.3` and `ui-cleanup v0.6.1`; resume attempts (`resume#N: play-called|skip:…`) and `play()` promise outcomes are logged
+- [ ] Diagnostics shows `codec-guard v0.1.0`, `background v0.4.5`, `fullscreen v0.2.4`, `ui-cleanup v0.6.2` and `queue-bridge v0.2.1`; resume attempts (`resume#N: play-called|skip:…`) and `play()` promise outcomes are logged
 - [ ] Now Playing metadata and controls on the lock screen come from the page's Media Session (confirm; only add `MPNowPlayingInfoCenter`/`MPRemoteCommandCenter` if missing)
 - [ ] "Still watching?" prompt does not stop background audio (handled by `adblock.js`); confirm `dismissed` rises if it appears
 
@@ -186,6 +188,46 @@ Device verification still required:
 - [ ] Confirm the queue flow on device (`TESTING.md` §5 rows 5.1–5.13)
 
 **Exit criteria:** `TESTING.md` §5 passes (rows 5.14–5.16 included once the sleep timer lands).
+
+### Playback smoothness & scripting overhead (v0.7.0, build 21) 🟡
+
+- [x] Root cause identified: YouTube serves 1440p/2160p as VP9/AV1; iPhone 14 Pro (A16) has no hardware AV1 decoder and third-party apps lack the private VP9 hardware-decoder entitlement, so `WKWebView` software-decodes and stutters
+- [x] `WebViewConfigurationBuilder`: guarded KVC for private `_mediaContentTypesRequiringHardwareSupport` (append `vp9`/`vp09`/`av01`/`av1`, preserving HEVC defaults) and `_allowMediaContentTypesRequiringHardwareSupportAsFallback = false`; injects `window.__onlyuMediaPolicy` at document start
+- [x] `codec-guard.js` v0.1.0 (new first module, document start, all frames): YouTube-host-only fail-soft wrapper on `MediaSource.isTypeSupported` / `HTMLMediaElement.prototype.canPlayType`; always hides VP9, hides AV1 only when the native policy is inactive so A17 Pro+ can keep hardware AV1; harness `scripts/tests/codec-guard.test.mjs` added to `scripts/test-scripts.sh`
+- [x] `fullscreen.js` v0.2.4: mutation-driven placement check without layout measurement (200 ms debounce), throttled `allowPiPAll` (500 ms), 1 s throttle on the broad `*` fallback scan unless forced, sweep interval 2 s
+- [x] `ui-cleanup.js` v0.6.2: "Open App" scan scoped to the header (document fallback), 750 ms mutation debounce with at most one header scan per second, `<img>` `currentSrc` scan throttled to 5 s (immediate on apply), observer no longer watches `img src`/`srcset`
+- [x] `queue-bridge.js` v0.2.1: mutation debounce 200 ms, sweep interval 1000 ms, `enhanceOpenSheets` skips DOM queries when no menu context exists
+- [x] `scripts/test-scripts.sh` and `scripts/build.sh` green
+- [ ] Confirm on device (`TESTING.md` §6.7–6.10): 1080p plays smoothly; 1440p/2160p either absent from the quality menu or hardware-decoded on A17 Pro+; `codec guard` diagnostics/logs appear; no scroll/playback jank from injected scripts; PiP button and queue menu still work
+
+### Open investigation — >1080p under the hardware-decode policy (tabled 2026-12-20)
+
+**Symptom.** After v0.7.0 the iPhone 14 Pro (A16) shows no resolution above 1080p in YouTube's quality menu. This is the hardware policy doing exactly what it was asked to do, not a regression in the injected scripts.
+
+**Evidence gathered on device (build 21, 2026-12-19/20).**
+
+| Check | Result |
+| --- | --- |
+| `VTIsHardwareDecodeSupported` in the app process | `vp09`/`vp9`/`av01`/`av1` = **false**; `hvc1`/`avc1` = **true** |
+| Private `_mediaContentTypesRequiringHardwareSupport` KVC | applied and read back unchanged (`…codecs=vp9:…codecs=vp09:…codecs=av01:…codecs=av1`) |
+| Formats returned by `#movie_player.getPlayerResponse()` while playing | only `itag 299` (`avc1.64002A`, 1920×1080, 60 fps) at or above 1080p — YouTube offers no H.264 >1080p |
+| Playback health under the policy | 0 dropped frames over the sampled window; video element 640×360 (ABR starts low, as usual) |
+| Isolated `MediaSource.isTypeSupported` matrix (default / hardware policy / SW-VP9 flag) | probe returned `undefined`, i.e. the harness was broken; the code was **removed** and is not shipped |
+
+The probe used a temporary `CodecProbe.swift` (launch probe + a `Documents/onlyu-probe.log` file read back with `xcrun devicectl device copy from … --domain-type appDataContainer --domain-identifier com.knath88.onlyu`). It never entered the shipped build and has been reverted; the recipe is recorded here in case the investigation is resumed. `_internalDebugFeatures` is also unavailable on the iOS `WKPreferences` we instantiated, so the `SWVPDecodersAlwaysEnabled` fallback could not be toggled from the app.
+
+**Why the stock YouTube app manages 2K/4K on the same phone.** The native app does not go through WebKit's codec gate: it ships its own VP9/AV1 decode paths and, for hardware VP9, relies on the private `com.apple.coremedia.allow-alternate-video-decoder-selection` entitlement that Apple grants to Google's team. Sideloaded/re-signed builds lose unreleased entitlements (the YTLitePlus/YTUHD issue threads document this). Safari itself has hardware VP9 because it is a system app. A third-party `WKWebView` host currently gets neither path: `VTIsHardwareDecodeSupported` answers false for VP9/AV1 in our process, and WebKit's software VP9/AV1 decoders are not registered on battery-powered iOS devices unless the internal `SWVPDecodersAlwaysEnabled` switch is set, which a normal app cannot reach.
+
+**Options when the investigation resumes (in rough order of cost).**
+
+1. **Verify whether WebKit's GPU process can still reach hardware VP9** for a WKWebView when the private hardware policy is *not* set. The capability check that matters runs in WebKit's GPU/WebContent process, not our app process, so `VTIsHardwareDecodeSupported=false` here is not conclusive. Test by running with the policy disabled and reading `MediaSource.isTypeSupported('video/webm; codecs="vp09.00.51.08"')` and YouTube's chosen codec from a working document-start probe. If it returns true and playback is smooth, the correct fix is to stop forcing hardware decode and instead only hide codecs that WebKit reports as software-only.
+2. **Selective policy.** Require hardware decode only for AV1 (`av01`/`av1`) and leave VP9 to WebKit. On A16 that only helps if WebKit actually has a hardware VP9 path (see 1); otherwise VP9 returns as the stuttering codec.
+3. **Allow >1080p with software decode, opt-in.** Expose a setting ("Prefer high resolution — may stutter") that turns the policy off; document 1080p as the smooth default. No private-API change, no new decoder.
+4. **Mitigate software-decode stutter** (frame-rate cap to 30 fps, prefer 1440p30 over 2160p60, pause background WebGL/animations). Still CPU-heavy on A16; measure before promising anything.
+5. **Ship an alternate decoder.** Out of scope: bundling libvpx/dav1d or a custom AVPlayer contradicts the web-native design and is a second full-time project (see PLAN §2 "Why not the alternatives").
+6. **Entitlement request.** `com.apple.coremedia.allow-alternate-video-decoder-selection` is not grantable to a Personal Team; treat it as unavailable.
+
+**Decision for now:** v0.7.0 ships the smooth-by-default behaviour (hardware H.264 ≤1080p). The >1080p question is tabled until the GPU-process VP9 check in option 1 is run. `TESTING.md` §6.7 and §6.11 record the current expectation.
 
 ### Phase 6 — Hardening, diagnostics & polish
 
