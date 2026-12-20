@@ -30,6 +30,13 @@
 //     `ytp-miniplayer-ui`; the card therefore carries its own app-style controls: large round
 //     pause/play and close buttons over the video (as in the YouTube app) and tap-to-expand.
 //     Playback state is tracked so the button glyph flips.
+// v0.6.1 (app v0.9.9, build 32 script update):
+//   - Tap-to-expand moves from the `.onlyu-miniplayer-tap` overlay div (which sat under
+//     YouTube's `#player-control-overlay` touch surface in the card's stacking context, so
+//     taps on the card body never reached it) to a window-capture tap detector. It fires only
+//     while the card is active, ignores taps whose target is any control (top-controls portal
+//     autoplay/CC/gear, Onlyu pause/close/PiP/chevron, YouTube miniplayer UI, menus/dialogs,
+//     generic interactive elements), and calls expand() for taps on the card body.
 // v0.6.0 (app v0.9.9, Stage 2 dual-webview shell):
 //   - The watch page lives in its own WKWebView; miniplayer = that web view resized by Swift
 //     to the card frame (no navigation at all). All Stage 1 route-return code (history.back,
@@ -108,7 +115,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.6.0';
+  var VERSION = '0.6.1';
   var SCRIPT = 'miniplayer';
 
   function post(payload) {
@@ -149,7 +156,7 @@
   // Onlyu's own in-player controls.
   var CHEVRON_ATTR = 'data-onlyu-miniplayer-chevron';
   var CARD_CONTROLS_CLASS = 'onlyu-miniplayer-controls';
-  var CARD_TOUCH_CLASS = 'onlyu-miniplayer-tap';
+  var CARD_TOUCH_CLASS = 'onlyu-miniplayer-tap'; // legacy; the overlay div is no longer created
 
   var state = {
     active: false,
@@ -353,8 +360,6 @@
       'html.' + HTML_CLASS + ' .' + CARD_CONTROLS_CLASS + ' button.onlyu-mini-pause { left: 6px; }',
       'html.' + HTML_CLASS + ' .' + CARD_CONTROLS_CLASS + ' button.onlyu-mini-close { right: 6px; }',
       'html.' + HTML_CLASS + ' .' + CARD_CONTROLS_CLASS + ' svg { width: 22px; height: 22px; display: block; pointer-events: none; }',
-      // Tap anywhere else on the card to expand.
-      'html.' + HTML_CLASS + ' .' + CARD_TOUCH_CLASS + ' { position: absolute; inset: 0; z-index: 7; }',
       // Keep YouTube's own player overlays out of the card while it is active.
       'html.' + HTML_CLASS + ' #movie_player .ytp-chrome-top,',
       'html.' + HTML_CLASS + ' #movie_player .ytp-chrome-bottom,',
@@ -530,7 +535,7 @@
     try {
       if (el.getAttribute && (el.getAttribute('data-onlyu-pip-button') === '1' || el.getAttribute(CHEVRON_ATTR) === '1')) { return true; }
       var cls = String((el.getAttribute && el.getAttribute('class')) || el.className || '');
-      if (/\bonlyu-pip-button\b|\bonlyu-miniplayer-chevron\b|\bonlyu-miniplayer-controls\b|\bonlyu-miniplayer-tap\b|\bonlyu-mini-pause\b|\bonlyu-mini-close\b/.test(cls)) { return true; }
+      if (/\bonlyu-pip-button\b|\bonlyu-miniplayer-chevron\b|\bonlyu-miniplayer-controls\b|\bonlyu-mini-pause\b|\bonlyu-mini-close\b/.test(cls)) { return true; }
       if (el.closest && el.closest('[data-onlyu-pip-button="1"], [data-onlyu-miniplayer-chevron="1"], .onlyu-miniplayer-controls')) { return true; }
     } catch (e) {}
     return false;
@@ -785,6 +790,7 @@
 
   function removeCardControls() {
     var existing = document.querySelectorAll('.' + CARD_CONTROLS_CLASS + ', .' + CARD_TOUCH_CLASS);
+
     for (var i = 0; i < existing.length; i++) {
       try { existing[i].parentNode.removeChild(existing[i]); } catch (e) { /* ignore */ }
     }
@@ -804,15 +810,6 @@
       return;
     }
     try {
-      var touch = document.createElement('div');
-      touch.className = CARD_TOUCH_CLASS;
-      touch.setAttribute('aria-hidden', 'true');
-      touch.addEventListener('click', function (event) {
-        event.stopPropagation();
-        expand('card-tap');
-      }, true);
-      player.appendChild(touch);
-
       var wrap = document.createElement('div');
       wrap.className = CARD_CONTROLS_CLASS;
       var pause = document.createElement('button');
@@ -847,6 +844,183 @@
       }
       player.appendChild(wrap);
       updateCardControls();
+    } catch (e) { /* ignore */ }
+  }
+
+  // ===========================================================================
+  // Tap the card body to expand — window-capture detector
+  // ===========================================================================
+  // Why not a transparent div inside the player: the `.onlyu-miniplayer-tap` overlay lived in
+  // #movie_player's stacking context, below YouTube's `#player-control-overlay` touch surface
+  // (`div.player-controls-background`) in the card, so taps on the card body were consumed by
+  // YouTube before reaching it. A capture-phase listener on window runs first. It only reacts
+  // while the card is active, ignores any tap whose target is a control (so autoplay / CC /
+  // gear / pause / close / menus keep their own behaviour untouched — no stopPropagation or
+  // preventDefault on those), and calls expand() for a tap on the card body.
+  var CARD_TAP_MOVE_LIMIT = 12;
+  var CARD_TAP_MAX_MS = 600;
+  var CARD_TAP_CLICK_GRACE_MS = 700;
+  var cardTap = null;            // { source, id, x, y, at } for the press in progress
+  var lastCardTapGestureAt = 0;  // dedupes pointer/touch + the synthetic click
+  var lastCardTapLogAt = 0;
+  var CARD_INTERACTIVE_TAGS = {
+    BUTTON: 1, A: 1, INPUT: 1, SELECT: 1, TEXTAREA: 1, LABEL: 1, SUMMARY: 1,
+    'YT-BUTTON-SHAPE': 1, 'YTM-BUTTON': 1, 'YTM-SETTINGS-BUTTON': 1,
+    'YT-CLOSED-CAPTIONS-TOGGLE-BUTTON': 1, 'YTM-CLOSED-CAPTIONING-BUTTON': 1,
+    'TP-YT-PAPER-DIALOG': 1, 'TP-YT-PAPER-MENU': 1
+  };
+  var CARD_INTERACTIVE_ROLES = {
+    button: 1, menu: 1, menuitem: 1, menuitemradio: 1, menuitemcheckbox: 1,
+    tab: 1, slider: 1, switch: 1, option: 1
+  };
+  var CARD_CONTROL_CLASS_RE = /\b(onlyu-pip-button|onlyu-miniplayer-chevron|onlyu-miniplayer-controls|onlyu-mini-pause|onlyu-mini-close|ytp-miniplayer-ui|ytp-miniplayer-close-button|ytp-miniplayer-expand-watch-page-button|ytp-popup|ytp-settings-menu|ytp-panel-menu|ytp-panel|ytp-menuitem|ytp-play-button|ytp-pause-overlay|ytp-subtitles-button|ytp-settings-button)\b/;
+
+  function describeTapNode(el) {
+    if (!el) { return 'none'; }
+    try {
+      var tag = String(el.tagName || '?').toLowerCase();
+      var cls = String((el.getAttribute && el.getAttribute('class')) || el.className || '').trim();
+      return tag + (cls ? '.' + cls.split(/\s+/).slice(0, 2).join('.') : '');
+    } catch (e) { return '?'; }
+  }
+
+  // True when the tap landed on a control (or inside one, or inside an open menu/dialog): such
+  // taps must pass through to YouTube/Onlyu untouched. Walks up the DOM itself (no closest()
+  // selector list) so custom elements, moved YouTube buttons and Onlyu's own buttons are all
+  // recognised the same way.
+  function isCardControl(target) {
+    var node = target;
+    for (var depth = 0; node && node.nodeType === 1 && depth < 32; depth++) {
+      var tag = String(node.tagName || '').toUpperCase();
+      if (CARD_INTERACTIVE_TAGS[tag]) { return true; }
+      if (node.getAttribute) {
+        if (node.getAttribute('data-onlyu-top-kind') !== null) { return true; }
+        if (node.getAttribute('data-onlyu-pip-button') === '1') { return true; }
+        if (node.getAttribute(CHEVRON_ATTR) === '1') { return true; }
+        var role = String(node.getAttribute('role') || '').toLowerCase();
+        if (role && CARD_INTERACTIVE_ROLES[role]) { return true; }
+        var editable = node.getAttribute('contenteditable');
+        if (editable !== null && editable !== 'false') { return true; }
+      }
+      var cls = String((node.getAttribute && node.getAttribute('class')) || node.className || '');
+      if (cls && CARD_CONTROL_CLASS_RE.test(cls)) { return true; }
+      node = node.parentNode;
+    }
+    return false;
+  }
+
+  // A visible YouTube menu / settings sheet is open over the card: taps there belong to the
+  // menu (or dismiss it), not to expand.
+  function hasOpenCardMenu() {
+    try {
+      var menus = document.querySelectorAll('.ytp-popup, .ytp-settings-menu, tp-yt-paper-dialog, [role="menu"]');
+      for (var i = 0; i < menus.length; i++) {
+        if (isVisible(menus[i])) { return true; }
+      }
+    } catch (e) { /* ignore */ }
+    return false;
+  }
+
+  function pointInCard(x, y) {
+    if (typeof x !== 'number' || typeof y !== 'number' || isNaN(x) || isNaN(y)) { return false; }
+    var player = state.cardPlayer || getMainPlayer();
+    var rect = playerRect(player);
+    if (rect) {
+      return x >= rect.left - 2 && x <= rect.left + rect.width + 2 &&
+             y >= rect.top - 2 && y <= rect.top + rect.height + 2;
+    }
+    var w = (window.innerWidth || 0);
+    var h = (window.innerHeight || 0);
+    return w > 0 && h > 0 && x >= -2 && x <= w + 2 && y >= -2 && y <= h + 2;
+  }
+
+  function handleCardTap(event, x, y, how) {
+    if (!state.active) { return false; }
+    var target = event && (event.target || event.srcElement);
+    var now = Date.now();
+    if (isCardControl(target) || hasOpenCardMenu()) {
+      if (now - lastCardTapLogAt > 1000) {
+        lastCardTapLogAt = now;
+        log('debug', 'card tap ignored (' + how + ' control=' + describeTapNode(target) + ')');
+      }
+      return false;
+    }
+    if (!pointInCard(x, y)) { return false; }
+    // This tap is ours: keep YouTube's player tap surface from also reacting while the web
+    // view grows back to full screen. Control taps never reach this branch.
+    try { event.stopPropagation(); } catch (e) {}
+    try { event.preventDefault(); } catch (e) {}
+    lastCardTapLogAt = now;
+    log('info', 'card tap expand (' + how + ')');
+    expand('card-tap');
+    return true;
+  }
+
+  function onCardPointerDown(event) {
+    if (!state.active) { cardTap = null; return; }
+    if (event.isPrimary === false) { cardTap = null; return; }
+    if (typeof event.button === 'number' && event.button !== 0) { cardTap = null; return; }
+    cardTap = { source: 'pointer', id: event.pointerId, x: event.clientX, y: event.clientY, at: Date.now() };
+  }
+
+  function onCardPointerUp(event) {
+    var start = cardTap;
+    if (!start || start.source !== 'pointer') { return; }
+    cardTap = null;
+    if (event.pointerId !== undefined && start.id !== undefined && event.pointerId !== start.id) { return; }
+    if (Date.now() - start.at > CARD_TAP_MAX_MS) { return; }
+    if (Math.abs(event.clientX - start.x) > CARD_TAP_MOVE_LIMIT) { return; }
+    if (Math.abs(event.clientY - start.y) > CARD_TAP_MOVE_LIMIT) { return; }
+    lastCardTapGestureAt = Date.now();
+    handleCardTap(event, event.clientX, event.clientY, 'pointerup');
+  }
+
+  function onCardPointerCancel() { cardTap = null; }
+
+  // Touch fallback for WebKit builds / harnesses where PointerEvent is unavailable. Ignored
+  // when a pointer gesture already owns the press (pointerdown fires before touchstart).
+  function onCardTouchStart(event) {
+    if (!state.active) { cardTap = null; return; }
+    if (cardTap && cardTap.source === 'pointer') { return; }
+    var touches = event && event.touches;
+    if (!touches || touches.length !== 1) { cardTap = null; return; }
+    var touch = touches[0];
+    cardTap = { source: 'touch', id: touch.identifier, x: touch.clientX, y: touch.clientY, at: Date.now() };
+  }
+
+  function onCardTouchEnd(event) {
+    var start = cardTap;
+    if (!start || start.source !== 'touch') { return; }
+    cardTap = null;
+    var touch = event && event.changedTouches && event.changedTouches[0];
+    if (!touch) { return; }
+    if (start.id !== undefined && touch.identifier !== undefined && touch.identifier !== start.id) { return; }
+    if (Date.now() - start.at > CARD_TAP_MAX_MS) { return; }
+    if (Math.abs(touch.clientX - start.x) > CARD_TAP_MOVE_LIMIT) { return; }
+    if (Math.abs(touch.clientY - start.y) > CARD_TAP_MOVE_LIMIT) { return; }
+    lastCardTapGestureAt = Date.now();
+    handleCardTap(event, touch.clientX, touch.clientY, 'touchend');
+  }
+
+  function onCardTapCancel() { cardTap = null; }
+
+  // Mouse/accessibility/synthetic-click path when no pointer/touch sequence preceded it.
+  function onCardClick(event) {
+    if (!state.active) { return; }
+    if (Date.now() - lastCardTapGestureAt < CARD_TAP_CLICK_GRACE_MS) { return; }
+    lastCardTapGestureAt = Date.now();
+    handleCardTap(event, event.clientX, event.clientY, 'click');
+  }
+
+  function installCardTap() {
+    try {
+      window.addEventListener('pointerdown', onCardPointerDown, true);
+      window.addEventListener('pointerup', onCardPointerUp, true);
+      window.addEventListener('pointercancel', onCardPointerCancel, true);
+      window.addEventListener('touchstart', onCardTouchStart, { capture: true, passive: true });
+      window.addEventListener('touchend', onCardTouchEnd, { capture: true, passive: false });
+      window.addEventListener('touchcancel', onCardTapCancel, { capture: true, passive: true });
+      window.addEventListener('click', onCardClick, true);
     } catch (e) { /* ignore */ }
   }
 
@@ -1308,6 +1482,7 @@
     var wasActive = state.active;
     state.active = false;
     state.expanding = false;
+    cardTap = null;
     state.returnTo = null;
     clearCardPendingReload();
     state.enterTimer = null;
@@ -1677,6 +1852,7 @@
     if (!onWatchPage()) { browseMemo = { href: lastWatchHref, scrollY: window.scrollY || 0 }; }
     checkCardPendingReload();
     ensureStyle();
+    installCardTap();
     installObservers();
     bindPlayerApiHooks(getMainPlayer());
     bindPlayerControls(getMainPlayer());

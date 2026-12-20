@@ -444,12 +444,55 @@ The mobile web client does **not** mount `ytd-miniplayer`, but it does give the 
 body-level container (`#player-container-id.sticky-player`), so Onlyu builds the card itself on
 top of WebKit's minimized player.
 
-**Status (v0.6.0, app v0.9.9, Stage 2 dual-webview shell — ✅ confirmed on device 2026-12-20, build 32):** the **chevron button is the only entry point** (the swipe
+**Status (v0.6.1, app v0.9.9, build 32 script update — ✅ confirmed on device 2026-12-20):** the **chevron button is the only entry point** (the swipe
 and its native recognizer are removed). The chevron joins the top-controls portal from
 fullscreen.js v0.2.6 (`user scripts §3.9`); the portal lookup accepts it under the player
 container / overlay too. Confirmed on device for v0.4.1 (build 27, 2026-12-20): tapping the
 chevron opens the card without showing the scrub bar; CC / settings / autoplay / PiP each run
-their own action. v0.5.3 (build 31) is harness-verified and awaits device confirmation.
+their own action. v0.6.0 (build 32) Stage 2 dual-webview flow confirmed on device; v0.6.1
+card-body tap expands again without interfering with controls, confirmed on device.
+
+### 6.0 Changes in v0.6.1 (build 32 script update) — card-body tap expands ✅ confirmed on device
+
+**Problem:** the `.onlyu-miniplayer-tap` overlay div was appended inside `#movie_player`, whose
+stacking context is below `#player-control-overlay` and its full-width touch surface
+(`div.player-controls-background`). In the Stage 2 card the tap surface fills the card viewport,
+so taps on the card body were consumed by YouTube and never reached our div. Controls above the
+surface (portal autoplay/CC/gear, Onlyu pause/close) still worked.
+
+**Fix:** remove the overlay div and detect the tap at window capture, which runs before
+YouTube's handlers:
+
+- Listen in capture phase on `window` for `pointerdown`/`pointerup`/`pointercancel` (plus a
+  `touchstart`/`touchend`/`touchcancel` fallback when no pointer gesture owns the press, and a
+  `click` fallback for synthetic/accessibility clicks). A tap = same pointer, movement ≤ 12 px,
+  duration ≤ 600 ms, point inside `state.cardPlayer`'s rect (or the viewport if unavailable).
+  Only active while `state.active`; pointer/touch and click are deduped for 700 ms.
+- **Control taps are never intercepted:** if the target (or an ancestor within 32 levels) is an
+  interactive/control node, `handleCardTap` returns without `stopPropagation`/`preventDefault`,
+  so the control's own handler runs exactly as before. Recognised controls: any `button`, `a`,
+  `input`, `select`, `textarea`, `label`, `summary`, `yt-button-shape`, `ytm-button`,
+  `ytm-settings-button`, captions toggle buttons, `tp-yt-paper-dialog`/`tp-yt-paper-menu`;
+  roles `button`, `menu`, `menuitem`, `menuitemradio`, `menuitemcheckbox`, `tab`, `slider`,
+  `switch`, `option`; `contenteditable`; `data-onlyu-top-kind` (portal autoplay/CC/gear),
+  `data-onlyu-pip-button`, the chevron attribute; classes `.onlyu-miniplayer-controls`,
+  `.onlyu-mini-pause`, `.onlyu-mini-close`, `.ytp-miniplayer-ui`, YouTube miniplayer close /
+  expand buttons, `.ytp-popup`, `.ytp-settings-menu`, `.ytp-panel-menu`, `.ytp-panel`,
+  `.ytp-menuitem`, `.ytp-play-button`, `.ytp-pause-overlay`, `.ytp-subtitles-button`,
+  `.ytp-settings-button`.
+- **Open menu guard:** if any visible `.ytp-popup`, `.ytp-settings-menu`,
+  `tp-yt-paper-dialog` or `[role="menu"]` is in the DOM, a tap is ignored (the first tap
+  dismisses the menu; a second tap on the body can expand).
+- Otherwise the tap is ours: `stopPropagation()`/`preventDefault()` on that event only, log
+  `card tap expand (<how>)`, and call `expand('card-tap')` (posts `closed` with
+  `action:"expand"`; native grows the watch web view back to full screen). Ignored control taps
+  log at debug, throttled to 1 s: `card tap ignored (<how> control=<tag.class>)`.
+- `fullscreen.js` no longer lists `.onlyu-miniplayer-tap` in its control guards.
+
+Harness: `miniplayer.test.mjs` §13–13e cover body tap via pointerup → expand + native action +
+stop/prevent, no overlay div, negative tests for autoplay/CC/gear portal children, Onlyu
+pause button and its glyph, YouTube play button (event untouched), open-menu guard, drag,
+outside-card tap, inactive tap, click fallback and touch fallback with click dedupe.
 
 ### 6.0 Changes in v0.6.0 (build 32) — Stage 2 dual-webview miniplayer ✅ confirmed on device
 
@@ -474,7 +517,9 @@ Stage 2 therefore stops navigating the watch page at all:
   the same DOM — playback never stops and the home page underneath was never touched.
 - **Tap card → in-place expand.** `expand()` exits card mode and posts closed with
   `action:"expand"`; native grows the same watch web view back to full-screen (no navigation,
-  no re-buffer; watch page scroll/layout intact). Close posts `action:"close"`; native stops
+  no re-buffer; watch page scroll/layout intact). The tap is detected at window capture (see
+  v0.6.1 above; the v0.6.0 `.onlyu-miniplayer-tap` overlay was below YouTube's touch surface
+  and did not receive card-body taps). Close posts `action:"close"`; native stops
   playback and removes the watch web view, revealing the untouched browse page (same scroll).
 - **Watch back/home links:** watch-router.js swallows the watch page's Back control and Home/logo
   link and posts `watchExit`; native dismisses the watch web view. Native left-edge pan also

@@ -130,12 +130,13 @@ Use a normal long-form video (not a Short, not made-for-kids). The build 27 top-
 | 8.3b | Scroll the home feed while the card is up | The card stays pinned bottom-right over home and keeps playing; the home DOM/scroll are untouched (browse web view never navigated) |
 | 8.4 | On the card: tap pause then play | Glyph flips; playback pauses and resumes |
 | 8.5 | Tap the card's X | Playback stops; diagnostics `card closed (close)` and `dismissed (miniplayer-close)`; the watch web view is removed and home is exactly as left |
-| 8.6 | Open the card again and tap the video body of the card | Diagnostics `card closed (expand)` then `expanded watch view (miniplayer-expand)`; the same watch web view grows back to full-screen with the watch page still mounted — the player keeps playing (no reload, no re-buffer, no white flash) |
+| 8.6 | Open the card again and tap the card body (video area) | Diagnostics `card tap expand (pointerup|touchend|click)`, `card closed (expand)` then `expanded watch view (miniplayer-expand)`; the same watch web view grows back to full-screen with the watch page still mounted — the player keeps playing (no reload, no re-buffer, no white flash) |
+| 8.6b | On the card, tap autoplay, CC, gear, pause/play and (with the gear menu open) an empty card spot | Each control runs its own action and the card does **not** expand; control taps log `card tap ignored (… control=…)` at most once per second, with no `card tap expand`; with a menu open, taps neither expand nor dismiss via Onlyu (the menu handles them) |
 | 8.7 | While in full-screen watch, tap YouTube's back arrow (or swipe from the left screen edge) | `watch back → watchExit` / `dismissed (watch-back|edge-back)`; the watch web view is dismissed and home is still exactly as left (no reload, same scroll) |
 | 8.8 | In full-screen watch, tap a related video | It plays inside the same watch web view (`/watch?v=…`); minimizing from it still works as in 8.3 |
 | 8.9 | Swipe down on the video, on comments, and on the feed | Nothing minimises; scrolling and double-tap seek behave as before |
 | 8.10 | With the card open: rotate, background the app for 30 s, enter PiP if possible | Card re-anchors (frame recalculated on layout), audio continues, no crash |
-| 8.11 | Diagnostics | `miniplayer v0.6.0`, `watch-router v0.1.0`, `fullscreen v0.2.6` installed (install counts double because both web views inject the scripts); logs include `browse tap → openWatch …`, `open … (browse-tap)`, `miniplayer card frame WxH`, `expanded watch view (miniplayer-expand)`, `dismissed (… )`; top-control portal logs as in 8.0–8.1 |
+| 8.11 | Diagnostics | `miniplayer v0.6.1`, `watch-router v0.1.0`, `fullscreen v0.2.6` installed (install counts double because both web views inject the scripts); logs include `browse tap → openWatch …`, `open … (browse-tap)`, `miniplayer card frame WxH`, `expanded watch view (miniplayer-expand)`, `dismissed (… )`; top-control portal logs as in 8.0–8.1 |
 
 **Historical (v0.9.5–v0.9.8, superseded):** single-webview attempts to navigate back to home on
 minimize are documented in PLAN.md "Why not single-webview" — they failed because YouTube's SPA

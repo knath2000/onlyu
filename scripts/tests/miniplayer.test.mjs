@@ -311,7 +311,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
 {
   const page = makePage({ scrollY: 480 });
   const mini = page.run();
-  assert.equal(mini.version, '0.6.0');
+  assert.equal(mini.version, '0.6.1');
   assert.equal(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'miniplayer'), true);
 
   const committed = mini.enter();
@@ -491,15 +491,138 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
   assert.equal(find(page.document.documentElement, (el) => String(el.className || '').split(/\s+/).includes('onlyu-miniplayer-controls')), null, 'controls removed on close');
 }
 
-// --- 13. Tap on the card body expands ------------------------------------------------
+// --- 13. Tap on the card body expands (window capture; no overlay div) -----------------
+function tapEvent(type, target, x = 100, y = 150, extra = {}) {
+  const ev = {
+    type, target, clientX: x, clientY: y, pointerId: 1, isPrimary: true, button: 0,
+    stopped: false, prevented: false,
+    stopPropagation() { ev.stopped = true; },
+    preventDefault() { ev.prevented = true; },
+    ...extra,
+  };
+  return ev;
+}
+function fireTap(page, target, { down = [100, 150], up = [100, 150], extra = {} } = {}) {
+  const e1 = tapEvent('pointerdown', target, down[0], down[1], extra);
+  page.fireWindow('pointerdown', e1);
+  const e2 = tapEvent('pointerup', target, up[0], up[1], extra);
+  page.fireWindow('pointerup', e2);
+  return e2;
+}
 {
   const page = makePage();
   const mini = page.run();
   mini.enter();
-  const touch = find(page.document.documentElement, (el) => String(el.className || '').includes('onlyu-miniplayer-tap'));
-  assert.ok(touch, 'tap layer added');
-  touch.dispatchEvent({ type: 'click', stopPropagation() {}, preventDefault() {} });
-  assert.equal(mini.isActive(), false, 'tapping the card expands back to the watch page');
+  assert.equal(find(page.document.documentElement, (el) => String(el.className || '').includes('onlyu-miniplayer-tap')), null, 'no tap overlay div is created');
+  const up = fireTap(page, page.video);
+  assert.equal(mini.isActive(), false, 'tapping the card body expands back to the watch page');
+  const last = page.messages.filter((m) => m.type === 'miniplayer' && m.state === 'closed').at(-1);
+  assert.equal(last.action, 'expand', 'native told to grow the watch web view');
+  assert.equal(up.stopped, true, 'body tap stops the event before YouTube sees it');
+  assert.equal(up.prevented, true, 'body tap default prevented');
+  assert.equal(page.logs().some((m) => /card tap expand \(pointerup\)/.test(m)), true, 'expand logged');
+  assert.equal(page.logs().some((m) => /card tap ignored/.test(m)), false, 'no ignored-control log');
+}
+
+// --- 13b. Taps on controls do not expand and are left untouched -----------------------
+{
+  const page = makePage();
+  const mini = page.run();
+  mini.enter();
+  // fullscreen.js portal: autoplay / CC / gear are children with data-onlyu-top-kind.
+  const layer = new FakeElement('div');
+  layer.setAttribute('data-onlyu-top-controls', '1');
+  page.player.appendChild(layer);
+  const controls = [];
+  for (const kind of ['autoplay', 'CC', 'settings']) {
+    const c = new FakeElement('button');
+    c.setAttribute('data-onlyu-top-kind', kind);
+    c.setAttribute('role', 'button');
+    const inner = new FakeElement('span');
+    c.appendChild(inner);
+    layer.appendChild(c);
+    controls.push({ kind, inner });
+  }
+  // Pause icon: Onlyu's round card button (and its svg glyph target).
+  const pause = find(page.document.documentElement, (el) => String(el.className).includes('onlyu-mini-pause'));
+  const glyph = new FakeElement('svg');
+  pause.appendChild(glyph);
+  controls.push({ kind: 'pause', inner: glyph, own: pause });
+  // YouTube's play/pause button inside the card.
+  const ytPlay = new FakeElement('button');
+  ytPlay.className = 'ytp-play-button';
+  page.player.appendChild(ytPlay);
+  controls.push({ kind: 'yt-play', inner: ytPlay });
+
+  for (const { kind, inner, own } of controls) {
+    for (const target of own ? [own, inner] : [inner]) {
+      const up = fireTap(page, target);
+      assert.equal(mini.isActive(), true, `${kind} tap must not expand`);
+      assert.equal(up.stopped, false, `${kind} tap is not stopped`);
+      assert.equal(up.prevented, false, `${kind} tap is not default-prevented`);
+    }
+  }
+  assert.equal(page.logs().some((m) => /card tap ignored/.test(m)), true, 'control tap logged as ignored');
+}
+
+// --- 13c. Open settings menu: body tap does not expand --------------------------------
+{
+  const page = makePage();
+  const mini = page.run();
+  mini.enter();
+  const menu = new FakeElement('div');
+  menu.className = 'ytp-popup ytp-settings-menu';
+  page.player.appendChild(menu);
+  fireTap(page, page.video);
+  assert.equal(mini.isActive(), true, 'tap does not expand while a menu is open');
+  page.player.removeChild(menu);
+  fireTap(page, page.video);
+  assert.equal(mini.isActive(), false, 'expands once the menu is gone');
+}
+
+// --- 13d. Drag / long press / outside / inactive / click fallback ----------------------
+{
+  const page = makePage();
+  const mini = page.run();
+  // Inactive: no effect.
+  fireTap(page, page.player);
+  assert.equal(mini.isActive(), false, 'inactive tap does nothing');
+  mini.enter();
+  // Drag past the movement tolerance.
+  fireTap(page, page.player, { down: [100, 150], up: [140, 150] });
+  assert.equal(mini.isActive(), true, 'drag does not expand');
+  // Tap outside the player rect.
+  fireTap(page, page.player, { down: [100, 20], up: [100, 20] });
+  assert.equal(mini.isActive(), true, 'tap outside the card does not expand');
+}
+{
+  // Click fallback (no pointer/touch sequence) with coordinates.
+  const page = makePage();
+  const mini = page.run();
+  mini.enter();
+  const click = tapEvent('click', page.player, 100, 150);
+  page.fireWindow('click', click);
+  assert.equal(mini.isActive(), false, 'click fallback expands');
+  assert.equal(click.stopped, true, 'click fallback stops the event');
+}
+
+// --- 13e. Touch fallback when PointerEvent never fired --------------------------------
+{
+  const page = makePage();
+  const mini = page.run();
+  mini.enter();
+  page.fireWindow('touchstart', { type: 'touchstart', target: page.video, touches: [{ identifier: 7, clientX: 100, clientY: 150 }] });
+  const touchEnd = {
+    type: 'touchend', target: page.video, changedTouches: [{ identifier: 7, clientX: 101, clientY: 151 }],
+    stopped: false, prevented: false, stopPropagation() { this.stopped = true; }, preventDefault() { this.prevented = true; },
+  };
+  page.fireWindow('touchend', touchEnd);
+  assert.equal(mini.isActive(), false, 'touch tap expands via touchend');
+  assert.equal(touchEnd.stopped, true, 'touchend stopped');
+  // A following synthetic click does not double-fire.
+  const closedCount = page.messages.filter((m) => m.type === 'miniplayer' && m.state === 'closed').length;
+  page.fireWindow('click', tapEvent('click', page.video, 101, 151));
+  assert.equal(page.messages.filter((m) => m.type === 'miniplayer' && m.state === 'closed').length, closedCount, 'click after touchend deduped');
 }
 
 // --- 14. Chevron joins the shared top-controls layer when fullscreen.js installed it ----

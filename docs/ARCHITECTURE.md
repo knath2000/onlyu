@@ -290,7 +290,13 @@ video tap, and is hidden while the card is active.
 `fullscreen.js` (`layoutPipButton` / `shiftControlLeft`, and CC detection) and
 `miniplayer.js` (`layoutChevron`) skip `[data-onlyu-pip-button]`,
 `[data-onlyu-miniplayer-chevron]`, `.onlyu-pip-button`, `.onlyu-miniplayer-chevron`,
-`.onlyu-miniplayer-controls`, `.onlyu-miniplayer-tap`, `.onlyu-mini-pause`, `.onlyu-mini-close`.
+`.onlyu-miniplayer-controls`, `.onlyu-mini-pause`, `.onlyu-mini-close`.
+Card-body tap-to-expand is a window-capture listener in `miniplayer.js` (v0.6.1), not a DOM
+overlay: it ignores any tap whose target is a control (portal autoplay/CC/gear, Onlyu
+pause/close/PiP/chevron, YouTube miniplayer/play/pause controls, menus/dialogs) and expands
+only for a non-control tap inside the card while `state.active`. The older
+`.onlyu-miniplayer-tap` overlay div was removed because it sat below YouTube's
+`#player-control-overlay` touch surface in the card's stacking context.
 Build 24 failed because `fullscreen.js` shifted the chevron 45 px left off-screen.
 
 ### `DiagnosticsStore` + hidden diagnostics sheet (Phase 1, grows in Phase 6)

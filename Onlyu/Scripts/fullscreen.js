@@ -887,7 +887,7 @@
       if (el.getAttribute && (el.getAttribute('data-onlyu-pip-button') === '1' ||
           el.getAttribute('data-onlyu-miniplayer-chevron') === '1')) { return true; }
       var cls = String((el.getAttribute && el.getAttribute('class')) || el.className || '');
-      if (/\bonlyu-pip-button\b|\bonlyu-miniplayer-chevron\b|\bonlyu-miniplayer-controls\b|\bonlyu-miniplayer-tap\b|\bonlyu-mini-pause\b|\bonlyu-mini-close\b/.test(cls)) { return true; }
+      if (/\bonlyu-pip-button\b|\bonlyu-miniplayer-chevron\b|\bonlyu-miniplayer-controls\b|\bonlyu-mini-pause\b|\bonlyu-mini-close\b/.test(cls)) { return true; }
       if (el.closest && el.closest('[data-onlyu-pip-button="1"], [data-onlyu-miniplayer-chevron="1"], .onlyu-miniplayer-controls, [data-onlyu-top-controls="1"]')) { return true; }
     } catch (e) {}
     return false;
