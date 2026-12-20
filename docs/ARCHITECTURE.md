@@ -208,9 +208,11 @@ the miniplayer chevron — lives in one portal: `<div data-onlyu-top-controls="1
 child of `.player-controls-content` inside `#player-control-overlay` (the same stacking
 context as YouTube's `div.player-controls-background` tap surface, painted above it). The
 real YouTube buttons are moved into the portal with capture-phase press isolators; Onlyu's
-PiP and chevron are portal children. A press on the video / background hides the portal for
-that touch so YouTube's scrub bar / play / skip is unchanged. Native fullscreen
-(`video.webkitEnterFullscreen()`) is untouched. Details: USERSCRIPTS §3.9.
+PiP and chevron are portal children. Since `fullscreen.js` v0.2.7 a single auto-hide state on
+`<html>` (`data-onlyu-playback-controls`) owns both the portal and YouTube's playback chrome:
+playing hides both, a tap anywhere on the video shows both, and both hide together after
+~1.2 s. Paused / ended keeps both visible. Native fullscreen (`video.webkitEnterFullscreen()`)
+is untouched. Details: USERSCRIPTS §3.9.
 
 ### YouTube mobile watch player: what we learned
 
@@ -244,15 +246,23 @@ embedded player does not repeat them.
   the portal and re-place from its stored slot (`data-onlyu-top-x/y/w/h`).
 - **The overlay content can hide/fade itself** with the player autohide state
   (`.pointer-events-off`, opacity/visibility). `pointer-events:none` on an ancestor does not
-  block children with `pointer-events:auto`, but opacity/visibility/display do — keep
-  `.player-controls-content:has(> [data-onlyu-top-controls="1"])` at `opacity:1;
-  visibility:visible`. Hide YouTube's own top bars (`player-top-controls`,
-  `.player-controls-top`, `.ytp-chrome-top`) so no second copy of the buttons appears.
-- **Keep the video's own tap surface working:** a press on the video or on
-  `.player-controls-background` is a video tap — hide the portal for that touch
-  (`data-onlyu-top-shown="0"`), and let YouTube's scrub bar / play / skip do its thing; show
-  the portal again on the next press of a control. The native fullscreen player
-  (`video.webkitEnterFullscreen()`) is a separate Safari-owned UI and must not be touched.
+  block children with `pointer-events:auto`, but opacity/visibility/display do. Forcing
+  `.player-controls-content:has(> [data-onlyu-top-controls="1"])` permanently visible kept
+  the portal usable but also defeated YouTube's autohide for pause / play / skip (those
+  controls stayed up forever). v0.2.7 replaces that with `html[data-onlyu-playback-controls]`:
+  shown forces the content visible; hidden forces it to `opacity:0; visibility:hidden;
+  pointer-events:none` and disables pointer events on every descendant (a parent
+  `pointer-events:none` alone does not stop children that set `auto`). Hide YouTube's own top
+  bars (`player-top-controls`, `.player-controls-top`, `.ytp-chrome-top`) so no second copy
+  appears.
+- **Keep the tap surface and both groups in sync:** a short tap on the playing video
+  (video surface or `.player-controls-background`; shown on release, so a swipe that starts
+  there does not flash them) shows both the playback chrome and the portal; the 1.2 s timer
+  hides both. Paused / ended keeps both visible. A press on a control or an open menu
+  suspends the timer. Do not give the top row a second, independent
+  show/hide rule — that is how the old build hid the portal on a video tap while YouTube's
+  pause / skip stayed up. The native fullscreen player (`video.webkitEnterFullscreen()`) is a
+  separate Safari-owned UI and must not be touched.
 - **Scan scopes:** look for the YouTube top-row controls in `#player-control-overlay` /
   `.player-controls-content` / `#player-container-id` / `#movie_player` — never only in
   `#movie_player` (it has none of them on this page). If a scan finds nothing, log the overlay

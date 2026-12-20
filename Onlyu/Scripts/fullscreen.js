@@ -73,10 +73,15 @@
 //         that the button is still placed (no layout measurement); spacing/layout runs on the
 //         2 s sweep and on explicit navigation/play events; the broad `querySelectorAll('*')`
 //         fallback is throttled; allowPiP scans are throttled. Behaviour is unchanged.
+// v0.2.7: one auto-hide controller owns both YouTube's playback controls (pause / play / skip /
+//         scrub) and the top-controls portal (chevron, autoplay, CC, settings, PiP). While the
+//         video is playing both are hidden by default; a tap anywhere on the video shows both
+//         and hides them together after ~1.2 s. Paused / ended keeps both visible. Pressing a
+//         control or opening a menu suspends the timer until the interaction ends.
 (function () {
   'use strict';
 
-  var VERSION = '0.2.6';
+  var VERSION = '0.2.7';
 
   function post(payload) {
     try {
@@ -603,12 +608,23 @@
         '  width: 40px !important; height: 40px !important; border-radius: 50% !important;',
         '  background: rgba(0, 0, 0, 0.38) !important;',
         '}',
-        // The overlay content node can fade / disable itself with the player autohide state;
-        // keep it visible & hit-testable while it hosts Onlyu's portal (the top bar inside
-        // it and the tap surface stay governed by the rules above / their own styles).
+        // The overlay content node can fade / disable itself with the player autohide state.
+        // Onlyu's playback-controls state owns that visibility now: shown keeps the content
+        // (YouTube pause / play / skip / scrub + the top portal) visible; hidden fades the
+        // whole content layer and disables every descendant control so the video surface
+        // underneath receives the next tap. YouTube's own autohide cannot hide one group
+        // independently of the other.
         'html.onlyu-controls .player-controls-content:has(> [data-onlyu-top-controls="1"]) {',
         '  opacity: 1 !important;',
         '  visibility: visible !important;',
+        '}',
+        'html.onlyu-controls[data-onlyu-playback-controls="hidden"] .player-controls-content:has(> [data-onlyu-top-controls="1"]) {',
+        '  opacity: 0 !important;',
+        '  visibility: hidden !important;',
+        '  pointer-events: none !important;',
+        '}',
+        'html.onlyu-controls[data-onlyu-playback-controls="hidden"] .player-controls-content:has(> [data-onlyu-top-controls="1"]) * {',
+        '  pointer-events: none !important;',
         '}',
         'html.onlyu-controls player-top-controls,',
         'html.onlyu-controls .player-top-controls,',
@@ -1259,6 +1275,113 @@
   var ROW_SCAN_MS = 2000;
   var lastRowScanAt = 0;
 
+  // --- Playback-controls auto-hide -----------------------------------------------------
+  // One state owns both groups:
+  //   YouTube playback chrome (pause / play / skip / scrub) — hidden by fading the overlay
+  //     content layer that hosts the portal;
+  //   the top-controls portal (chevron / autoplay / CC / settings / PiP) — hidden by its own
+  //     data-onlyu-top-shown attribute.
+  // Playing videos hide both by default. A tap anywhere on the playing video shows both and
+  // re-arms a short timer. Paused / ended keeps both up. Pressing any control, dragging the
+  // scrubber or leaving a menu open blocks the hide until the interaction ends.
+  var PLAYBACK_CONTROLS_ATTR = 'data-onlyu-playback-controls';
+  var AUTOHIDE_DELAY_MS = 1200;
+  var AUTOHIDE_RETRY_MS = 250;
+  var AUTOHIDE_TAP_SLOP = 12;
+  var AUTOHIDE_TAP_MAX_MS = 800;
+  var AUTOHIDE_MENU_SELECTOR = '.ytp-popup, .ytp-settings-menu, .ytSpecBottomSheetLayoutContentWrapper, ytm-menu-popup-renderer, tp-yt-paper-dialog, tp-yt-paper-menu, [role="menu"], ytm-menu, ytm-sheet, .player-controls-menu';
+  var playbackCtl = {
+    hidden: false, timer: null, pressing: false, press: null, lastLogAt: 0, lastLogMessage: ''
+  };
+
+  function isMiniplayerActive() {
+    try { return document.documentElement.classList.contains('onlyu-miniplayer'); } catch (e) { return false; }
+  }
+
+  function videoIsPlaying() {
+    var video = mainVideo();
+    return !!(video && !video.paused && !video.ended);
+  }
+
+  function hasOpenPlaybackMenu() {
+    try {
+      var menus = document.querySelectorAll(AUTOHIDE_MENU_SELECTOR);
+      for (var i = 0; i < menus.length; i++) {
+        if (isVisible(menus[i])) { return true; }
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function logPlaybackControls(message) {
+    var now = Date.now();
+    if (message === playbackCtl.lastLogMessage && now - (playbackCtl.lastLogAt || 0) < 1000) { return; }
+    playbackCtl.lastLogAt = now;
+    playbackCtl.lastLogMessage = message;
+    log('debug', message);
+  }
+
+  function cancelPlaybackHide() {
+    if (playbackCtl.timer !== null) {
+      try { clearTimeout(playbackCtl.timer); } catch (e) {}
+      playbackCtl.timer = null;
+    }
+  }
+
+  function applyPlaybackControlsHidden(hidden, reason) {
+    var next = !!hidden;
+    var changed = playbackCtl.hidden !== next;
+    playbackCtl.hidden = next;
+    try {
+      if (document.documentElement) {
+        document.documentElement.setAttribute(PLAYBACK_CONTROLS_ATTR, next ? 'hidden' : 'shown');
+      }
+    } catch (e) {}
+    var layer = findTopLayer();
+    if (layer) {
+      try { layer.setAttribute('data-onlyu-top-shown', next ? '0' : '1'); } catch (e) {}
+    }
+    topCtl.shown = !next;
+    if (changed) {
+      logPlaybackControls('playback controls ' + (next ? 'auto-hidden' : 'shown') + ' (' + (reason || 'state') + ')');
+    }
+  }
+
+  function showPlaybackControls(reason) {
+    cancelPlaybackHide();
+    applyPlaybackControlsHidden(false, reason);
+  }
+
+  function playbackHideTick(reason) {
+    playbackCtl.timer = null;
+    if (!videoIsPlaying() || isMiniplayerActive()) { return; }
+    if (playbackCtl.pressing || hasOpenPlaybackMenu()) {
+      playbackCtl.timer = setTimeout(function () {
+        playbackCtl.timer = null;
+        playbackHideTick(reason);
+      }, AUTOHIDE_RETRY_MS);
+      return;
+    }
+    applyPlaybackControlsHidden(true, reason || 'auto');
+  }
+
+  function armPlaybackHide(reason) {
+    cancelPlaybackHide();
+    if (playbackCtl.hidden || !videoIsPlaying() || isMiniplayerActive()) { return; }
+    playbackCtl.timer = setTimeout(function () {
+      playbackCtl.timer = null;
+      playbackHideTick(reason);
+    }, AUTOHIDE_DELAY_MS);
+  }
+
+  function refreshPlaybackControls(reason) {
+    if (videoIsPlaying()) {
+      if (!playbackCtl.hidden) { armPlaybackHide(reason); }
+    } else {
+      showPlaybackControls(reason);
+    }
+  }
+
   function findTopLayer() {
     try { return document.querySelector('[' + TOP_LAYER_ATTR + '="1"]'); } catch (e) { return null; }
   }
@@ -1297,7 +1420,7 @@
     layer = document.createElement('div');
     layer.setAttribute(TOP_LAYER_ATTR, '1');
     layer.className = 'onlyu-top-controls';
-    layer.setAttribute('data-onlyu-top-shown', '1');
+    layer.setAttribute('data-onlyu-top-shown', playbackCtl.hidden ? '0' : '1');
     try { host.el.appendChild(layer); } catch (e) { return null; }
     topCtl.portalReason = host.reason;
     topCtl.portalParent = host.el;
@@ -1543,10 +1666,9 @@
   }
 
   function setRowVisible(show) {
-    var layer = findTopLayer();
-    if (!layer) { return; }
-    try { layer.setAttribute('data-onlyu-top-shown', show ? '1' : '0'); } catch (e) {}
-    topCtl.shown = !!show;
+    if (show) { showPlaybackControls('row'); return; }
+    cancelPlaybackHide();
+    applyPlaybackControlsHidden(true, 'row');
   }
 
   function ensurePortalStyles() {
@@ -1673,40 +1795,122 @@
   // and the press handling hang off it).
   function armLayer() {
     try {
+      var root = document.documentElement;
       var player = findPlayerContainer();
-      if (player && document.documentElement && !document.documentElement.classList.contains('html-onlyu-armed')) {
-        document.documentElement.classList.add('onlyu-controls');
-        document.documentElement.classList.add('html-onlyu-armed');
+      if (player && root) {
+        if (!root.classList.contains('html-onlyu-armed')) {
+          root.classList.add('onlyu-controls');
+          root.classList.add('html-onlyu-armed');
+        }
+        if (!root.hasAttribute(PLAYBACK_CONTROLS_ATTR)) {
+          root.setAttribute(PLAYBACK_CONTROLS_ATTR, playbackCtl.hidden ? 'hidden' : 'shown');
+        }
       }
     } catch (e) {}
+  }
+
+  function pressPoint(event) {
+    try {
+      var touch = event && event.touches && event.touches[0];
+      if (touch) { return { x: touch.clientX, y: touch.clientY }; }
+      if (event && typeof event.clientX === 'number' && typeof event.clientY === 'number') {
+        return { x: event.clientX, y: event.clientY };
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function onPlaybackPress(event) {
+    var target = event && (event.target || event.srcElement);
+    if (!isInPlayer(target)) { return; }
+    playbackCtl.pressing = true;
+    var videoTap = isVideoSurface(target);
+    var point = pressPoint(event);
+    playbackCtl.press = {
+      videoTap: videoTap, moved: false, at: Date.now(), x: point ? point.x : 0, y: point ? point.y : 0
+    };
+    // A control press shows the group immediately (control handlers still receive the press:
+    // nothing is prevented here) and holds the timer. A video/background press waits for
+    // release so a scroll/swipe that starts on the video never flashes the controls: only a
+    // short tap with little movement brings them up.
+    if (videoTap) { cancelPlaybackHide(); return; }
+    showPlaybackControls('control-press');
+  }
+
+  function onPlaybackMove(event) {
+    var press = playbackCtl.press;
+    if (!press || !press.videoTap || press.moved) { return; }
+    var point = pressPoint(event);
+    if (point && (Math.abs(point.x - press.x) > AUTOHIDE_TAP_SLOP || Math.abs(point.y - press.y) > AUTOHIDE_TAP_SLOP)) {
+      press.moved = true;
+    }
+  }
+
+  function onPlaybackRelease(event) {
+    var press = playbackCtl.press;
+    if (!playbackCtl.pressing) { return; }
+    playbackCtl.press = null;
+    playbackCtl.pressing = false;
+    var type = (event && event.type) || '';
+    var cancelled = /cancel$/.test(type);
+    if (press && press.videoTap && !press.moved && !cancelled && Date.now() - press.at <= AUTOHIDE_TAP_MAX_MS) {
+      showPlaybackControls('video-tap');
+      armPlaybackHide('video-tap');
+      return;
+    }
+    armPlaybackHide('interaction-ended');
+  }
+
+  function onPlaybackClick(event) {
+    var target = event && (event.target || event.srcElement);
+    if (!isInPlayer(target)) { return; }
+    // Keyboard / synthetic clicks do not always produce a pointerdown. A click on the video
+    // shows both groups; a click on a control keeps them up and re-arms the timer.
+    if (isVideoSurface(target)) { showPlaybackControls('video-click'); }
+    armPlaybackHide('click');
+  }
+
+  function onPlaybackPlay() {
+    if (!isMiniplayerActive()) { armPlaybackHide('playing'); }
+    setTimeout(function () { placeTopControls(false); }, 50);
+  }
+
+  function onPlaybackPause() {
+    showPlaybackControls('paused');
   }
 
   function installTopControls() {
     // Capture the first instance only (fullscreen.js loads before miniplayer.js).
     try { if (window.__onlyuTopControls && window.__onlyuTopControls.__onlyu) { return; } } catch (e) {}
     try {
-      window.__onlyuTopControls = { __onlyu: true, version: 2, place: function () { try { placeTopControls(false); } catch (e) {} }, hitTest: function () { try { hitTestTopRow('manual'); } catch (e) {} } };
+      window.__onlyuTopControls = {
+        __onlyu: true, version: 3,
+        place: function () { try { placeTopControls(false); } catch (e) {} },
+        hitTest: function () { try { hitTestTopRow('manual'); } catch (e) {} },
+        show: function () { try { showPlaybackControls('api'); } catch (e) {} },
+        hide: function () { try { cancelPlaybackHide(); applyPlaybackControlsHidden(true, 'api'); } catch (e) {} },
+        refresh: function () { try { refreshPlaybackControls('api'); } catch (e) {} }
+      };
     } catch (e) {}
     topCtl.installedAt = Date.now();
 
     // Press handling (capture, before any YouTube handler):
-    //   - press on the video surface  → hide the row for this touch: YouTube's own tap
-    //     (scrub bar / pause / skip) is untouched, and the row shows again on the next tap;
-    //   - press anywhere else in the player (a portal control, a menu, an overlay) → show it.
+    //   - any press inside the player shows both control groups;
+    //   - while the press is held the auto-hide timer is suspended (scrubbing / menus);
+    //   - on release, while playing, both groups hide again after the delay.
     var pressTypes = ['pointerdown', 'mousedown', 'touchstart'];
     for (var p = 0; p < pressTypes.length; p++) {
-      try {
-        document.addEventListener(pressTypes[p], function (event) {
-          var target = event && (event.target || event.srcElement);
-          if (!isInPlayer(target)) { return; }
-          if (isVideoSurface(target)) {
-            setRowVisible(false);
-            return;
-          }
-          setRowVisible(true);
-        }, true);
-      } catch (e) {}
+      try { document.addEventListener(pressTypes[p], onPlaybackPress, true); } catch (e) {}
     }
+    var moveTypes = ['pointermove', 'mousemove', 'touchmove'];
+    for (var m = 0; m < moveTypes.length; m++) {
+      try { document.addEventListener(moveTypes[m], onPlaybackMove, true); } catch (e) {}
+    }
+    var releaseTypes = ['pointerup', 'pointercancel', 'mouseup', 'touchend', 'touchcancel'];
+    for (var r = 0; r < releaseTypes.length; r++) {
+      try { document.addEventListener(releaseTypes[r], onPlaybackRelease, true); } catch (e) {}
+    }
+    try { document.addEventListener('click', onPlaybackClick, true); } catch (e) {}
     // Actual press diagnostics (throttled): the element the finger hit, and whether it is
     // one of the top controls. `press target=… kind=…` on a portal control confirms the
     // portal is on top; `hit=div.player-controls-background` in the hit test means it is not.
@@ -1725,9 +1929,24 @@
           ' shown=' + String(topCtl.shown));
       }, true);
     } catch (e) {}
-    try { document.addEventListener('yt-navigate-finish', function () { armLayer(); topCtl.scanned = false; placeTopControls(true); }, true); } catch (e) {}
-    try { window.addEventListener('resize', function () { placeTopControls(false); }, true); } catch (e) {}
-    try { document.addEventListener('play', function () { setTimeout(function () { placeTopControls(false); }, 50); }, true); } catch (e) {}
+    try {
+      document.addEventListener('yt-navigate-finish', function () {
+        armLayer();
+        topCtl.scanned = false;
+        placeTopControls(true);
+        refreshPlaybackControls('navigation');
+      }, true);
+    } catch (e) {}
+    try {
+      window.addEventListener('resize', function () {
+        placeTopControls(false);
+        refreshPlaybackControls('resize');
+      }, true);
+    } catch (e) {}
+    try { document.addEventListener('play', onPlaybackPlay, true); } catch (e) {}
+    try { document.addEventListener('playing', function () { armPlaybackHide('playing'); }, true); } catch (e) {}
+    try { document.addEventListener('pause', onPlaybackPause, true); } catch (e) {}
+    try { document.addEventListener('ended', onPlaybackPause, true); } catch (e) {}
     try {
       setTimeout(armLayer, 0);
       setTimeout(armLayer, 500);

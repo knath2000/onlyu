@@ -251,6 +251,27 @@ backgroundNode.className = 'player-controls-background contrast-audit-fixes';
 backgroundNode.rect = { left: 0, top: 0, width: 393, height: 300 };
 backgroundNode.parentNode = controlsContentNode;
 controlsContentNode.children.push(backgroundNode);
+// YouTube's playback chrome (pause / play / skip / scrub) lives in the same overlay content
+// layer as the background and the top bar; hiding the content hides both groups together.
+const bottomControls = new FakeNode('div');
+bottomControls.className = 'player-controls-bottom';
+bottomControls.rect = { left: 0, top: 220, width: 393, height: 80 };
+bottomControls.parentNode = controlsContentNode;
+const playButton = new FakeNode('button');
+playButton.className = 'player-play-button';
+playButton.textContent = 'Play';
+playButton.rect = { left: 170, top: 260, width: 40, height: 40 };
+playButton.parentNode = bottomControls;
+const skipButton = new FakeNode('button');
+skipButton.className = 'player-skip-button';
+skipButton.textContent = 'Skip';
+skipButton.rect = { left: 250, top: 260, width: 40, height: 40 };
+skipButton.parentNode = bottomControls;
+bottomControls.children.push(playButton, skipButton);
+const autohideMenu = new FakeNode('div');
+autohideMenu.className = 'ytp-settings-menu';
+autohideMenu.visible = false;
+controlsContentNode.children.push(bottomControls);
 // The top bar lives inside the overlay content, after the background.
 controlsContentNode.children.push(container);
 container.parentNode = controlsContentNode;
@@ -264,7 +285,7 @@ chevronButton.parentNode = controlsContentNode;
 controlsContentNode.children.push(chevronButton);
 
 // The portal is created by the script under test; these are the nodes the stub returns.
-const allNodes = [playerNode, playerContainerNode, overlayNode, controlsContentNode, container, autoplayToggle, ccButton, settingsButton, mainVideo, chevronButton];
+const allNodes = [playerNode, playerContainerNode, overlayNode, controlsContentNode, backgroundNode, bottomControls, playButton, skipButton, container, autoplayToggle, ccButton, settingsButton, mainVideo, chevronButton];
 
 const styles = [];
 const root = new FakeNode('html');
@@ -288,6 +309,9 @@ function classHas(node, token) {
   return cls.split(/\s+/).includes(token);
 }
 function queryAll(selector, scope) {
+  if (selector.includes('.ytp-popup') && selector.includes('[role="menu"]')) {
+    return autohideMenu.visible ? [autohideMenu] : [];
+  }
   if (selector === 'video') return [mainVideo];
   if (selector === '[data-onlyu-pip-button="1"]') return allButtons();
   if (selector === '*' || selector === '#movie_player *') return allNodes;
@@ -412,7 +436,7 @@ const logs = () => messages.filter((m) => m.type === 'log').map((m) => m.message
 
 // --- install -------------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.2.6'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.2.7'),
   'scriptInstalled posted'
 );
 
@@ -589,6 +613,9 @@ overlayNode.removeChild(oldContent);
 // the old content node).
 backgroundNode.parentNode = newContent;
 newContent.children.push(backgroundNode);
+bottomControls.parentNode = newContent;
+newContent.children.push(bottomControls);
+allNodes.push(newContent);
 const newTopBar = new FakeNode('div');
 newTopBar.className = 'player-controls-top';
 newTopBar.parentNode = newContent;
@@ -623,8 +650,8 @@ hiddenCC.visible = false;
 assert.equal(hiddenCC.getClientRects().length, 0, 'precondition: hidden duplicate has no client rects');
 assert.equal(hiddenCC.getAttribute('data-onlyu-top-kind'), null, 'hidden duplicate is not slotted');
 
-// --- a press on the video hides the row; a press on a portal control shows it again ------
-//    and is stopped at capture so it never reaches YouTube's overlay touch surface.
+// --- Presses show the whole controls group; control presses are still isolated -----------
+//    The timeout-driven hide is exercised in the async block after the CSS checks.
 {
   function press(type, target) {
     const ev = { type, target, stopped: false, stopPropagation() { this.stopped = true; }, preventDefault() {} };
@@ -632,11 +659,37 @@ assert.equal(hiddenCC.getAttribute('data-onlyu-top-kind'), null, 'hidden duplica
     return ev;
   }
   const portal3 = newContent.children.find((c) => c.getAttribute('data-onlyu-top-controls') === '1');
-  press('pointerdown', mainVideo);
-  assert.equal(portal3.getAttribute('data-onlyu-top-shown'), '0', 'a tap on the video hides the row (YouTube scrub bar / play / skip stays untouched)');
-  // A press on the background surface is a video tap too.
-  press('pointerdown', backgroundNode);
-  assert.equal(portal3.getAttribute('data-onlyu-top-shown'), '0', 'a tap on the player background hides the row');
+  const root = document.documentElement;
+  assert.equal(root.getAttribute('data-onlyu-playback-controls'), 'shown', 'controls start shown (paused / before the first play)');
+  // A video tap shows both groups on release (not on touch-down, so a scroll never flashes them).
+  window.__onlyuTopControls.hide();
+  assert.equal(root.getAttribute('data-onlyu-playback-controls'), 'hidden', 'precondition: controls hidden');
+  assert.equal(portal3.getAttribute('data-onlyu-top-shown'), '0', 'precondition: top row hidden');
+  fire(docListeners, 'pointerdown', mainVideo, { clientX: 100, clientY: 150 });
+  assert.equal(root.getAttribute('data-onlyu-playback-controls'), 'hidden', 'video touch-down alone does not show the controls yet');
+  fire(docListeners, 'pointerup', mainVideo, { clientX: 100, clientY: 150 });
+  assert.equal(root.getAttribute('data-onlyu-playback-controls'), 'shown', 'video tap shows the playback controls');
+  assert.equal(portal3.getAttribute('data-onlyu-top-shown'), '1', 'video tap shows the top row');
+  // A drag that starts on the video is not a tap: it must not bring the controls up.
+  window.__onlyuTopControls.hide();
+  fire(docListeners, 'pointerdown', mainVideo, { clientX: 100, clientY: 150 });
+  fire(docListeners, 'pointermove', mainVideo, { clientX: 130, clientY: 170 });
+  fire(docListeners, 'pointerup', mainVideo, { clientX: 130, clientY: 170 });
+  assert.equal(root.getAttribute('data-onlyu-playback-controls'), 'hidden', 'a swipe on the video does not show the controls');
+  assert.equal(portal3.getAttribute('data-onlyu-top-shown'), '0', 'a swipe on the video does not show the top row');
+  window.__onlyuTopControls.hide();
+  // A tap on the background surface is a video tap too.
+  fire(docListeners, 'pointerdown', backgroundNode);
+  assert.equal(root.getAttribute('data-onlyu-playback-controls'), 'hidden', 'background touch-down alone does not show the controls yet');
+  fire(docListeners, 'pointerup', backgroundNode);
+  assert.equal(root.getAttribute('data-onlyu-playback-controls'), 'shown', 'background tap shows the controls');
+  assert.equal(portal3.getAttribute('data-onlyu-top-shown'), '1', 'background tap shows the top row');
+  // A press on YouTube's bottom chrome or a portal control also shows both groups (so the
+  // top row is up whenever pause / play / skip is up) and never stops the control's handler.
+  fire(docListeners, 'pointerdown', playButton);
+  assert.equal(root.getAttribute('data-onlyu-playback-controls'), 'shown', 'play-button press keeps the controls shown');
+  assert.equal(portal3.getAttribute('data-onlyu-top-shown'), '1', 'play-button press keeps the top row shown');
+  fire(docListeners, 'pointerup', playButton);
   // The YouTube buttons carry capture-phase swallow handlers (installed by the script):
   // a press on them stops at the button itself.
   // The script installs a capture-phase swallow handler on each YouTube button it moves into
@@ -647,11 +700,18 @@ assert.equal(hiddenCC.getAttribute('data-onlyu-top-kind'), null, 'hidden duplica
   const ccPressEvent = { type: 'pointerdown', target: ccButton, stopped: false, stopPropagation() { this.stopped = true; }, preventDefault() {} };
   ccHandlers.forEach((fn) => fn(ccPressEvent));
   assert.equal(ccPressEvent.stopped, true, 'press on the slotted CC button is isolated (capture stopPropagation)');
-  press('pointerdown', ccButton);
-  assert.equal(portal3.getAttribute('data-onlyu-top-shown'), '1', 'a press on a control shows the row again');
+  fire(docListeners, 'pointerdown', ccButton);
+  assert.equal(portal3.getAttribute('data-onlyu-top-shown'), '1', 'a press on a portal control keeps the row shown');
+  fire(docListeners, 'pointerup', ccButton);
   const pipPressEvent = { type: 'pointerdown', target: buttons[0], stopped: false, stopPropagation() { this.stopped = true; }, preventDefault() {} };
   (buttons[0].listeners.pointerdown || []).forEach((fn) => fn(pipPressEvent));
   assert.equal(pipPressEvent.stopped, true, 'press on the PiP button is isolated');
+  // A press outside the player changes nothing.
+  const outside = new FakeNode('div');
+  fire(docListeners, 'pointerdown', outside);
+  assert.equal(root.getAttribute('data-onlyu-playback-controls'), 'shown', 'outside presses leave the controls alone');
+  // Clean up the timers armed by the releases above; the async block starts from a known state.
+  window.__onlyuTopControls.show();
 }
 // --- Video taps via the YouTube touch surface: a non-control element inside the content
 //     background is the video surface, a portal control is not.
@@ -659,14 +719,17 @@ assert.equal(hiddenCC.getAttribute('data-onlyu-top-kind'), null, 'hidden duplica
   const bgChild = new FakeNode('div');
   bgChild.parentNode = backgroundNode;
   backgroundNode.children.push(bgChild);
-  // isVideoSurface(bgChild) is true → the row hides for this touch. The listener stops the
-  // event object (fire() only runs capture listeners registered on document); the row hide
-  // happens in the same listener.
-  fire(docListeners, 'pointerdown', bgChild);
   const portal4 = newContent.children.find((c) => c.getAttribute('data-onlyu-top-controls') === '1');
-  assert.equal(portal4.getAttribute('data-onlyu-top-shown'), '0', 'a tap inside the player-background surface is a video tap');
+  window.__onlyuTopControls.hide();
+  fire(docListeners, 'pointerdown', bgChild);
+  fire(docListeners, 'pointerup', bgChild);
+  assert.equal(document.documentElement.getAttribute('data-onlyu-playback-controls'), 'shown', 'a tap inside the player-background surface shows the controls');
+  assert.equal(portal4.getAttribute('data-onlyu-top-shown'), '1', 'a tap inside the player-background surface shows the top row');
+  window.__onlyuTopControls.show();
   fire(docListeners, 'pointerdown', settingsButton);
-  assert.equal(portal4.getAttribute('data-onlyu-top-shown'), '1', 'a tap on a portal control shows the row');
+  assert.equal(portal4.getAttribute('data-onlyu-top-shown'), '1', 'a tap on a portal control keeps the row shown');
+  fire(docListeners, 'pointerup', settingsButton);
+  window.__onlyuTopControls.show();
 }
 
 // --- Onlyu's own controls are never shifted by the PiP spacing pass ---------------------
@@ -696,9 +759,76 @@ assert.equal(hiddenCC.getAttribute('data-onlyu-top-kind'), null, 'hidden duplica
       assert.ok(/\[data-onlyu-top-controls="1"\] > \[data-onlyu-top-kind\][^}]*pointer-events: auto !important/.test(text), 'portal controls are interactive');
       assert.ok(/player-top-controls[\s\S]*visibility: hidden/.test(text), "YouTube's own top bar is hidden while the portal owns the row");
       assert.ok(/\.player-controls-top,[\s\S]*visibility: hidden/.test(text), "YouTube's overlay top bar is hidden while the portal owns the row");
-      assert.ok(/\[data-onlyu-top-shown="0"\][\s\S]*display: none/.test(text), 'the row hides for a video tap');
+      assert.ok(/\[data-onlyu-top-shown="0"\][\s\S]*display: none/.test(text), 'the top row hides with the playback controls');
+      assert.ok(/\[data-onlyu-playback-controls="hidden"\] \.player-controls-content:has\([\s\S]*opacity: 0 !important/.test(text), 'hidden mode fades the overlay content (YouTube chrome + top row)');
+      assert.ok(/\[data-onlyu-playback-controls="hidden"\] \.player-controls-content:has\([\s\S]*pointer-events: none !important/.test(text), 'hidden mode lets taps fall through to the video');
+      assert.ok(/\[data-onlyu-playback-controls="hidden"\] \.player-controls-content:has\([\s\S]*\* \{\s*pointer-events: none !important/.test(text), 'hidden mode disables every control descendant');
     }
   }
+}
+
+// --- Auto-hide state machine (real timers, ~1.2 s per hide window) ----------------------
+{
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const root = document.documentElement;
+  const shownBoth = (label) => {
+    assert.equal(root.getAttribute('data-onlyu-playback-controls'), 'shown', label + ': playback controls shown');
+    assert.equal(portalNode().getAttribute('data-onlyu-top-shown'), '1', label + ': top row shown');
+  };
+  const hiddenBoth = (label) => {
+    assert.equal(root.getAttribute('data-onlyu-playback-controls'), 'hidden', label + ': playback controls hidden');
+    assert.equal(portalNode().getAttribute('data-onlyu-top-shown'), '0', label + ': top row hidden');
+  };
+
+  // Playing with the controls up: both hide together after the ~1.2 s window.
+  mainVideo.paused = false;
+  window.__onlyuTopControls.show();
+  fire(docListeners, 'play', mainVideo);
+  await wait(1350);
+  hiddenBoth('after play');
+
+  // A tap on the playing video brings both groups up on release and re-arms the timer.
+  fire(docListeners, 'pointerdown', mainVideo, { clientX: 100, clientY: 150 });
+  hiddenBoth('video touch-down while hidden');
+  fire(docListeners, 'pointerup', mainVideo, { clientX: 100, clientY: 150 });
+  shownBoth('video tap while hidden');
+  await wait(1350);
+  hiddenBoth('after the post-tap delay');
+
+  // Paused keeps both groups up (no timer) until playback resumes.
+  mainVideo.paused = true;
+  fire(docListeners, 'pause', mainVideo);
+  shownBoth('paused');
+  await wait(1350);
+  shownBoth('still paused after the delay');
+  mainVideo.paused = false;
+  fire(docListeners, 'play', mainVideo);
+  await wait(1350);
+  hiddenBoth('after resuming playback');
+
+  // An open settings menu suspends the hide; the retry hides once it closes.
+  window.__onlyuTopControls.show();
+  fire(docListeners, 'play', mainVideo);
+  autohideMenu.visible = true;
+  await wait(1350);
+  shownBoth('settings menu open');
+  autohideMenu.visible = false;
+  await wait(450);
+  hiddenBoth('after the settings menu closes');
+
+  // Holding a control (for example scrubbing) suspends the hide; release re-arms it.
+  window.__onlyuTopControls.show();
+  fire(docListeners, 'play', mainVideo);
+  fire(docListeners, 'pointerdown', playButton);
+  await wait(1350);
+  shownBoth('control held down');
+  fire(docListeners, 'pointerup', playButton);
+  await wait(1350);
+  hiddenBoth('after releasing the control');
+
+  // The controller logs the transitions for device diagnostics.
+  assert.ok(logs().some((m) => /playback controls auto-hidden/.test(m)), 'auto-hide is logged');
+  assert.ok(logs().some((m) => /playback controls shown/.test(m)), 'show is logged');
 }
 
 console.log('fullscreen.js harness: all checks passed');

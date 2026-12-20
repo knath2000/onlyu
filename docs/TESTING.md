@@ -119,12 +119,14 @@ Sleep timer rows 5.14–5.16 are implemented in the Phase 5 follow-up; the queue
 
 ## 8. Miniplayer & top-controls portal — Stage 2 dual-webview (v0.9.9, build 32) — ✅ confirmed on device
 
-Use a normal long-form video (not a Short, not made-for-kids). The build 27 top-controls portal checks (8.0–8.1) remain valid inside the watch web view. **The full Stage 2 flow was confirmed working on the phone by the user on 2026-12-20 (build 32).**
+Use a normal long-form video (not a Short, not made-for-kids). The build 27 top-controls portal checks remain valid inside the watch web view. **The full Stage 2 flow was confirmed working on the phone by the user on 2026-12-20 (build 32).** `fullscreen.js` v0.2.7 (controls auto-hide, rows 8.0–8.0c) was installed on the phone and accepted by the user on 2026-12-20.
 
 | # | Step | Expected |
 | --- | --- | --- |
-| 8.0 | With a video playing (embedded player, not the Safari fullscreen player), tap CC, settings gear, autoplay toggle and the PiP button | Each runs its own action (captions toggle, quality menu, autoplay toggle, PiP) and the player's scrub bar / pause / skip overlay does NOT appear; a tap on the video itself still shows the scrub bar as before |
-| 8.1 | Look at the top row of the player | The chevron (round, translucent) sits at the top-left; autoplay, CC, settings and the PiP button are visible next to it, none covered or shifted (`PiP spacing: shifted control … chevron` must not appear); Diagnostics `hit test (placed)` shows `hit=self` for each |
+| 8.0 | With a video playing (embedded player, not the Safari fullscreen player), leave it untouched | Pause / play / skip / scrub and the top row (chevron, autoplay, CC, settings, PiP) are hidden; a short tap anywhere on the video brings both groups up together and both disappear again after about a second; tapping again while they are up restarts the delay; a swipe that starts on the video scrolls without flashing the controls |
+| 8.0b | Pause the video, then wait without touching it; resume playback | While paused both groups stay visible (no auto-hide); pressing play resumes playback and both groups hide about a second later |
+| 8.0c | Tap the top row, then tap CC, settings gear, autoplay toggle and the PiP button while playing | Each runs its own action (captions toggle, quality menu, autoplay toggle, PiP) with the top row still up; an open settings menu keeps both groups visible until it is dismissed, then they auto-hide; a press-hold on the scrubber keeps them up until release |
+| 8.1 | While the controls are shown, look at the top row of the player | The chevron (round, translucent) sits at the top-left; autoplay, CC, settings and the PiP button are visible next to it, none covered or shifted (`PiP spacing: shifted control … chevron` must not appear); Diagnostics `hit test (placed)` shows `hit=self` for each |
 | 8.2 | Open a video from the home feed | The video opens full-screen in the **watch web view** over the home feed; diagnostics logs `browse tap → openWatch <id>` (queue-bridge), `open <id> (browse-tap)`, and the watch web view loads `/watch?v=<id>`; the home page is not navigated or reloaded |
 | 8.3 | Tap the chevron | The watch web view shrinks into the bottom-right card (about 58% of screen width, capped at 300 pt, 16:9, rounded corners) over the home page — the home feed is revealed underneath at the same scroll position with no reload; playback never stops; diagnostics logs `chevron tapped (click|touchend)`, `entered miniplayer`, `card active`, `miniplayer card frame WxH`; the chevron hides |
 | 8.3b | Scroll the home feed while the card is up | The card stays pinned bottom-right over home and keeps playing; the home DOM/scroll are untouched (browse web view never navigated) |
@@ -136,7 +138,7 @@ Use a normal long-form video (not a Short, not made-for-kids). The build 27 top-
 | 8.8 | In full-screen watch, tap a related video | It plays inside the same watch web view (`/watch?v=…`); minimizing from it still works as in 8.3 |
 | 8.9 | Swipe down on the video, on comments, and on the feed | Nothing minimises; scrolling and double-tap seek behave as before |
 | 8.10 | With the card open: rotate, background the app for 30 s, enter PiP if possible | Card re-anchors (frame recalculated on layout), audio continues, no crash |
-| 8.11 | Diagnostics | `miniplayer v0.6.1`, `watch-router v0.1.0`, `fullscreen v0.2.6` installed (install counts double because both web views inject the scripts); logs include `browse tap → openWatch …`, `open … (browse-tap)`, `miniplayer card frame WxH`, `expanded watch view (miniplayer-expand)`, `dismissed (… )`; top-control portal logs as in 8.0–8.1 |
+| 8.11 | Diagnostics | `miniplayer v0.6.1`, `watch-router v0.1.0`, `fullscreen v0.2.7` installed (install counts double because both web views inject the scripts); logs include `browse tap → openWatch …`, `open … (browse-tap)`, `miniplayer card frame WxH`, `expanded watch view (miniplayer-expand)`, `dismissed (… )`; top-control portal logs as in 8.0–8.1 |
 
 **Historical (v0.9.5–v0.9.8, superseded):** single-webview attempts to navigate back to home on
 minimize are documented in PLAN.md "Why not single-webview" — they failed because YouTube's SPA
