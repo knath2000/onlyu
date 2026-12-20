@@ -15,7 +15,7 @@ Onlyu does not rebuild YouTube. It wraps YouTube's own mobile web client (`m.you
 | 2 | Ad blocking | ✅ done (v0.3.1, confirmed on device; header below status bar) |
 | 3 | Background play | 🟡 v0.4.10 installed on the iPhone — background task now held ~28 s so background audio is established (fixes silent playback after swipe-up); Dynamic Island pause/return state unchanged; verification pending |
 | 4 | Fullscreen & Picture-in-Picture | 🟡 v0.5.3 installed on the iPhone — fullscreen PiP confirmed; standard-player PiP button now measures its rect and shifts any overlapping left-hand control (the autoplay toggle) left with CSS `translate` so autoplay — PiP — CC stay clearly spaced; verification pending |
-| 5 | Queue & sleep timer | ⬜ |
+| 5 | Queue & sleep timer | 🟡 v0.6.0 (build 20) installed — queue core done: "Play next in queue" / "Play last in queue" at the top of YouTube's three-dot video menu (Shorts ignored), native queue panel + pill, drag reorder/remove, tap-to-play, auto-advance, repeat/shuffle, persistence; sleep timer still to come |
 | 6 | Hardening & diagnostics | ⬜ |
 
 ## How it works
@@ -69,13 +69,13 @@ Onlyu/
   App/                     App entry point, audio session, BrowserModel, root view
   Web/                     WKWebView configuration, script loader, content-rule loader, browser controller
   Bridge/                  Typed bridge messages + weak script-message handler
-  Features/                Diagnostics store/view (queue store, sleep timer in Phase 5+)
+  Features/                Diagnostics store/view, QueueStore + QueueView (queue panel/pill); SleepTimer to come
   Support/                 os_log categories, app version info
   Scripts/                 Injected user scripts (bundled resources)
   Resources/               Content-blocker rules (adblock-rules.json)
   Assets.xcassets/         App icon and accent colour
 Config/Info.plist          Partial plist merged with generated keys (UIBackgroundModes, etc.)
-scripts/                   build.sh, run-device.sh, test-scripts.sh, tests/adblock.test.mjs, tests/background.test.mjs
+scripts/                   build.sh, run-device.sh, test-scripts.sh, tests/*.test.mjs (adblock, background, fullscreen, ui-cleanup, queue-bridge)
 docs/                      Plan and design documents
 ```
 

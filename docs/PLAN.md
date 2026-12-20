@@ -172,17 +172,20 @@ Device verification still required:
 
 **Exit criteria:** `TESTING.md` §4 passes: PiP from watch page, PiP while backgrounded, AirPlay route picker in fullscreen player, exit returns to a working page.
 
-### Phase 5 — Queue & sleep timer
+### Phase 5 — Queue & sleep timer 🟡 (queue core in v0.6.0, build 20; sleep timer pending)
 
-- [ ] `QueueStore` (JSON at `Application Support/Onlyu/queue.json`; add/remove/reorder/clear; `next(after:)`)
-- [ ] `queue-bridge.js`: video event tracking, `ended` + `navigation` messages, `window.__onlyuQueue.playVideoById/pause/play/seekTo/setRate`, top-frame only
-- [ ] Native queue sheet: list, reorder, remove, tap to play, "Clear"; presentation as a compact sheet from a small button (the only new UI in v1)
-- [ ] "Add to queue" entry: inject into YouTube's three-dot menu via a bridge/context approach, or a native share-sheet/share-extension-free alternative: a "Paste link → add to queue" row in the queue sheet (pick whichever is less brittle on device first)
-- [ ] Auto-advance on `ended` when native queue is non-empty; never fight YouTube's own playlist/autoplay when the native queue is empty
-- [ ] `SleepTimer`: 5/10/15/30/45/60 min and "end of video"; pauses via page JS; cancel from queue/settings sheet
-- [ ] Persist queue across launches and across sign-in changes
+- [x] `QueueStore` (JSON at `Application Support/Onlyu/queue.json`; add/remove/reorder/clear; `advanceAfterEnded(videoId:)`; repeat/shuffle; seeds the playing video as current item)
+- [x] `queue-bridge.js` v0.2.0: top-frame-only, Shorts ignored; injects "Play next in queue" / "Play last in queue" as the first two rows of YouTube's three-dot video menu (new `yt-list-view-model` + old `.bottom-sheet-media-menu-item` + watch action-bar `toggleable-list-item-view-model` styles), relaxes the sheet wrapper `max-height` to `none` so it grows without clipping, closes the sheet via the scrim; main-player event tracking (`playing`/`paused`/`ended`/`ratechange`/`timeupdate`/`videoChanged`, throttle 5 s), hash-ignoring SPA navigation tracking, `window.__onlyuQueue.playVideoById/pause/play/seekTo/setRate/getState/sweep`; hover-preview players ignored via the `sticky-player` container check. Live-verified against m.youtube.com (Edge + CDP): both menu styles, sheet expansion, click→scrim close, SPA navigation via synthetic watch anchor, transport controls
+- [x] `BridgeMessage`: `.queue(QueueCommand)` with `QueueVideoInfo { videoId, title, channel, duration, thumbnailURL }`; `BrowserController` routes `.queue` → `onQueueAdd`, `.player` → `onPlayerEvent`, and exposes `playVideo(id:)`, `pausePlayback()`, `resumePlayback()`, `seekPlayback(to:)`, `setPlaybackRate(_:)`; `DiagnosticsStore` logs queue commands
+- [x] Native queue sheet (`Features/QueueView.swift`): dark large sheet with drag handle, `Queue • n/total` + X, repeat/shuffle + ⋮ "Clear queue"; rows with ≡ drag-reorder, 16:9 thumbnail + duration badge (gold ring + waveform badge on the current row), 2-line title, channel, trailing ⋮ ("Play now"/"Replay", "Remove from queue"); tap a row plays it. Compact `QueuePillView` (`Queue • n/total`, bottom padding 66) appears above YouTube's tab bar while the queue is non-empty and the sheet is closed
+- [x] "Add to queue" entry points: YouTube Premium's own labels in the three-dot menu on home lockups, search rows, related videos and the watch action bar ("Play next in queue" / "Play last in queue"); Shorts skipped by design
+- [x] Auto-advance on `ended` when the ended video is the queue's current item; never fights YouTube's playlist/autoplay when the native queue is empty or the user wandered to unrelated videos; queue clears when exhausted
+- [x] Persist queue (items, order, current item, repeat, shuffle) across launches
+- [x] Node harness `scripts/tests/queue-bridge.test.mjs` (fake DOM; menu context/metadata extraction, new + old + action-bar injection, `max-height: none`, marker/TTL/non-video sheet rejection, click → `queue` message + scrim close, preview-player isolation, events, playback + navigation API, passive sub-frames/hosts), added to `scripts/test-scripts.sh`
+- [ ] `SleepTimer`: 5/10/15/30/45/60 min and "end of video"; pauses via page JS; cancel from queue/settings sheet — **not yet implemented (next Phase 5 step)**
+- [ ] Confirm the queue flow on device (`TESTING.md` §5 rows 5.1–5.13)
 
-**Exit criteria:** `TESTING.md` §5 passes.
+**Exit criteria:** `TESTING.md` §5 passes (rows 5.14–5.16 included once the sleep timer lands).
 
 ### Phase 6 — Hardening, diagnostics & polish
 

@@ -1,15 +1,21 @@
 import Combine
 import Foundation
 
-/// Owns the long-lived objects for the single browser scene: the web view controller
-/// and its diagnostics store. Created once by `ContentView`.
+/// Owns the long-lived objects for the single browser scene: the web view controller,
+/// its diagnostics store and the native queue. Created once by `ContentView`.
 @MainActor
 final class BrowserModel: ObservableObject {
     let diagnostics: DiagnosticsStore
     let browser: BrowserController
+    let queue = QueueStore()
 
     /// Presented by the hidden three-finger double tap (docs/SETUP.md).
     @Published var isDiagnosticsPresented = false
+    /// Presented by the queue pill / queue actions; drives `QueuePanelView` (Phase 5).
+    @Published var isQueuePresented = false
+
+    /// Guards against a duplicated `ended` event advancing the queue twice.
+    private var lastEndedVideoId: String?
 
     init() {
         let diagnostics = DiagnosticsStore()
@@ -18,9 +24,83 @@ final class BrowserModel: ObservableObject {
         browser.onHiddenDiagnosticsGesture = { [weak self] in
             self?.isDiagnosticsPresented = true
         }
+        browser.onQueueAdd = { [weak self] command in
+            self?.handleQueueAdd(command)
+        }
+        browser.onPlayerEvent = { [weak self] event in
+            self?.handlePlayerEvent(event)
+        }
     }
 
     func reload() {
         browser.webView.reload()
+    }
+
+    // MARK: Queue (Phase 5)
+
+    private func handleQueueAdd(_ command: QueueCommand) {
+        let video = QueueVideo(command.video)
+        let nowPlaying = command.nowPlaying.map(QueueVideo.init)
+        let placement: QueueStore.Placement = command.action == .addNext ? .next : .last
+        let result = queue.add(video, placement: placement, nowPlaying: nowPlaying)
+        diagnostics.appendLog(
+            script: "queue",
+            level: "info",
+            message: "\(command.action.rawValue) \"\(result.item.title)\" → \(queue.positionText)"
+        )
+        if result.startPlayback {
+            // Queue was empty and nothing was playing: start the first item right away.
+            browser.playVideo(id: result.item.videoId)
+        }
+    }
+
+    private func handlePlayerEvent(_ event: PlayerEvent) {
+        let videoId = event.videoId?.isEmpty == false ? event.videoId : nil
+
+        switch event.event {
+        case "ended":
+            handleEnded(videoId: videoId)
+        case "playing", "videoChanged":
+            if let videoId, queue.isActive {
+                queue.syncCurrent(videoId: videoId)
+            }
+            lastEndedVideoId = nil
+        default:
+            break
+        }
+    }
+
+    private func handleEnded(videoId: String?) {
+        guard queue.isActive, let current = queue.currentItem else { return }
+        // Only advance when the video that ended is the queue's current item. If the user
+        // wandered off to YouTube's own autoplay/recommendations, leave them alone.
+        if let videoId, videoId != current.videoId { return }
+        if let videoId, videoId == lastEndedVideoId { return }
+
+        lastEndedVideoId = current.videoId
+        if let next = queue.advanceAfterEnded(videoId: current.videoId) {
+            diagnostics.appendLog(
+                script: "queue",
+                level: "info",
+                message: "auto-advance → \"\(next.title)\" (\(queue.positionText))"
+            )
+            browser.playVideo(id: next.videoId)
+        } else {
+            // Queue exhausted: clear it and let YouTube's own autoplay continue.
+            diagnostics.appendLog(script: "queue", level: "info", message: "queue finished")
+            queue.clear()
+        }
+    }
+
+    /// Taps a row in the queue panel: make it current and start it in the web player.
+    func playQueueItem(_ item: QueueItem) {
+        queue.play(itemID: item.id)
+        browser.playVideo(id: item.videoId)
+        isQueuePresented = false
+    }
+
+    func clearQueue() {
+        queue.clear()
+        lastEndedVideoId = nil
     }
 }

@@ -17,6 +17,12 @@ final class BrowserController: NSObject {
 
     /// Set by `BrowserModel`: presents the hidden diagnostics sheet.
     var onHiddenDiagnosticsGesture: (() -> Void)?
+    /// Set by `BrowserModel`: a player event (`playing`, `paused`, `ended`, `videoChanged`, …)
+    /// was reported by `queue-bridge.js`.
+    var onPlayerEvent: ((PlayerEvent) -> Void)?
+    /// Set by `BrowserModel`: the user tapped "Play next in queue" / "Play last in queue" in
+    /// YouTube's three-dot video menu.
+    var onQueueAdd: ((QueueCommand) -> Void)?
 
     private let diagnostics: DiagnosticsStore
     private let backgroundKeeper: BackgroundPlaybackKeeper
@@ -158,6 +164,80 @@ extension BrowserController: WKScriptMessageHandler {
             return
         }
         diagnostics.record(bridgeMessage)
+
+        switch bridgeMessage {
+        case let .queue(command) where !command.video.videoId.isEmpty:
+            onQueueAdd?(command)
+        case let .player(event):
+            onPlayerEvent?(event)
+        default:
+            break
+        }
+    }
+}
+
+// MARK: - Queue commands (native → page)
+
+extension BrowserController {
+    /// YouTube video ids are 11 characters of `[A-Za-z0-9_-]`; accept a slightly wider range
+    /// so future formats do not break, but never interpolate anything else into JS.
+    static func isValidVideoId(_ id: String) -> Bool {
+        guard (6...20).contains(id.count) else { return false }
+        return id.unicodeScalars.allSatisfy { scalar in
+            switch scalar {
+            case "A"..."Z", "a"..."z", "0"..."9", "_", "-": return true
+            default: return false
+            }
+        }
+    }
+
+    private static func jsString(_ value: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
+              let array = String(data: data, encoding: .utf8) else { return "\"\"" }
+        // JSONSerialization returns `["…"]`; strip the surrounding brackets.
+        return String(array.dropFirst().dropLast())
+    }
+
+    private func evaluateQueue(_ expression: String, label: String) {
+        webView.evaluateJavaScript(expression) { _, error in
+            if let error {
+                Log.queue.error("\(label, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// Starts playing a queue item. Returns false (and does nothing) for an invalid id or
+    /// when `queue-bridge.js` is not present in the page.
+    @discardableResult
+    func playVideo(id: String) -> Bool {
+        guard Self.isValidVideoId(id) else {
+            Log.queue.error("refused to play invalid video id")
+            return false
+        }
+        diagnostics.appendLog(script: "queue", level: "info", message: "play \(id)")
+        evaluateQueue(
+            "window.__onlyuQueue && window.__onlyuQueue.playVideoById(\(Self.jsString(id)))",
+            label: "playVideo"
+        )
+        return true
+    }
+
+    func pausePlayback() {
+        evaluateQueue("window.__onlyuQueue && window.__onlyuQueue.pause()", label: "pause")
+    }
+
+    func resumePlayback() {
+        evaluateQueue("window.__onlyuQueue && window.__onlyuQueue.play()", label: "play")
+    }
+
+    func seekPlayback(to seconds: Double) {
+        guard seconds.isFinite, seconds >= 0 else { return }
+        evaluateQueue("window.__onlyuQueue && window.__onlyuQueue.seekTo(\(seconds))", label: "seek")
+    }
+
+    func setPlaybackRate(_ rate: Double) {
+        guard rate.isFinite, (0.25...4).contains(rate) else { return }
+        evaluateQueue("window.__onlyuQueue && window.__onlyuQueue.setRate(\(rate))", label: "setRate")
     }
 }
 

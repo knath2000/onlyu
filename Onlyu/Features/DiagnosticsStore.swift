@@ -68,6 +68,9 @@ final class DiagnosticsStore: ObservableObject {
         case let .player(event):
             Log.log(script: "queue", level: "debug", message: "player \(event.event) video=\(event.videoId ?? "-")")
 
+        case let .queue(command):
+            Log.log(script: "queue", level: "info", message: "queue \(command.action.rawValue) video=\(command.video.videoId)")
+
         case let .stats(newStats):
             stats[newStats.script] = newStats
             Log.log(

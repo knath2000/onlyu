@@ -10,6 +10,7 @@ enum BridgeMessage: Equatable {
     case log(script: String, level: String, message: String)
     case navigation(url: String)
     case player(PlayerEvent)
+    case queue(QueueCommand)
     case stats(ScriptStats)
     case unknown(type: String)
 
@@ -36,6 +37,8 @@ enum BridgeMessage: Equatable {
             self = .navigation(url: dictionary["url"] as? String ?? "")
         case "player":
             self = .player(PlayerEvent(dictionary: dictionary))
+        case "queue":
+            self = .queue(QueueCommand(dictionary: dictionary))
         case "stats":
             self = .stats(ScriptStats(dictionary: dictionary))
         default:
@@ -60,6 +63,51 @@ struct PlayerEvent: Equatable {
         currentTime = (dictionary["currentTime"] as? NSNumber)?.doubleValue
         duration = (dictionary["duration"] as? NSNumber)?.doubleValue
         rate = (dictionary["rate"] as? NSNumber)?.doubleValue
+    }
+}
+
+/// Video metadata reported by `queue-bridge.js` for a three-dot menu action or the
+/// currently playing video.
+struct QueueVideoInfo: Equatable {
+    var videoId: String
+    var title: String?
+    var channel: String?
+    var duration: Double?
+    var thumbnailURL: String?
+
+    init(videoId: String, title: String? = nil, channel: String? = nil, duration: Double? = nil, thumbnailURL: String? = nil) {
+        self.videoId = videoId
+        self.title = title
+        self.channel = channel
+        self.duration = duration
+        self.thumbnailURL = thumbnailURL
+    }
+
+    init?(dictionary: [String: Any]?) {
+        guard let dictionary, let id = dictionary["videoId"] as? String, !id.isEmpty else { return nil }
+        videoId = id
+        title = dictionary["title"] as? String
+        channel = dictionary["channel"] as? String
+        duration = (dictionary["duration"] as? NSNumber)?.doubleValue
+        thumbnailURL = dictionary["thumbnailURL"] as? String
+    }
+}
+
+/// "Play next in queue" / "Play last in queue" pressed in YouTube's three-dot video menu.
+struct QueueCommand: Equatable {
+    enum Action: String {
+        case addNext
+        case addLast
+    }
+
+    var action: Action
+    var video: QueueVideoInfo
+    var nowPlaying: QueueVideoInfo?
+
+    init(dictionary: [String: Any]) {
+        action = Action(rawValue: dictionary["action"] as? String ?? "") ?? .addLast
+        video = QueueVideoInfo(dictionary: dictionary["video"] as? [String: Any]) ?? QueueVideoInfo(videoId: "")
+        nowPlaying = QueueVideoInfo(dictionary: dictionary["nowPlaying"] as? [String: Any])
     }
 }
 

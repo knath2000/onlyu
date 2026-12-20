@@ -79,18 +79,26 @@ Test-set note: keep a stable list of at least five videos that normally show a p
 
 ## 5. Queue & sleep timer (Phase 5)
 
+Sleep timer rows 5.14–5.16 are implemented in the Phase 5 follow-up; the queue core rows 5.1–5.13 are in v0.6.0 (build 20).
+
 | ID | Steps | Expected |
 | --- | --- | --- |
-| 5.1 | Add three different videos to the queue (via the chosen add flow) | Queue sheet lists them in order with titles, in the order added |
-| 5.2 | Reorder and remove one item in the sheet | Order updates; removed item is gone on relaunch |
-| 5.3 | Play the first queued item through to the end | Next item starts automatically within a few seconds; plays with audio |
-| 5.4 | While a queued item is playing, skip to the next from the queue sheet | Current item stops; next starts; no double audio |
-| 5.5 | With the native queue empty, let a normal video end | YouTube's own autoplay/playlist behaviour is unchanged (we do not interfere) |
-| 5.6 | Play a YouTube playlist and let it auto-advance | Playlist advances normally; native queue stays untouched |
-| 5.7 | Force-quit and relaunch after 5.1 | Queue persists |
-| 5.8 | Start sleep timer for 5 minutes; background the app | Audio stops at ~5 minutes; no crash; lock-screen state shows paused |
-| 5.9 | Start sleep timer "end of video" on a video with ~1 minute left | Stops at the end; next video does not start from the native queue |
-| 5.10 | Cancel a running sleep timer | Playback continues past the original deadline |
+| 5.1 | On the home feed, tap ⋮ ("More actions") on a video | YouTube's bottom sheet opens with **"Play next in queue"** then **"Play last in queue"** as its first two rows (queue-style icons, same row height/style as YouTube's own rows), followed by YouTube's original rows (Save to Watch Later / Save to playlist / Share when signed out); the sheet is fully visible, not clipped; diagnostics logs `queue actions injected (list) for <id> …` |
+| 5.2 | Tap ⋮ on a related video on a watch page ("Action menu") | Same two queue rows at the top, matching the related-row bottom-sheet style, sheet grows upward without clipping; tapping a queue row closes the sheet |
+| 5.3 | With a video playing, tap ⋮ → "Play last in queue" on two different feed/related videos | The playing video is seeded as the current item; both videos appear below it in the order added; the queue pill appears above YouTube's tab bar reading `Queue • 1/3` (the number grows as items are added: `1/3` → `1/4`); diagnostics logs `queued (addLast): <id> "<title>"` |
+| 5.4 | Add a video with "Play next in queue" while others are already queued/waiting | The new video is placed immediately after the current item (before previously appended items); re-adding a video already in the queue moves it instead of duplicating it |
+| 5.5 | On the home feed with nothing playing, tap ⋮ → "Play next in queue" / "Play last in queue" | Video is added as the current item, starts playing in the watch page and the pill appears reading `Queue • 1/1` |
+| 5.6 | Tap the queue pill | Queue sheet slides up (dark #0F0F0F): drag handle, header `Queue` + `• n/total`, X close, repeat + shuffle icons (left) and ⋮ menu with "Clear queue" (right); list rows show a ≡ drag handle, 16:9 thumbnail with duration badge, 2-line title, channel, trailing ⋮; the current row has a gold thumbnail ring and a gold waveform badge instead of the duration; the pill hides while the sheet is open and returns on close |
+| 5.7 | Drag a non-current row by its ≡ handle onto another upcoming row | Order updates to the dropped position; the current (playing) row never moves and upcoming rows cannot be moved above it; the new order persists after relaunch |
+| 5.8 | Tap a row's ⋮ → "Remove from queue" | Row disappears; the header count updates; the removed item stays gone after relaunch; the current row's menu only offers Play now/Replay (no Remove) |
+| 5.9 | Tap a queued row (not the current one) | Sheet closes; that video becomes the current item (gold ring, `Queue • n/total` advances) and starts playing in the page; no double audio |
+| 5.10 | Play a queued item through to its natural end | The next item starts automatically within a few seconds with audio; current marker and pill count advance; diagnostics logs `auto-advance → "<title>" (n/total)`; when the last item ends the queue clears and YouTube's own autoplay continues (`queue finished`) |
+| 5.11 | With repeat on, let the last item end; with shuffle on, let items end | Repeat wraps to the first item; shuffle picks a random upcoming item (and wraps when repeat is also on); toggling repeat/shuffle is reflected by the icon colour (white = on) and persists |
+| 5.12 | With the native queue empty, let a normal video end; play a YouTube playlist | Nothing native interferes: YouTube's own autoplay/playlist advances exactly as before; if you navigate to unrelated videos while a queue is active, their `ended` events are ignored |
+| 5.13 | Force-quit and relaunch after 5.3/5.7/5.8 | Queue items, order, current item, repeat and shuffle are restored from `Application Support/Onlyu/queue.json`; the pill reappears |
+| 5.14 | Sleep timer (queue sheet/controls, Phase 5 follow-up): 5 min | Audio stops at ~5 minutes; no crash; lock-screen state shows paused |
+| 5.15 | Sleep timer "end of video" on a video with ~1 minute left | Stops at the end; next video does not start from the native queue |
+| 5.16 | Cancel a running sleep timer | Playback continues past the original deadline |
 
 ## 6. Stability & polish (Phase 6)
 

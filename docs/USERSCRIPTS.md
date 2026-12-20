@@ -304,34 +304,75 @@ Settings come from a `window.__onlyuSettings` object injected by Swift (or read 
 
 ## 5. `queue-bridge.js` — injected at document end, all frames
 
-Goal: tell the native side what is playing and when a video ends, so `QueueStore` can advance, and expose small helpers for the queue UI.
+Goal: put YouTube Premium's two queue actions at the top of every video's three-dot menu, tell the native side what is playing / when a video ends, and expose the small helper API the native queue drives. **Shorts are ignored entirely** (no Shorts-specific code or selectors). **v0.2.0**, app v0.6.0 (build 20).
 
-### 5.1 What it does
+Only the top frame on a YouTube host (`youtube.com`, `youtube-nocookie.com`, `youtu.be`) is active; sub-frames and other hosts (Google sign-in, etc.) post only `scriptInstalled` and set `window.__onlyuQueue = { version, passive: true }`.
 
-- Track the main video element (`video.html5-main-video` or first `video`). Attach listeners (once per element, via a `WeakSet`): `play`, `playing`, `pause`, `ended`, `ratechange`, `timeupdate` (throttled to one message per 5 s), `loadedmetadata`.
-- On `ended`: post `{ type: "player", event: "ended", videoId }`. Extract `videoId` from `location.href` (`v=` parameter) or the player element's `getVideoData().video_id` when available.
-- On `yt-navigate-finish` / `yt-page-data-updated` (document-level events YouTube fires on SPA navigation): post `{ type: "navigation", url: location.href }` and a fresh `player` state message. Title: `document.title` (strip " - YouTube").
-- Expose helpers for native calls:
-  ```js
-  window.__onlyuQueue = {
-    version: "0.1.0",
-    playVideoById: function (id) { /* movie_player.loadVideoByPlayerVars({videoId:id}) or location.href = watch URL */ },
-    pause: function () { ... }, play: function () { ... },
-    seekTo: function (s) { ... }, setRate: function (r) { ... }
-  };
-  ```
-  Prefer `document.querySelector("#movie_player").loadVideoByPlayerVars({ videoId: id })`; fall back to `location.href = "https://m.youtube.com/watch?v=" + id`.
+### 5.1 Queue actions in the three-dot video menu
 
-### 5.2 Interaction with YouTube playlists/autoplay
+Mirrors the YouTube Premium mobile app: tapping ⋮ on a video opens the bottom sheet, whose **first two rows** are now **"Play next in queue"** (`playlist_play` icon) and **"Play last in queue"** (`playlist_add` icon), followed by YouTube's own rows.
 
-- If the user has not enqueued anything natively, native ignores `ended` and lets YouTube autoplay as normal.
-- If the native queue is non-empty, native calls `playVideoById` with the next item on `ended`. If the user is in a YouTube playlist and uses its own queue, leave it alone.
+- **Context capture** — a capture-phase document `click` listener watches `button[aria-label="More actions" | "Action menu"]`. The video is resolved from the nearest renderer ancestor (see table) or, for the watch page action bar (`yt-compactify-video-action-bar-view-model` / `ytm-slim-video-metadata-section-renderer`), from the currently playing video. Context is kept for 15 s (`MENU_CONTEXT_TTL_MS`) and cleared after a queue action.
+- **Sheet detection** — open wrapper: `.ytSpecBottomSheetLayoutContentWrapper`, `ytm-menu-popup-renderer` or `tp-yt-paper-dialog` (visible). Inside it:
+  - *New list style*: `yt-list-view-model[role="menu"]` → rows are `yt-list-item-view-model` (sometimes wrapped in `toggleable-list-item-view-model`; the wrapper is unwrapped so the injected row is a plain `yt-list-item-view-model`). Clickable `button/a[role="menuitem"]`; title `span.ytListItemViewModelTitle`; leading `c3-icon svg`.
+  - *Old bottom-sheet style* (related rows): `.bottom-sheet-media-menu-item` > `ytm-menu-navigation-item-renderer` > `ytm-menu-item` > `button.menu-item-button` (icon + `span.ytAttributedStringHost`).
+- **Marker check** — a sheet is enhanced only when a fresh context exists **and** at least one non-Onlyu row's label is a video-menu marker: `save to watch later`, `save to playlist`, `download video`, `not interested`, `remove from queue`, `don't recommend channel`, `report`, `save`, `share`. Playlist pickers, share sheets and description sheets are left untouched (and any stale Onlyu rows are removed).
+- **Injection** — clones a YouTube row (so styling/height/ripple match), tags it `data-onlyu-queue-action="next" | "last"`, replaces `<a>` with `<button type="button" role="menuitem">` (`ytButtonOrAnchorAnchor` class swapped for `ytButtonOrAnchorButton` so a signed-out anchor template can never navigate), sets the title text and replaces the SVG `<path d>` with the Material `playlist_play` / `playlist_add` path. Both rows are inserted before the first original row (next, then last).
+- **Sheet height** — YouTube sets an inline `max-height` on the wrapper sized to its own row count, which clipped the injected rows. `enhanceEntry` sets `wrapper.style.maxHeight = 'none'` (and on the list element) so the sheet grows upward; verified live on m.youtube.com (host stays pinned to the bottom).
+- **Re-render safety** — runs from a `MutationObserver` (60 ms debounce) and a 300 ms `setInterval` sweep; never duplicates rows (checks the first two children and the wrapper's `data-onlyu-queue-for` video id).
+- **Tap** — the injected button's capture click handler stops propagation, posts `{ type: "queue", action: "addNext" | "addLast", video, nowPlaying }`, logs `queued (addNext|addLast): <id> "<title>"`, clears the context and closes the sheet by clicking the visible `ytw-scrim` (fallback `.ytSpecBottomSheetLayoutScrim`, `tp-yt-iron-overlay-backdrop`, `[class*="BottomSheetLayoutScrim"]`).
 
-### 5.3 Failure modes / verification
+DOM table (verified live 2026-12-19, mobile web, iPhone UA):
 
-- `ended` never fires because YouTube replaces the video element → re-attach listeners via MutationObserver or `yt-player-updated` events.
-- Advancing loads the next video but audio stays paused (YouTube's background pause logic) → call `play()` after `loadVideoByPlayerVars` and let `background.js` handle visibility.
-- Duplicate messages from iframes → only report from the top frame (`window.top === window`) for `queue-bridge.js`.
+| Piece | Selector |
+| --- | --- |
+| Three-dot buttons | `button[aria-label="More actions"]` (watch bar, home lockup), `button[aria-label="Action menu"]` (related rows) |
+| Home-feed renderer | `yt-lockup-view-model` > `.ytLockupViewModelHost.content-id-<videoId>`; title `a.ytLockupMetadataViewModelTitle`; channel first `.ytContentMetadataViewModelMetadataText`; duration first `.ytThumbnailBottomOverlayViewModelBadgeContainer .ytBadgeShapeText` |
+| Related-row renderer | `ytm-video-with-context-renderer` > `ytm-media-item`; title `h3.media-item-headline`; channel `.ytmBadgeAndBylineRendererItemByline .ytAttributedStringHost`; duration `ytm-thumbnail-overlay-time-status-renderer .ytBadgeShapeText` |
+| Other renderers scanned | `yt-video-with-context-renderer`, `ytm-compact-video-renderer`, `ytm-video-renderer`, `ytm-grid-video-renderer`, `ytm-playlist-video-renderer`, `ytm-playlist-panel-video-renderer`, `ytm-rich-item-renderer`, `ytd-rich-item-renderer`, `ytd-video-renderer`, `ytd-compact-video-renderer`, `ytd-grid-video-renderer`, `ytd-playlist-video-renderer` |
+| Video id fallback | `a[href*="watch?v="]` / `a[href*="/shorts/"]` / `youtu.be/` link, then `[class*="content-id-<id>"]` |
+| Main player | `#player-container-id.sticky-player #movie_player` (YouTube hoists both the watch player and the feed hover-preview player into a body-level `#player-container-id`; only the watch/mini player's container carries `sticky-player`), or `ytm-watch #movie_player` |
+| Preview / Shorts players (ignored) | `ytm-video-preview`, `#video-preview-portal`, `#video-preview-container`, `#player-container-id:not(.sticky-player)`, `ytm-shorts-lockup-view-model`, `ytm-shorts-player`, `#shorts-player`, `ytd-video-preview`, `ytm-reel-item-renderer` |
+| Watch metadata | `#movie_player.getVideoData()` (`video_id`, `title`, `author`), `getPlayerResponse().videoDetails`, `ytInitialPlayerResponse.videoDetails`, `video.duration`, title `location.href` `v=` |
+| Watch action bar | `yt-overflow-menu-button-view-model` inside `yt-compactify-video-action-bar-view-model` inside `ytm-slim-video-metadata-section-renderer` |
+| Sheet wrapper | `.ytSpecBottomSheetLayoutContentWrapper`, `ytm-menu-popup-renderer`, `tp-yt-paper-dialog`; scrim `ytw-scrim` |
+
+Video payload sent to native: `{ videoId, title, channel, duration (seconds), thumbnailURL }` with `thumbnailURL = https://i.ytimg.com/vi/<id>/hqdefault.jpg`. `nowPlaying` is the same shape, or `null` when no main watch player is present (home feed hover previews never count).
+
+### 5.2 Player events, navigation and helper API
+
+- Media events are captured at `document` (capture phase) and filtered to the **main** player's video (`play`, `playing`, `pause`, `ended`, `ratechange`, `timeupdate` throttled to 5 s). Each posts `{ type: "player", event, videoId, title, currentTime, duration, rate }`; `playing` also emits `videoChanged` if the video id differs from the last reported one. `ended` carries the ending video's id and title.
+- Navigation: a 300 ms sweep compares `location.origin + pathname + search` (the hash is ignored — YouTube appends `#bottom-sheet` while a menu is open, which is not a navigation). On change it posts `{ type: "navigation", url }`, resets the reported video and posts `videoChanged` after 500 ms and 1800 ms so SPA switches are reported once the player settles. The initial URL posts one `navigation` at load.
+- `window.__onlyuQueue` (v0.2.0):
+
+  | Function | Behaviour |
+  | --- | --- |
+  | `playVideoById(id)` | Validates `^[A-Za-z0-9_-]{6,20}$`. Same id as the current video → `player.seekTo(0, true)` + `playVideo()` (replay). Otherwise clicks a synthetic `a[href="/watch?v=<id>" rel="nofollow"]` to use YouTube's own SPA router (keeps the page alive; verified live). After 2.5 s, if the URL still is not that video, falls back to `location.href = "/watch?v=<id>"`; if the SPA switch happened but the player is still paused at 0, nudges `playVideo()` after 900 ms. |
+  | `pause()` / `play()` | `#movie_player.pauseVideo()` / `playVideo()`, then the main `<video>` element. |
+  | `seekTo(s)` | Rejects negative / non-numeric; `player.seekTo(s, true)` then `video.currentTime = s`. |
+  | `setRate(r)` | 0.25–4; `player.setPlaybackRate(r)` then `video.playbackRate = r`. |
+  | `getState()` | `{ videoId, title, channel, currentTime, duration, rate, paused, href }`. |
+  | `sweep()` | Runs the navigation check + sheet enhancement now (diagnostics/testing). |
+  | `version` | `"0.2.0"`. |
+
+- Native calls `window.__onlyuQueue.playVideoById(...)`, `.pause()`, `.play()`, `.seekTo(...)`, `.setRate(...)` through `BrowserController` (`playVideo(id:)`, `pausePlayback()`, `resumePlayback()`, `seekPlayback(to:)`, `setPlaybackRate(_:)`); ids are validated and JSON-quoted before interpolation.
+
+### 5.3 Interaction with YouTube playlists/autoplay
+
+- Native queue empty → native ignores `ended` and lets YouTube autoplay/playlists behave exactly as before.
+- Native queue active → auto-advance only fires when the ended video is the queue's **current item** (`BrowserModel.handleEnded`). If the user wandered into unrelated videos, `ended` is ignored. `QueueStore.advanceAfterEnded` picks the next upcoming item (random among upcoming when shuffle is on; wraps to the first item with repeat on; otherwise `nil`, on which native clears the queue and lets YouTube continue).
+- A video back in the feed that is already in the queue is moved to the requested slot rather than duplicated (`QueueStore.add`).
+
+### 5.4 Failure modes / verification
+
+- **YouTube renames the menu markup** → no queue rows appear; diagnostics logs nothing or `enhance sheet failed: …`. Update the selectors at the top of the script; `queue-bridge.test.mjs` covers both new (`yt-list-view-model`) and old (`.bottom-sheet-media-menu-item`) variants plus the watch action bar (`toggleable-list-item-view-model`).
+- **Sheet wrapped in a new container / different scrim** → the menu is not found or does not close after tapping; add the selector to `SHEET_WRAPPER_SELECTOR` / `closeSheet`.
+- **Signed-out templates are `<a href>`** → the injected row is always rebuilt as a `<button type="button" role="menuitem">` so tapping never navigates to the Google sign-in page.
+- **Hover-preview player mistaken for the watch player** → would report bogus `nowPlaying`/`ended` events; guarded by the `sticky-player` container check and covered by `queue-bridge.test.mjs`.
+- **SPA navigation without URL change / router change** → `playVideoById` hard-navigates after 2.5 s.
+- **Duplicate messages from iframes** → only the top frame runs the logic.
+- **Tapping an injected row twice quickly** → context is cleared immediately, so the second tap posts nothing.
+- Harness: `node scripts/tests/queue-bridge.test.mjs Onlyu/Scripts/queue-bridge.js` (part of `scripts/test-scripts.sh`), and the live checks against m.youtube.com via headless Edge + CDP described in the Phase 5 work log.
 
 ---
 

@@ -1,8 +1,9 @@
 import SwiftUI
 
 /// Root view. Everything the user sees day to day is YouTube's own mobile UI inside
-/// the web view; Onlyu adds no app chrome of its own. The hidden diagnostics sheet is
-/// opened with a three-finger double tap (docs/SETUP.md).
+/// the web view; Onlyu's only additions are the compact queue pill (shown when the native
+/// queue has items) and its bottom sheet, plus the hidden diagnostics sheet opened with a
+/// three-finger double tap (docs/SETUP.md).
 struct ContentView: View {
     @StateObject private var model = BrowserModel()
 
@@ -15,7 +16,20 @@ struct ContentView: View {
             .ignoresSafeArea(.container, edges: [.bottom, .horizontal])
             // Black behind the status bar, matching the forced-dark page (no flash/bright band).
             .background(Color.black.ignoresSafeArea())
+            .overlay(alignment: .bottom) {
+                QueuePillView(queue: model.queue, isPresented: model.isQueuePresented) {
+                    model.isQueuePresented = true
+                }
+            }
             .preferredColorScheme(.dark)
+            .sheet(isPresented: $model.isQueuePresented) {
+                QueuePanelView(
+                    queue: model.queue,
+                    onSelect: { item in model.playQueueItem(item) },
+                    onClear: { model.clearQueue() }
+                )
+                .preferredColorScheme(.dark)
+            }
             .sheet(isPresented: $model.isDiagnosticsPresented) {
                 DiagnosticsView(store: model.diagnostics) {
                     model.reload()

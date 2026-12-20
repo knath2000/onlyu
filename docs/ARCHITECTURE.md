@@ -77,7 +77,7 @@ Scripts are plain `.js` files in `Onlyu/Scripts/`, copied into the bundle as res
 | 2 | `background.js` | document start | all | Fake page visibility, swallow lifecycle events, expose `window.__onlyuBg.resume()` |
 | 3 | `fullscreen.js` | document start | all | Make `requestFullscreen` route to `video.webkitEnterFullscreen()`; expose PiP helpers |
 | 4 | `ui-cleanup.js` | document end | all | CSS/JS cleanup: banners, feed ads, optional Shorts hiding, dark theme |
-| 5 | `queue-bridge.js` | document end | all | Watch `<video>` events and report `ended` / state to the native side |
+| 5 | `queue-bridge.js` | document end | all | Inject "Play next/last in queue" into YouTube's three-dot video menu, report watch-player events/navigation, expose `window.__onlyuQueue` (top YouTube frame only) |
 
 Rules for every module:
 
@@ -99,17 +99,18 @@ All payloads are plain objects with a `type` string. Unknown types are ignored (
 | `type` | Payload | When | Used by |
 | --- | --- | --- | --- |
 | `scriptInstalled` | `{ script, version }` | End of each module's IIFE | Diagnostics; confirms injection pipeline |
-| `player` | `{ event: "playing" \| "paused" \| "ended" \| "state" \| "timeupdate", videoId, title, currentTime, duration, rate }` | `video` element events, throttled | Background state, queue auto-advance, diagnostics |
+| `player` | `{ event: "playing" \| "paused" \| "ended" \| "ratechange" \| "timeupdate" \| "videoChanged", videoId, title, currentTime, duration, rate }` | Main watch-player `video` events (throttled) and settled SPA navigations | Background state, queue sync/auto-advance, diagnostics |
+| `queue` | `{ action: "addNext" \| "addLast", video: { videoId, title, channel, duration, thumbnailURL }, nowPlaying: { … } \| null }` | "Play next in queue" / "Play last in queue" tapped in YouTube's three-dot menu | `BrowserModel.handleQueueAdd` → `QueueStore.add` |
 | `stats` | `{ script, pruned, blocked, dismissed }` | When counters change (throttled) | Diagnostics counters |
 | `log` | `{ script, level, message }` | Errors and milestones only | `os_log` / diagnostics |
-| `navigation` | `{ url }` | Watch page changes (`yt-navigate-finish`) | Title, queue context |
+| `navigation` | `{ url }` | `origin + pathname + search` changed (hash ignored) | Queue context, diagnostics |
 
 ### Native → page
 
 Native drives the page with `evaluateJavaScript`. Two kinds of calls:
 
-- **Direct player commands** in later phases: `document.querySelector('#movie_player').playVideo()`, `pauseVideo()`, `seekTo(seconds, true)`, `loadVideoByPlayerVars({ videoId: "…" })`, `setPlaybackRate(1.5)`, `setPlaybackQualityRange("hd720")`.
-- **Module hooks** exposed as namespaced functions, e.g. `window.__onlyuBg.resume()` called on `didEnterBackgroundNotification`; `window.__onlyuFs.enterPiP()` from a native PiP button.
+- **Queue bridge commands** (Phase 5, `BrowserController` extension): `window.__onlyuQueue.playVideoById(id)`, `.pause()`, `.play()`, `.seekTo(s)`, `.setRate(r)`, `.getState()`, `.sweep()`. `playVideo(id:)` validates the id (`^[A-Za-z0-9_-]{6,20}$`) and JSON-quotes it before interpolating. `playVideoById` uses YouTube's own SPA router via a synthetic watch anchor (replay via `seekTo(0)` + `playVideo()` when the id is already current; hard-navigation fallback after 2.5 s).
+- **Module hooks** exposed as namespaced functions: `window.__onlyuBg.*` (background), `window.__onlyuFs.enterPiP()` (fullscreen/PiP), `window.__onlyuQueue.*` (queue).
 
 Keep the set of native → page calls small and documented here when added.
 
@@ -129,24 +130,27 @@ Keep the set of native → page calls small and documented here when added.
 
 ## 7. Native services and data model
 
-### `QueueStore` (Phase 5)
+### `QueueStore` (Phase 5, `Features/QueueStore.swift`)
 
 ```swift
 struct QueueItem: Codable, Identifiable, Equatable {
-    let id: String            // videoId
-    var title: String?
+    let id: UUID              // per-entry id (same video can be re-queued after it played)
+    let videoId: String       // YouTube id
+    var title: String
     var channel: String?
     var duration: TimeInterval?
     var thumbnailURL: URL?
     var addedAt: Date
-    var source: Source        // .manual, .playlist, .watchLater
 }
 ```
 
-- Stored as JSON at `Application Support/Onlyu/queue.json` (created on demand, excluded from iCloud backup not required).
-- The currently playing video is not removed from the list until it finishes or is skipped; `advance(after:)` returns the next item.
-- Auto-advance: on bridge `player.event == "ended"`, pop the next item and call `loadVideoByPlayerVars`. If nothing is queued, do nothing and let YouTube's own autoplay behave as usual.
-- Interplay with YouTube's own queue/autoplay: if YouTube is already auto-advancing (e.g. a playlist), the native queue only takes over when the user explicitly enqueued items.
+- `@MainActor final class QueueStore: ObservableObject`; persisted as JSON at `Application Support/Onlyu/queue.json` with `{ version, items, currentItemID, repeatEnabled, shuffleEnabled }` on every mutation and loaded in `init`. Thumbnail fallback: `https://i.ytimg.com/vi/<id>/hqdefault.jpg`.
+- Mirrors YouTube Premium's mobile queue: the currently playing video is part of the list (`currentItemID`), items before it stay as history so the header reads `Queue • position/total` (e.g. `Queue • 2/4`).
+- `add(_:placement:nowPlaying:)` (`Placement.next | .last`) — seeds `nowPlaying` as the current item when the queue was empty and something was playing; re-adding a queued video refreshes its metadata and moves it to the requested slot instead of duplicating; an empty queue with nothing playing gets the video as its single current item and returns `startPlayback: true` so `BrowserModel` starts it.
+- `advanceAfterEnded(videoId:)` — returns the next item: the next upcoming item, a random upcoming item when shuffle is on, wrapping to the first item when repeat is on, or `nil` when exhausted (`BrowserModel` then calls `clear()` and lets YouTube autoplay continue). `syncCurrent(videoId:)` keeps the marker aligned when the web player starts a queued video on its own.
+- `play(itemID:)`, `remove(itemID:)` (removing the current promotes the next), `move(itemID:before:)` (drag-and-drop reorder; the current row never moves and upcoming rows never move above it), `clear()` (also resets repeat/shuffle), `repeatEnabled`/`shuffleEnabled` published toggles.
+- `BrowserModel` wires `BrowserController.onQueueAdd` → `QueueStore.add` and `onPlayerEvent` → `ended` (advance only when the ended video is the queue's current item, with a duplicate-`ended` guard) / `playing`+`videoChanged` (sync current). `playQueueItem(_:)` makes the row current and calls `browser.playVideo(id:)`. Diagnostics ring buffer gets a `queue` log entry per action (`queued (addLast): …`, `auto-advance → …`, `queue finished`, `play <id>`).
+- UI (`Features/QueueView.swift`): `QueuePanelView` sheet (large detent, hidden system drag indicator, #0F0F0F background, header `Queue • n/total` + X, repeat/shuffle toggles + ⋮ "Clear queue", scrollable rows with ≡ drag handle using `.draggable`/`.dropDestination`, 16:9 thumbnail + duration badge, gold ring + waveform badge on the current row, trailing ⋮ menu with "Play now"/"Replay" and "Remove from queue") and `QueuePillView` capsule (`Queue • n/total`, bottom padding 66 above YouTube's tab bar) shown only while the queue is non-empty and the sheet is closed. Wired in `ContentView` as a bottom overlay + `.sheet(isPresented: $model.isQueuePresented)`.
 
 ### `SleepTimer` (Phase 5)
 
@@ -198,8 +202,8 @@ External links in the description (e.g. a creator's shop) also stay in the web v
 Onlyu/
   App/
     OnlyuApp.swift                    @main, configures audio session
-    BrowserModel.swift                Owns DiagnosticsStore + BrowserController; diagnostics sheet flag
-    ContentView.swift                 Root view: WebViewContainer + diagnostics sheet
+    BrowserModel.swift                Owns DiagnosticsStore + BrowserController + QueueStore; queue add/advance orchestration; sheet flags
+    ContentView.swift                 Root view: WebViewContainer + queue pill/sheet + diagnostics sheet
     PlaybackAudioSession.swift        AVAudioSession helper
     BackgroundPlaybackKeeper.swift    Background task, resume retries, interruption handling (Phase 3)
   Web/
@@ -214,8 +218,9 @@ Onlyu/
   Features/
     DiagnosticsStore.swift            Scripts, stats, navigation, content-rule state, log ring buffer, snapshot()
     DiagnosticsView.swift             Hidden diagnostics sheet UI
-    QueueStore.swift                  (Phase 5, to add)
-    SleepTimer.swift                  (Phase 5, to add)
+    QueueStore.swift                  Queue model, JSON persistence, add/advance/move/remove (Phase 5)
+    QueueView.swift                   QueuePanelView sheet + QueuePillView capsule (Phase 5)
+    SleepTimer.swift                  (Phase 5 follow-up, to add)
   Support/
     Log.swift                         os_log categories and script→category mapping
     AppInfo.swift                     Marketing version + build string
