@@ -141,7 +141,13 @@ settingsButton.rect = { left: 340, top: 14, width: 36, height: 36 };
 settingsButton.parentNode = container;
 container.children.push(autoplayToggle, ccButton, settingsButton);
 playerNode.children.push(container);
-const allNodes = [playerNode, container, autoplayToggle, ccButton, settingsButton, mainVideo];
+const chevronButton = new FakeNode('button');
+chevronButton.className = 'onlyu-miniplayer-chevron';
+chevronButton.attrs['data-onlyu-miniplayer-chevron'] = '1';
+chevronButton.attrs['aria-label'] = 'Minimize player';
+chevronButton.rect = { left: 3, top: 14, width: 40, height: 40 };
+chevronButton.parentNode = container;
+const allNodes = [playerNode, container, autoplayToggle, ccButton, settingsButton, mainVideo, chevronButton];
 
 const styles = [];
 const root = new FakeNode('html');
@@ -169,7 +175,7 @@ function queryAll(selector, scope) {
     return /subtitles?-button|captions?-button/.test(String(ccButton.className || '')) ? [ccButton] : [];
   }
   if (selector === 'button, [role="button"], yt-button-shape, tp-yt-paper-button') {
-    return [autoplayToggle, ccButton, settingsButton];
+    return [autoplayToggle, ccButton, settingsButton, chevronButton];
   }
   if (selector.includes('autonav') || selector.includes('autoplay')) {
     return globalThis.__spacingSpecific === false ? [] : [autoplayToggle, ccButton, settingsButton];
@@ -410,6 +416,17 @@ buttons = allButtons();
 assert.equal(buttons.length, 1, 'sweep does not duplicate the PiP button');
 assert.equal(container.children.indexOf(buttons[0]), container.children.indexOf(ccButton) - 1, 'button still immediately before CC after sweep');
 assert.equal(container.children[0], autoplayToggle, 'autoplay toggle still first after sweep');
+
+// --- the PiP spacing pass must never move Onlyu's own miniplayer chevron -------------
+{
+  const b = allButtons()[0];
+  b.rect = { left: 45, top: 14, width: 40, height: 40 }; // right=85; chevron at 3..43 would "collide"
+  chevronButton.rect = { left: 3, top: 14, width: 40, height: 40 };
+  autoplayToggle.rect = { left: 168, top: 12, width: 72, height: 40 };
+  fire(docListeners, 'yt-navigate-finish', mainVideo);
+  assert.equal(chevronButton.style.props.translate, undefined, 'chevron is not shifted by the PiP spacing pass');
+  assert.ok(!logs().some((m) => /onlyu-miniplayer-chevron/.test(m.message) && /shifted control/.test(m.message)), 'no shift logged for the chevron');
+}
 
 console.log('fullscreen.js harness: all checks passed');
 process.exit(0);

@@ -26,7 +26,6 @@ final class BrowserController: NSObject {
 
     private let diagnostics: DiagnosticsStore
     private let backgroundKeeper: BackgroundPlaybackKeeper
-    private let miniplayerGesture: MiniplayerGestureCoordinator
 
     init(diagnostics: DiagnosticsStore) {
         self.diagnostics = diagnostics
@@ -35,8 +34,6 @@ final class BrowserController: NSObject {
         self.webView = webView
         // Owns background-task / audio-session handling for background playback (Phase 3).
         backgroundKeeper = BackgroundPlaybackKeeper(webView: webView, diagnostics: diagnostics)
-        // Swipe-down-from-the-video miniplayer: the page renders the card, this decides when.
-        miniplayerGesture = MiniplayerGestureCoordinator(webView: webView, diagnostics: diagnostics)
         super.init()
 
         let controller = configuration.userContentController
@@ -53,9 +50,8 @@ final class BrowserController: NSObject {
         // and selection/caret colours stay readable (ui-cleanup.js sets <html dark>).
         webView.overrideUserInterfaceStyle = .dark
 
-        // The miniplayer reads touch positions; an inspectable web view (Debug builds only)
-        // lets the page be inspected, and its `window.__onlyu*` APIs driven, from Safari's
-        // Web Inspector on the phone. `isInspectable` lives on WKWebView, not on the
+        // An inspectable web view (Debug builds only) lets the page be inspected, and its
+        // `window.__onlyu*` APIs driven, from Safari's Web Inspector on the phone. `isInspectable` lives on WKWebView, not on the
         // configuration — setting it on the configuration via KVC aborts the app at launch.
         #if DEBUG
         if #available(iOS 16.4, *) {
@@ -64,7 +60,6 @@ final class BrowserController: NSObject {
         #endif
 
         installHiddenDiagnosticsGesture()
-        miniplayerGesture.install(on: webView)
         loadStartPage()
     }
 
@@ -258,7 +253,8 @@ extension BrowserController {
 // MARK: - Miniplayer (native → page)
 
 extension BrowserController {
-    /// Starts the in-page miniplayer without a gesture (diagnostics, shortcuts, tests).
+    /// Starts the in-page miniplayer from native code (diagnostics, shortcuts, tests).
+    /// The user-facing entry point is the chevron button in the player (miniplayer.js).
     func enterMiniplayer() {
         diagnostics.appendLog(script: "miniplayer", level: "info", message: "enter from native")
         webView.evaluateJavaScript("window.__onlyuMini && window.__onlyuMini.enter()") { _, error in

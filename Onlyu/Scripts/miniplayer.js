@@ -33,7 +33,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.0';
+  var VERSION = '0.3.0';
   var SCRIPT = 'miniplayer';
 
   function post(payload) {
@@ -75,13 +75,9 @@
   var CHEVRON_ATTR = 'data-onlyu-miniplayer-chevron';
   var CARD_CONTROLS_CLASS = 'onlyu-miniplayer-controls';
   var CARD_TOUCH_CLASS = 'onlyu-miniplayer-tap';
-  // How far outside the player rect a swipe may start and still count (points).
-  var VIDEO_INSET = 8;
 
   var state = {
     active: false,
-    preparedAt: 0,
-    scrollY: 0,
     videoId: null,
     watchHref: null,
     enterTimer: null,
@@ -280,8 +276,8 @@
       '  pointer-events: none !important; }',
       '.onlyu-miniplayer-chevron.onlyu-miniplayer-chevron-overlay {',
       '  position: absolute !important; top: 8px !important; left: 8px !important; right: auto !important;',
-      '  z-index: 2147482900 !important; background: rgba(0, 0, 0, 0.38) !important;',
-      '  border-radius: 50% !important; margin: 0 !important;',
+      '  z-index: 2147483100 !important; background: rgba(0, 0, 0, 0.38) !important;',
+      '  border-radius: 50% !important; margin: 0 !important; pointer-events: auto !important;',
       '}',
       '.onlyu-miniplayer-chevron[aria-pressed="true"] { opacity: 0.85 !important; }',
       'html.' + HTML_CLASS + ' .onlyu-miniplayer-chevron,',
@@ -318,11 +314,23 @@
     return document.querySelector('[' + CHEVRON_ATTR + '="1"]');
   }
 
+  // Swallow the whole press on the chevron: YouTube's player listens for taps on the video
+  // surface (showing the scrub bar / play-skip controls) and treats anything that bubbles up
+  // from a control inside the player as a video tap. Capture-phase handlers stop the press
+  // from reaching the player; the click handler itself does the work.
+  function swallowChevronPress(event) {
+    event.stopPropagation();
+    if (event.type !== 'pointerdown' && event.type !== 'touchstart') { return; }
+    // No preventDefault: the click must still be synthesised.
+  }
+
   function onChevronClick(event) {
     event.stopPropagation();
     event.preventDefault();
     if (state.active) { return; }
-    if (typeof event.currentTarget.blur === 'function') { try { event.currentTarget.blur(); } catch (e) {} }
+    var target = event.currentTarget;
+    if (target && typeof target.blur === 'function') { try { target.blur(); } catch (e) {} }
+    log('info', 'chevron tapped');
     var answer = enterTouch();
     log('info', 'chevron → miniplayer' + (answer && answer.ok ? '' : ' failed (' + String(answer && answer.reason || 'unknown') + ')'));
   }
@@ -336,6 +344,10 @@
     button.setAttribute('title', 'Minimize player');
     button.setAttribute('aria-pressed', 'false');
     button.appendChild(createChevronIcon());
+    var pressEvents = ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'mousedown', 'mouseup'];
+    for (var i = 0; i < pressEvents.length; i++) {
+      button.addEventListener(pressEvents[i], swallowChevronPress, true);
+    }
     button.addEventListener('click', onChevronClick, true);
     return button;
   }
@@ -370,6 +382,17 @@
     return null;
   }
 
+  function isOnlyuOwned(el) {
+    if (!el) { return false; }
+    try {
+      if (el.getAttribute && (el.getAttribute('data-onlyu-pip-button') === '1' || el.getAttribute(CHEVRON_ATTR) === '1')) { return true; }
+      var cls = String((el.getAttribute && el.getAttribute('class')) || el.className || '');
+      if (/\bonlyu-pip-button\b|\bonlyu-miniplayer-chevron\b|\bonlyu-miniplayer-controls\b|\bonlyu-miniplayer-tap\b|\bonlyu-mini-pause\b|\bonlyu-mini-close\b/.test(cls)) { return true; }
+      if (el.closest && el.closest('[data-onlyu-pip-button="1"], [data-onlyu-miniplayer-chevron="1"], .onlyu-miniplayer-controls')) { return true; }
+    } catch (e) {}
+    return false;
+  }
+
   // Hollow a spot at the top-left of the player for the chevron: any visible control sharing
   // its row and overlapping it is shifted right by the overlap + a gap.
   function layoutChevron(button) {
@@ -386,6 +409,8 @@
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
       if (!el || el === button || button.contains && button.contains(el) || (el.contains && el.contains(button))) { continue; }
+      // Onlyu's own controls (the PiP button, the card controls) are not YouTube controls.
+      if (isOnlyuOwned(el)) { continue; }
       var tag = String(el.tagName || '').toUpperCase();
       if (tag === 'VIDEO' || tag === 'CANVAS' || tag === 'IMG') { continue; }
       if (!isVisible(el)) { continue; }
@@ -480,11 +505,6 @@
       if (!best || r.left < best.rect.left) { best = { el: el, rect: r }; }
     }
     return best ? best.el : null;
-  }
-
-  function scrollToSaved() {
-    if (!state.scrollY) { return; }
-    try { window.scrollTo(0, state.scrollY); } catch (e) { /* ignore */ }
   }
 
   // ===========================================================================
@@ -670,81 +690,16 @@
   // ===========================================================================
 
   /**
-   * The native gesture asks whether a swipe starting at a point can become a miniplayer.
-   * Read-only: reports whether this is a watch page with a playing, on-screen main video and
-   * whether the touch landed on that video. A swipe must start on the video: swiping down over
-   * the comments or description keeps scrolling the page.
+   * Enter the miniplayer. Used by the in-player chevron button and by native diagnostics.
+   * The chevron lives inside the player by construction, so there is no position test — only
+   * the player existing and playing.
    */
-  function canStartAt(x, y) {
+  function enterTouch() {
     if (state.active) { return { ok: false, reason: 'already-active' }; }
     var player = getMainPlayer();
     var video = getMainVideo(player);
     if (!player) { return { ok: false, reason: 'no-player' }; }
     if (!isPlaying(player, video)) { return { ok: false, reason: 'not-playing' }; }
-    var rect = playerRect(player);
-    if (!rect) { return { ok: false, reason: 'player-hidden' }; }
-    var inside = false;
-    if (typeof x === 'number' && typeof y === 'number') {
-      inside = x >= rect.left - VIDEO_INSET && x <= rect.right + VIDEO_INSET &&
-        y >= rect.top - VIDEO_INSET && y <= rect.bottom + VIDEO_INSET;
-    }
-    var base = {
-      playing: true,
-      onVideo: inside,
-      videoId: currentVideoId(),
-      top: Math.round(rect.top),
-      bottom: Math.round(rect.bottom),
-      height: Math.round(rect.height),
-      pageY: rect.top + (window.scrollY || 0)
-    };
-    if (!inside) {
-      base.ok = false;
-      base.reason = 'outside-video';
-      return base;
-    }
-    base.ok = true;
-    return base;
-  }
-
-  /**
-   * Called once the native pan recognizer is certain the touch is a downward swipe: freezes
-   * the page at the current offset and reports where playback is. Store that offset and use
-   * it to scroll back if the gesture is cancelled.
-   */
-  function prepare(x, y) {
-    var check = canStartAt(x, y);
-    if (!check.ok) { return check; }
-    state.preparedAt = Date.now();
-    state.scrollY = window.scrollY || 0;
-    // Pin the page while the gesture is in flight. If the gesture is cancelled the native
-    // shell calls cancel() and we restore the scroll offset.
-    try { document.body.style.overflow = 'hidden'; } catch (e) { /* ignore */ }
-    return {
-      ok: true,
-      scrollY: state.scrollY,
-      videoRectTop: check.top,
-      videoRectHeight: check.height,
-      videoId: check.videoId
-    };
-  }
-
-  /**
-   * Synchronous part of the gesture, run from the native pan's end handler with no awaits in
-   * between: minimize the player, pin the container and keep the scroll where it is. Must
-   * complete before the next composite so the video is never seen scrolling away.
-   */
-  function commit() {
-    if (Date.now() - state.preparedAt > 8000) {
-      cancel();
-      return { ok: false, reason: 'stale-prepare' };
-    }
-    var player = getMainPlayer();
-    var video = getMainVideo(player);
-    schedule(function () { scrollToSaved(); });
-    if (!player || !isPlaying(player, video)) {
-      try { document.body.style.overflow = ''; } catch (e) { /* ignore */ }
-      return { ok: false, reason: !player ? 'no-player' : 'not-playing' };
-    }
     state.active = true;
     state.videoId = currentVideoId();
     state.watchHref = currentSearch();
@@ -753,8 +708,8 @@
     document.documentElement.classList.add(HTML_CLASS);
     var minimized = setMinimized(player, true);
     setActiveMiniplayer(player, true);
-    schedule(function () { scrollToSaved(); ensureCardControls(player); }, 16);
-    schedule(function () { scrollToSaved(); ensureCardControls(getMainPlayer()); }, 120);
+    schedule(function () { ensureCardControls(player); }, 16);
+    schedule(function () { ensureCardControls(getMainPlayer()); }, 120);
     bindPlayerControls(player);
     post({ type: 'miniplayer', state: 'active' });
     log('info', 'entered miniplayer' + (minimized ? '' : ' (setMinimized unavailable)') +
@@ -762,34 +717,9 @@
     return { ok: true, videoId: state.videoId };
   }
 
-  /** Convenience for non-gesture callers (diagnostics, Playwright checks). */
-  function enter(x, y) {
-    var prepared = prepare(x, y);
-    if (!prepared.ok) { return prepared; }
-    return commit();
-  }
-
-  /**
-   * Enter without a touch point: used by the in-player chevron, which sits on the player by
-   * construction. Same checks as `canStartAt` except the "on the video" position test.
-   */
-  function enterTouch() {
-    if (state.active) { return { ok: false, reason: 'already-active' }; }
-    var player = getMainPlayer();
-    var video = getMainVideo(player);
-    if (!player) { return { ok: false, reason: 'no-player' }; }
-    if (!isPlaying(player, video)) { return { ok: false, reason: 'not-playing' }; }
-    state.preparedAt = Date.now();
-    state.scrollY = window.scrollY || 0;
-    try { document.body.style.overflow = 'hidden'; } catch (e) { /* ignore */ }
-    return commit();
-  }
-
-  function cancel() {
-    state.preparedAt = 0;
-    try { document.body.style.overflow = ''; } catch (e) { /* ignore */ }
-    scrollToSaved();
-    return true;
+  /** Public entry point for non-gesture callers (diagnostics, tests). */
+  function enter() {
+    return enterTouch();
   }
 
   function exit(options) {
@@ -797,7 +727,6 @@
     var player = getMainPlayer();
     var wasActive = state.active;
     state.active = false;
-    state.preparedAt = 0;
     state.enterTimer = null;
     if (state.kickTimer) { clearTimeout(state.kickTimer); state.kickTimer = null; }
     try { document.documentElement.classList.remove(HTML_CLASS); } catch (e) { /* ignore */ }
@@ -806,9 +735,6 @@
     if (player) {
       setMinimized(player, false);
       setActiveMiniplayer(player, false);
-      // YouTube's own watch player re-lays itself out on resize/scroll; nudge it if the
-      // element is still around after the card class is removed.
-      if (focus) { schedule(function () { scrollToSaved(); }, 0); }
     }
     if (wasActive) {
       post({ type: 'miniplayer', state: 'closed' });
@@ -848,7 +774,6 @@
       }, 0);
     } else {
       log('info', 'expanded miniplayer in place (' + String(source || '') + ')');
-      schedule(function () { scrollToSaved(); }, 0);
     }
     return true;
   }
@@ -1039,11 +964,7 @@
 
   window.__onlyuMini = {
     version: VERSION,
-    canStartAt: canStartAt,
-    prepare: prepare,
-    commit: commit,
     enter: enter,
-    cancel: cancel,
     exit: exit,
     expand: expand,
     isActive: isActive,

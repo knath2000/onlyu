@@ -531,8 +531,8 @@
         '.onlyu-pip-button svg { width: 24px !important; height: 24px !important; display: block !important;',
         '  pointer-events: none !important; }',
         '.onlyu-pip-button.onlyu-pip-overlay {',
-        '  position: absolute !important; top: 8px !important; left: 8px !important; right: auto !important;',
-        '  z-index: 2147483000 !important; background: rgba(0, 0, 0, 0.45) !important;',
+        '  position: absolute !important; top: 8px !important; right: 8px !important; left: auto !important;',
+        '  z-index: 2147482000 !important; background: rgba(0, 0, 0, 0.45) !important;',
         '  border-radius: 50% !important; margin: 0 !important;',
         '}',
         '.onlyu-pip-button[data-onlyu-pip-active="1"] svg rect.onlyu-pip-frame { stroke: #f00 !important; }',
@@ -681,6 +681,7 @@
       try { all = scopes[s].querySelectorAll('*'); } catch (e) { all = []; }
       for (var k = 0; k < all.length; k++) {
         var el = all[k];
+        if (isOnlyuControl(el)) { continue; }
         if (!isVisible(el)) { continue; }
         if (!matchesCC(el)) { continue; }
         // Ignore a big row whose text only happens to contain CC among other words.
@@ -769,8 +770,22 @@
   var lastBroadScanAt = 0;
   var BROAD_SCAN_THROTTLE_MS = 1000;
 
+  // Onlyu's own injected controls (the miniplayer chevron, the miniplayer card's buttons)
+  // must never be moved by the PiP spacing pass or mistaken for YouTube's CC control.
+  function isOnlyuControl(el) {
+    if (!el) { return false; }
+    try {
+      if (el.getAttribute && (el.getAttribute('data-onlyu-pip-button') === '1' ||
+          el.getAttribute('data-onlyu-miniplayer-chevron') === '1')) { return true; }
+      var cls = String((el.getAttribute && el.getAttribute('class')) || el.className || '');
+      if (/\bonlyu-pip-button\b|\bonlyu-miniplayer-chevron\b|\bonlyu-miniplayer-controls\b|\bonlyu-miniplayer-tap\b|\bonlyu-mini-pause\b|\bonlyu-mini-close\b/.test(cls)) { return true; }
+      if (el.closest && el.closest('[data-onlyu-pip-button="1"], [data-onlyu-miniplayer-chevron="1"], .onlyu-miniplayer-controls')) { return true; }
+    } catch (e) {}
+    return false;
+  }
+
   function shiftControlLeft(el, dx) {
-    if (!el || dx <= 0) { return false; }
+    if (!el || dx <= 0 || isOnlyuControl(el)) { return false; }
     try {
       var state = pipShiftMemo ? pipShiftMemo.get(el) : null;
       if (!state) {
@@ -799,6 +814,7 @@
       for (var i = 0; i < all.length; i++) {
         var el = all[i];
         if (!el || el === button) { continue; }
+        if (isOnlyuControl(el)) { continue; } // never move the chevron or card controls
         if (skipTags[String(el.tagName || '').toUpperCase()]) { continue; }
         if (button.contains && button.contains(el)) { continue; }
         if (el.contains && el.contains(button)) { continue; } // a row/container holding us

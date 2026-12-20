@@ -1,8 +1,8 @@
 // Node harness for Onlyu/Scripts/miniplayer.js (docs/USERSCRIPTS.md §6).
 // Run: node scripts/tests/miniplayer.test.mjs Onlyu/Scripts/miniplayer.js
-// Focus: the swipe gate (canStartAt), scroll freeze/prepare/commit, the pinned card class and
-// player minimize call, cancel restoring scroll, exit/expand behaviour, YouTube's own close and
-// expand controls, SPA teardown, and silence on non-YouTube hosts.
+// Focus: the chevron button (only entry point since v0.3.0), pinned card class and minimize
+// calls, exit/expand behaviour, card controls (pause/play, close, tap), YouTube's own close
+// control, SPA teardown, and silence on non-YouTube hosts. The swipe path was removed.
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
@@ -225,25 +225,15 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
   };
 }
 
-// --- 1. Watch page, playing, top-left of the video -------------------------------
+// --- 1. Enter from the chevron: card pinned, minimizer called, events posted ----------
 {
   const page = makePage({ scrollY: 480 });
   const mini = page.run();
-  assert.equal(mini.version, '0.2.0');
-  const check = mini.canStartAt(40, 100);
-  assert.equal(check.ok, true, 'swipe can start on a playing watch page');
-  assert.equal(check.onVideo, true, 'touch inside the player rect is on the video');
+  assert.equal(mini.version, '0.3.0');
   assert.equal(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'miniplayer'), true);
 
-  const prepared = mini.prepare(40, 100);
-  assert.equal(prepared.ok, true);
-  assert.equal(prepared.scrollY, 480, 'prepare stores the scroll offset');
-  assert.equal(page.document.body.style.overflow, 'hidden', 'page scroll is frozen while the gesture is in flight');
-
-  page.win.scrollY = 560;
-  const committed = mini.commit();
-  assert.equal(committed.ok, true, 'commit starts the miniplayer');
-  assert.equal(page.win.scrollY, 480, 'commit restores the frozen offset');
+  const committed = mini.enter();
+  assert.equal(committed.ok, true, 'enter starts the miniplayer');
   assert.equal(page.document.documentElement.classList.contains('onlyu-miniplayer'), true, 'card class pinned');
   assert.deepEqual(page.player.minimizedCalls, [true], 'player minimized once');
   assert.equal(page.document.getElementById('onlyu-miniplayer-style') !== null, true, 'style injected once');
@@ -251,36 +241,28 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
   assert.equal(mini.isActive(), true);
   assert.equal(page.messages.some((m) => m.type === 'miniplayer' && m.state === 'active'), true, 'active event posted');
 
-  // YouTube's record: leave the card.
-  mini.exit({ focus: true });
+  // Leave the card.
+  mini.exit();
   assert.equal(mini.isActive(), false);
   assert.equal(page.document.documentElement.classList.contains('onlyu-miniplayer'), false, 'card class removed');
   assert.deepEqual(page.player.minimizedCalls, [true, false], 'player restored');
   assert.equal(page.messages.some((m) => m.type === 'miniplayer' && m.state === 'closed'), true);
 }
 
-// --- 2. Cancel restores scroll and does not minimize ----------------------------
+// --- 2. The swipe API is gone; the chevron is the only entry point ------------------
 {
-  const page = makePage({ scrollY: 300 });
+  const page = makePage();
   const mini = page.run();
-  mini.prepare(40, 100);
-  page.win.scrollY = 350;
-  mini.cancel();
-  assert.equal(page.win.scrollY, 300, 'cancel restores the offset');
-  assert.equal(page.document.body.style.overflow, '', 'cancel unfreezes scrolling');
-  assert.equal(page.document.documentElement.classList.contains('onlyu-miniplayer'), false);
-  assert.deepEqual(page.player.minimizedCalls, [], 'nothing minimized');
+  assert.equal(mini.canStartAt, undefined, 'no swipe gate');
+  assert.equal(mini.prepare, undefined, 'no swipe prepare');
+  assert.equal(mini.commit, undefined, 'no swipe commit');
+  assert.equal(mini.cancel, undefined, 'no swipe cancel');
 }
 
 // --- 3. Gate: paused, no player, Shorts, off-host ---------------------------------
 {
   const paused = makePage({ playing: 2 });
-  assert.equal(paused.run().canStartAt(40, 100).reason, 'not-playing');
-
-  const shorts = makePage({ path: '/shorts', search: '/abc123def45' });
-  // The fixture still has a #movie_player, so Shorts relies on the native gate; the module
-  // itself only reports what the DOM says.
-  assert.equal(shorts.run().canStartAt(40, 100).ok, true);
+  assert.equal(paused.run().enter().reason, 'not-playing', 'paused video refuses enter');
 
   const other = makePage({ hostname: 'accounts.google.com', path: '/', search: '' });
   const mini = other.run();
@@ -292,7 +274,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
 {
   const page = makePage({ scrollY: 240 });
   const mini = page.run();
-  mini.enter(40, 100);
+  mini.enter();
   assert.equal(mini.isActive(), true);
   mini.expand('test');
   assert.equal(mini.isActive(), false);
@@ -303,7 +285,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
 {
   const page = makePage({ scrollY: 200 });
   const mini = page.run();
-  mini.enter(40, 100);
+  mini.enter();
   page.win.location.pathname = '/';
   page.win.location.search = '';
   page.win.location.href = 'https://m.youtube.com/';
@@ -326,7 +308,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
 {
   const page = makePage();
   const mini = page.run();
-  mini.enter(40, 100);
+  mini.enter();
   const close = new FakeElement('button');
   close.className = 'ytp-miniplayer-close-button ytp-button';
   let stopped = false;
@@ -343,7 +325,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
 {
   const page = makePage();
   const mini = page.run();
-  mini.enter(40, 100);
+  mini.enter();
   assert.equal(mini.isActive(), true);
   page.player.setMinimized(false); // e.g. YouTube's own "onCloseMiniplayer" path
   assert.equal(mini.isActive(), false, 'card follows the player');
@@ -354,25 +336,12 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
 {
   const page = makePage();
   const mini = page.run();
-  mini.enter(40, 100);
+  mini.enter();
   page.document.body.removeChild(page.playerContainer);
   mini.state();
   // The observer/sweep is exercised through applyCard via a fresh commit-less exit path.
   mini.exit();
   assert.equal(mini.isActive(), false);
-}
-
-// --- 9. The swipe must start on the video, not on the page below it -------------------
-{
-  const page = makePage({ scrollY: 0 });
-  const mini = page.run();
-  // Fixture: the player sits at viewport y 60..281; 320 is below the video (comments/description).
-  const onPage = mini.canStartAt(200, 320);
-  assert.equal(onPage.ok, false, 'a swipe starting below the video is refused');
-  assert.equal(onPage.reason, 'outside-video');
-  assert.equal(mini.canStartAt(20, 70).ok, true, 'top-left corner of the video is inside');
-  assert.equal(mini.canStartAt(370, 270).ok, true, 'bottom-right corner of the video is inside');
-  assert.equal(mini.prepare(200, 320).ok, false, 'prepare refuses below the video too');
 }
 
 // --- 10. Top-left chevron button enters the miniplayer ---------------------------------
@@ -393,6 +362,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
   assert.equal(stopped, true, 'click did not reach the player');
   assert.equal(find(page.document.documentElement, (el) => el.getAttribute('data-onlyu-miniplayer-chevron') === '1'), null, 'chevron hidden while card is active');
   assert.equal(page.messages.some((m) => m.type === 'log' && /chevron → miniplayer/.test(m.message)), true, 'chevron logged');
+  assert.equal(page.messages.some((m) => m.type === 'log' && /chevron tapped/.test(m.message)), true, 'tap logged');
 
   mini.exit();
   const back = find(page.document.documentElement, (el) => el.getAttribute('data-onlyu-miniplayer-chevron') === '1');
@@ -426,7 +396,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
   page.player.playVideo = () => { page.video.paused = false; };
   page.player.pauseVideo = () => { page.video.paused = true; };
   const mini = page.run();
-  mini.enter(40, 100);
+  mini.enter();
   const wrap = find(page.document.documentElement, (el) => String(el.className || '').split(/\s+/).includes('onlyu-miniplayer-controls'));
   assert.ok(wrap, 'card controls added when YouTube renders no miniplayer UI');
   const pause = find(wrap, (el) => String(el.className).includes('onlyu-mini-pause'));
@@ -449,7 +419,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
 {
   const page = makePage();
   const mini = page.run();
-  mini.enter(40, 100);
+  mini.enter();
   const touch = find(page.document.documentElement, (el) => String(el.className || '').includes('onlyu-miniplayer-tap'));
   assert.ok(touch, 'tap layer added');
   touch.dispatchEvent({ type: 'click', stopPropagation() {}, preventDefault() {} });

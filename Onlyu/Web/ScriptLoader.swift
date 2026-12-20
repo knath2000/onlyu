@@ -21,7 +21,7 @@ struct ScriptLoader {
         Module(name: "fullscreen", injectionTime: .atDocumentStart, forMainFrameOnly: false),
         Module(name: "ui-cleanup", injectionTime: .atDocumentEnd, forMainFrameOnly: false),
         Module(name: "queue-bridge", injectionTime: .atDocumentEnd, forMainFrameOnly: false),
-        // Swipe-down miniplayer: page-side card + `window.__onlyuMini` (top frame only).
+        // Miniplayer: page-side card + top-left chevron button (`window.__onlyuMini`, top frame only).
         Module(name: "miniplayer", injectionTime: .atDocumentEnd, forMainFrameOnly: true),
     ]
 

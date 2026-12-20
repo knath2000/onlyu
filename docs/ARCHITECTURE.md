@@ -17,7 +17,6 @@ Onlyu is a **web-native wrapper**: YouTube's mobile website is the entire produc
 │  ├─ WKScriptMessageHandler bridge name: "onlyu"  (via WeakScriptMessageHandler)│
 │  ├─ ContentRuleStore       compiles/loads adblock-rules.json → WKContentRuleList│
 │  ├─ ScriptLoader           bundles Scripts/*.js into WKUserScripts             │
-│  └─ MiniplayerGestureCoordinator  swipe-down → page miniplayer card            │
 │                                                                               │
 │ WKWebView  ──loads──►  https://m.youtube.com/                                  │
 │   configuration:                                                               │
@@ -35,7 +34,7 @@ Onlyu is a **web-native wrapper**: YouTube's mobile website is the entire produc
 │   documentEnd:   ui-cleanup.js → queue-bridge.js → miniplayer.js (top frame)   │
 │                                                                               │
 │ Native services (added in later phases)                                        │
-│   QueueStore · SleepTimer · Diagnostics · MiniplayerGestureCoordinator         │
+│   QueueStore · SleepTimer · Diagnostics                                       │
 └───────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -196,34 +195,23 @@ Owned by `BrowserController`; created after the web view. Listens on `Notificati
 
 The page-side counterpart is `background.js` (docs/USERSCRIPTS.md §2): visibility spoof, swallowed lifecycle events that never overwrite the `leaveForeground()` snapshot, a 1 s transition window (system pre-pause accepted up to 3.5 s before `willResignActive` when not user-initiated) with a pause event net and a 250 ms page-side self-heal interval, and the JS entry points `leaveForeground()`, `enterForeground()`, `resume()`, `isPlaying()`, `resumeAfterInterruption()`.
 
-### `MiniplayerGestureCoordinator` (v0.9.0)
+### Miniplayer (v0.9.2: chevron only)
 
-Owned by `BrowserController`. The visual miniplayer is entirely in the page; this class only
-decides when a swipe happened.
+There is **no native gesture**. The swipe path (`MiniplayerGestureCoordinator`,
+`MiniplayerSwipeRecognizer.swift`) was removed in v0.9.2; the only user-facing entry point is
+the chevron button injected at the top-left of the player by `miniplayer.js`
+(`[data-onlyu-miniplayer-chevron]`). The card, its fades and its behaviour are documented in
+USERSCRIPTS §6. The chevron sits in the player's top control row (any overlapping YouTube
+control is shifted right with `translate`); it z-tops YouTube's overlays and the PiP button,
+swallows `pointerdown`/`touchstart`/`mousedown`/`click` in capture so a tap is never read as a
+video tap, and is hidden while the card is active.
 
-- It adds one real `UIPanGestureRecognizer` to `webView.scrollView` with
-  `cancelsTouchesInView`/`delaysTouchesBegan`/`delaysTouchesEnded` off and simultaneous
-  recognition allowed (so WebKit's scrolling, double-tap seek and carousels keep working).
-  `gestureRecognizerShouldBegin` accepts any downward drag that is not essentially horizontal
-  (a left-thumb swipe angles right) and rejects the bottom 80 pt (floating tab bar) and Shorts
-  before anything is frozen.
-- `.began` asks `window.__onlyuMini.canStartAt(x, y)` **in viewport coordinates:** pointer
-  location is in the scroll view's content space, so the scroll offset is subtracted first;
-  otherwise `onVideo` is wrong on any scrolled page. The swipe must start **on the video**
-  (`outside-video` is refused, so swiping the comments/description scrolls normally). The
-  refusal reason is logged (`not-playing`, `no-player`, `already-active`, `outside-video`).
-- `.changed` calls `prepare()` at 16 pt (freezes the page scroll offset) and `commit()` at
-  48 pt with ≤ max(24 pt, dy × 0.8) horizontal drift (minimize the player + pin the card) plus a
-  light haptic. `.ended`/`.cancelled` scrolls back if the gesture was abandoned after
-  `prepare`. Every decision is a diagnostics log line (debug lines are at most 0.3 s apart; a
-  `pan ended short` line now explains too-small swipes).
-- A first attempt used a custom `TrackingPanGestureRecognizer` whose `gestureRecognizerShouldBegin`
-  returned false to observe touches without competing; returning false there ends the recognizer
-  for that touch sequence, so it never saw the swipe and nothing happened (diagnostics showed the
-  script installed with no native lines). Do not go back to that design.
-- Debug builds set the public `WKWebView.isInspectable` (iOS 16.4+) so the page-side API can
-  be driven from Safari's Web Inspector on the phone. Never set inspection keys on
-  `WKWebViewConfiguration`; see PLAN.md build 23 launch-crash note.
+**Rule: Onlyu's own controls are invisible to every other script's layout passes.** Both
+`fullscreen.js` (`layoutPipButton` / `shiftControlLeft`, and CC detection) and
+`miniplayer.js` (`layoutChevron`) skip `[data-onlyu-pip-button]`,
+`[data-onlyu-miniplayer-chevron]`, `.onlyu-pip-button`, `.onlyu-miniplayer-chevron`,
+`.onlyu-miniplayer-controls`, `.onlyu-miniplayer-tap`, `.onlyu-mini-pause`, `.onlyu-mini-close`.
+Build 24 failed because `fullscreen.js` shifted the chevron 45 px left off-screen.
 
 ### `DiagnosticsStore` + hidden diagnostics sheet (Phase 1, grows in Phase 6)
 
@@ -258,7 +246,6 @@ Onlyu/
     BrowserController.swift           Owns WKWebView; navigation/UI/gesture/script-message delegates; hidden gesture
     WebViewConfigurationBuilder.swift WKWebViewConfiguration factory (see §3)
     ScriptLoader.swift                Loads Scripts/*.js → [WKUserScript] in fixed order
-    MiniplayerSwipeRecognizer.swift   MiniplayerGestureCoordinator + tracking pan (swipe → page card)
     ContentRuleStore.swift            Compiles/loads adblock-rules.json; reports rule count
   Bridge/
     BridgeMessage.swift               Typed decoding of page → native payloads (+ PlayerEvent, ScriptStats)

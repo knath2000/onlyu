@@ -117,25 +117,22 @@ Sleep timer rows 5.14–5.16 are implemented in the Phase 5 follow-up; the queue
 | 6.11 | 10-bit/HDR 4K video on the A16 | If it plays, watch for stutter: 10-bit VP9 is software unless the native policy is active. If it stutters, the JS fallback should be hiding it (`codec guard: hid 10-bit VP9 …`) — check diagnostics |
 | 6.12 | Measure smoothness objectively if 2K/4K looks janky | `video.getVideoPlaybackQuality()` dropped frames staying near 0 while `requestVideoFrameCallback` intervals > 20 ms means main-thread jank (injected scripts), not decode |
 
-## 8. Miniplayer (v0.9.1)
+## 8. Miniplayer (v0.9.2, chevron only)
 
 Use a normal long-form video (not a Short, not made-for-kids).
 
 | # | Step | Expected |
 | --- | --- | --- |
-| 8.1 | Play a video; swipe down starting in the **top-left** of the video (~50–70 pt, angled swipe fine) | The video shrinks into a rounded card bottom-right above the tab bar without jumping; playback continues; light haptic; diagnostics shows `pan began (… onVideo=true)`, `scroll frozen`, `swipe down → miniplayer`, `card active` |
-| 8.1b | With the video playing, look at the top-left of the player | A small round chevron-down button sits there without covering YouTube's autoplay/CC controls; tapping it enters the card (`chevron → miniplayer`) and it disappears while the card is open; it returns when the card is closed |
-| 8.1c | Swipe down starting over the comments/description below the video | The page scrolls normally; diagnostics logs `canStartAt failed (outside-video)`; no card |
-| 8.1d | On the card, tap pause then play; tap the X; open the card again and tap the video body | Pause/play flips the glyph and controls playback; X closes the card and stops playback; tapping the body expands to the watch page |
-| 8.2 | Tap Home, Search, a channel, Subscriptions | Card stays put and keeps playing; feed scrolling is smooth |
-| 8.3 | Open another video from the feed | Card closes and the normal watch page opens |
-| 8.4 | Tap the card's expand control | Returns to the watch page of the playing video (or reopens it if you had left the watch page) |
-| 8.5 | Tap the card's close control | Playback stops, card disappears, watch layout restored |
-| 8.6 | Swipe down partly (30–50 pt) and release | Nothing happens; the page scrolls normally and is not left frozen |
-| 8.7 | Tap the video twice (double-tap seek), scroll the watch page, swipe up | Unchanged YouTube behaviour; no accidental card |
-| 8.8 | Swipe down on the Shorts feed and on the home feed | Scrolling works; no card |
-| 8.9 | With the card open: rotate to landscape and back, background the app for 30 s, enter PiP from the card if possible | Card re-anchors correctly; audio continues in the background; no crash |
-| 8.10 | Diagnostics | `miniplayer v0.1.0` installed; logs show the swipe coordinates and card open/close |
+| 8.1 | With the video playing, look at the top-left of the player for a few seconds | A small round chevron-down button stays visible there; YouTube's autoplay/CC/gear and the PiP button are not covered or moved; diagnostics shows no `PiP spacing: shifted control … onlyu-miniplayer-chevron` line |
+| 8.2 | Tap the chevron | The card appears bottom-right above the tab bar and never shows the scrub bar or pause/skip controls; diagnostics logs `chevron tapped`, `chevron → miniplayer`, `card active`; the chevron hides |
+| 8.3 | Tap Home, Search, a channel, Subscriptions | Card stays put and keeps playing; feed scrolling is smooth |
+| 8.4 | On the card: tap pause then play | Glyph flips; playback pauses and resumes |
+| 8.5 | Tap the card's X | Playback stops, card disappears, watch layout restored, chevron returns |
+| 8.6 | Open the card again and tap the video body of the card | Expands to the watch page of the playing video (reopens it if you had navigated away) |
+| 8.7 | Open another video from the feed while the card is up | Card closes and the normal watch page opens |
+| 8.8 | Swipe down on the video, on comments, and on the feed | Nothing minimises; scrolling and double-tap seek behave as before |
+| 8.9 | With the card open: rotate, background the app for 30 s, enter PiP if possible | Card re-anchors; audio continues; no crash |
+| 8.10 | Diagnostics | `miniplayer v0.3.0` installed; logs include `chevron tapped`, `entered miniplayer`, `card active/closed` |
 
 ## 7. Smoke test for the weekly re-sign
 

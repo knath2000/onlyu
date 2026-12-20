@@ -429,9 +429,16 @@ The mobile web client does **not** mount `ytd-miniplayer`, but it does give the 
 body-level container (`#player-container-id.sticky-player`), so Onlyu builds the card itself on
 top of WebKit's minimized player.
 
-**Status (v0.2.0, app v0.9.1):** implemented as specified below; verified by
-`scripts/tests/miniplayer.test.mjs` (`scripts/test-scripts.sh`) and on the device (swipe to
-card works; the app-style card controls and top-left chevron are build-23 additions).
+**Status (v0.3.0, app v0.9.2):** the **chevron button is the only entry point** (the swipe
+and its native recognizer are removed). Verified by `scripts/tests/miniplayer.test.mjs`
+(`scripts/test-scripts.sh`); device verification pending for build 25.
+
+### 6.0 Changes in v0.3.0 (build 25)
+
+- **Swipe removed completely.** Native `MiniplayerSwipeRecognizer.swift` / `MiniplayerGestureCoordinator` deleted; `window.__onlyuMini` no longer has `canStartAt`, `prepare`, `commit` or `cancel`. `enter()`, `exit()`, `expand()`, `isActive()`, `state()` remain. Nothing on the page listens for swipe gestures any more, so YouTube's own scrolling and double-tap seek are untouched.
+- **Chevron is the entry point.** `[data-onlyu-miniplayer-chevron]` is injected at the top-left of the player (`z-index: 2147483100`, above YouTube overlays and the PiP button). It swallows `pointerdown`/`pointerup`/`touchstart`/`touchend`/`mousedown`/`mouseup`/`click` in capture phase (`stopPropagation`) so the tap is never read by YouTube's player as a video tap (which was showing the scrub bar and play/skip controls instead of minimising). Diagnostics logs `chevron tapped` then `chevron → miniplayer`.
+- **`fullscreen.js` no longer touches it.** `layoutPipButton`/`shiftControlLeft` and `findCCButton` skip `isOnlyuControl()` (piP button, chevron, card controls). Build 24's bug: the PiP spacing pass moved the chevron 45 px left (off-screen), so it vanished after a flash and the tap hit the video. The `.onlyu-pip-overlay` fallback moved to top-right so it cannot cover the chevron.
+- Card controls unchanged from v0.2.0: round pause/play (glyph follows video events), round close, tap the card to expand (used when YouTube renders no `ytp-miniplayer-ui`, which is the case on mobile web because it has no `setMinimized`).
 
 ### 6.0 Changes in v0.2.0
 
