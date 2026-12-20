@@ -1,7 +1,7 @@
 # Onlyu — Implementation Plan
 
 Status: **Phases 0–2 done on device** (Phase 1 v0.2.0; Phase 2 v0.3.1 ad blocking, header fix, confirmed working by the user). **Phase 3 implemented (v0.4.0; v0.4.1–v0.4.3 fixes after device tests)** — header "Open App" pill hidden (v0.4.1, confirmed fixed). Background auto-resume: v0.4.2 logs showed the lock sequence on device — the system pause event fires ~41 ms BEFORE `willResignActive` reaches JS, and a stale cycle opened earlier by a swallowed `blur` had already expired, so `leaveForeground()` opened a fresh cycle and snapshotted "not playing" (the 150 ms tolerance only ran in the other branch). v0.4.3 (`background.js` v0.4.1): `leaveForeground()` always opens a fresh cycle at `willResignActive`, with a 1 s pre-pause tolerance (a pause up to 1 s before leaving counts as the system transition pause). Harnesses green, v0.4.3 (8) fixed auto-resume (user-confirmed); v0.4.4 (9) fixes pause-on-return auto-resuming. Verification pending. Next: verify Phase 3 on device, then Phase 4. **v0.7.0 (build 21): high-resolution playback stutter fix** — native hardware-decode requirement for VP9/AV1 plus `codec-guard.js` fallback, and injected-script hot-path throttling; harnesses green, installed on the iPhone, device verification pending. **v0.8.0 (build 22): >1080p restored and confirmed smooth on device** — the v0.7.0 VP9 requirement was reverted (WebKit hardware-decodes VP9 on iOS since iOS 26.2's public supplemental-decoder opt-in), `codec-guard.js` v0.2.0 only keeps software 10-bit VP9 out, and AV1 stays hardware-only. See "Playback smoothness & scripting overhead" below and ARCHITECTURE §3.
-Last updated: 2026-12-20.
+Last updated: 2026-12-20 (v0.9.0 adds the swipe-down miniplayer, Phase A).
 
 ## 1. Goal
 
@@ -201,6 +201,35 @@ Device verification still required:
 - [ ] HDR/10-bit 4K: 10-bit VP9 is software on Apple silicon. Record whether it is hidden by the guard (`codec guard: hid 10-bit VP9 …`) or offered; if offered and janky, keep the guard active
 
 **Lesson learned (recorded so it is not repeated):** the app-process `VTIsHardwareDecodeSupported` result is not evidence about what WebKit can decode. WebKit decodes in its GPU process, and since iOS 26.2 any app can call the public `VTRegisterSupplementalVideoDecoderIfAvailable`, which WebKit already does. Always probe inside the WKWebView (`navigator.mediaCapabilities.decodingInfo`, `MediaSource.isTypeSupported`) on the actual device before changing codec policy. Hiding a codec is never a safe fallback: YouTube has no H.264 above 1080p, so hiding VP9 silently caps quality.
+
+### Miniplayer (swipe-down card) — Phase A, v0.9.0 (build 23) 🟡
+
+Goal: the YouTube-app behaviour of swiping down from the top-left of a playing video to shrink it
+into a floating card at the bottom-right while the rest of YouTube stays usable — without touching
+YouTube's HTML5 video.
+
+How the reference apps do it:
+- The iOS YouTube app uses a native UIKit miniplayer (not reusable in a web wrapper).
+- YouTube's desktop web *Miniplayer* reparents the same `#movie_player` into `ytd-miniplayer`
+  (verified live: `display:flex`, `ytd-app[miniplayerIsActive]`, the player moves into the card).
+- WebKit's player already ships the visuals: `movie_player.setMinimized(true)` adds
+  `ytp-player-minimized` and shows `ytp-miniplayer-ui` (scrim, close, play/pause, prev/next,
+  progress, expand). `m.youtube.com` does not mount `ytd-miniplayer`, but it does give the watch
+  player a body-level `#player-container-id.sticky-player`.
+
+Implemented (Phase A, single web view):
+- [x] `miniplayer.js` v0.1.0 (new module, document end, top frame only): `window.__onlyuMini.canStartAt/prepare/commit/cancel/enter/exit/expand/state`; `html.onlyu-miniplayer` pins `#player-container-id` bottom-right (`min(46vw, 260px)`, 16:9, safe areas, above the tab bar) with `!important` rules; `setMinimized(true)` on enter, `false` on exit; YouTube's own close control stops playback and expand returns to the watch page or navigates back to the rolling video; fallback close/expand only when no `ytp-miniplayer-ui` is rendered; observers + 700 ms sweep keep the card alive across SPA navigation and close it if YouTube tears the player down
+- [x] `MiniplayerSwipeRecognizer.swift` / `MiniplayerGestureCoordinator`: touch tracking via a non-beginning pan (WebKit's own scrolling is never blocked), gate on touch-down (`canStartAt`), scroll freeze at 24 pt (`prepare`), commit at 90 pt with ≤10 pt horizontal drift, light haptic, ~0.6 s scroll hold via delegate forwarders; Shorts and the bottom 80 pt excluded
+- [x] `BrowserController` owns the coordinator and exposes `enterMiniplayer()` / `exitMiniplayer()`; `BridgeMessage` decodes `{ type: "miniplayer", state }`; diagnostics logs card open/close and the swipe
+- [x] Debug builds make the web view inspectable (`inspectable` KVC + `developerExtrasEnabled`) so the page API can be driven from Safari's Web Inspector on the phone
+- [x] `scripts/tests/miniplayer.test.mjs` (fake DOM: gate, prepare/commit/cancel, style, minimize/restore, events, close control, following YouTube's minimized state, expand navigation) added to `scripts/test-scripts.sh`; all seven harnesses green; unsigned build green
+- [x] `scripts/run-device.sh` gains `ONLYU_LAUNCH=0` (install only; `devicectl launch` starts a stopped-at-debugger instance)
+- [ ] Device check `TESTING.md` §8: swipe down from the video top-left; card bottom-right; audio/video continue; Home/Search/Subscriptions keep it playing; close/expand controls; rotation; PiP; background; no regressions to scrolling, double-tap seek, or Shorts
+
+Fallback if mobile web tears the player down on SPA navigation (Phase B, only if device testing
+shows it): a dedicated player `WKWebView` kept on the watch page plus a separate browse
+`WKWebView`, with the player view shrinking in SwiftUI. That is the native-app architecture and a
+much larger refactor, so it is not built unless Phase A fails.
 
 ### Phase 6 — Hardening, diagnostics & polish
 

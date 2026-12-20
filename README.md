@@ -18,6 +18,7 @@ Onlyu does not rebuild YouTube. It wraps YouTube's own mobile web client (`m.you
 | 5 | Queue & sleep timer | 🟡 v0.6.0 (build 20) installed — queue core done: "Play next in queue" / "Play last in queue" at the top of YouTube's three-dot video menu (Shorts ignored), native queue panel + pill, drag reorder/remove, tap-to-play, auto-advance, repeat/shuffle, persistence; sleep timer still to come |
 | 6 | Hardening & diagnostics | ⬜ |
 | 6a | Playback smoothness / >1080p | ✅ v0.8.0 (build 22) — VP9 handed back to WebKit (hardware-decoded up to 4K60 on the iPhone 14 Pro), AV1 stays hardware-only; 2K/4K confirmed smooth on device (2026-12-20) |
+| 6b | Swipe-down miniplayer | 🟡 v0.9.0 (build 23) installed — swiping down from the video shrinks it into a floating card above the tab bar while the rest of YouTube keeps working; device verification pending (`TESTING.md` §8) |
 
 **v0.8.0 (build 22, verified on the iPhone 2026-12-20):** restores 2K/4K and playback is smooth. The v0.7.0 hardware-decode policy was built on a premise that no longer holds: `VTRegisterSupplementalVideoDecoderIfAvailable` became public in iOS 26.2 and WebKit's GPU process calls it, so a normal `WKWebView` on the iPhone 14 Pro hardware-decodes VP9 up to 4K60 (`powerEfficient` in `mediaCapabilities`). Requiring hardware decode for VP9 — and hiding it in `codec-guard.js` — was what pinned every video to H.264 1080p. Now only AV1 is required to be hardware (A17 Pro+), VP9 is left to WebKit, and the browser shows `vp09` again. `codec-guard.js` v0.2.0 only keeps software 10-bit VP9 out.
 
@@ -27,12 +28,14 @@ Onlyu does not rebuild YouTube. It wraps YouTube's own mobile web client (`m.you
 
 ```
 WKWebView (m.youtube.com)  ──  codec-guard.js, adblock.js, background.js, fullscreen.js,
-        │                       ui-cleanup.js, queue-bridge.js
+        │                       ui-cleanup.js, queue-bridge.js, miniplayer.js
         │  JS ⇄ Swift bridge (window.webkit.messageHandlers.onlyu)
         ▼
 Thin native shell  ──  audio session, background task, queue store, sleep timer,
                        fullscreen/PiP hand-off to iOS's own video player
 ```
+
+**v0.9.0 (build 23, installed on the iPhone, verification pending):** swipe-down miniplayer. Swiping down from the video shrinks it into a card at the bottom-right (WebKit's own minimized player, pinned by `miniplayer.js`) while YouTube's feeds, search and subscriptions stay usable. The iOS YouTube app's miniplayer is native UIKit; this is the web equivalent, built without touching the video stream.
 
 The reasoning behind this design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/RESEARCH.md](docs/RESEARCH.md).
 
@@ -42,7 +45,7 @@ The reasoning behind this design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.
 | --- | --- |
 | [docs/PLAN.md](docs/PLAN.md) | Goal, decisions, phases with tasks and acceptance criteria, risks, maintenance |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, file map, script loading, JS⇄Swift bridge protocol, data model |
-| [docs/USERSCRIPTS.md](docs/USERSCRIPTS.md) | Spec for each injected script: hooks, fields pruned, selectors, bridge events, failure modes |
+| [docs/USERSCRIPTS.md](docs/USERSCRIPTS.md) | Spec for each injected script: hooks, fields pruned, selectors, bridge events, failure modes (incl. §6 the miniplayer) |
 | [docs/RESEARCH.md](docs/RESEARCH.md) | What Video Lite and ProTube do to get ad-free YouTube, the evidence, and the implications for Onlyu |
 | [docs/SETUP.md](docs/SETUP.md) | Xcode signing with the personal team, running on the iPhone, free-team expiry, debugging with Web Inspector |
 | [docs/TESTING.md](docs/TESTING.md) | Manual acceptance test checklist for ads, background play, PiP, queue, sign-in |

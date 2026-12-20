@@ -43,7 +43,16 @@ scripts/build.sh
 
 # 2. Build (signed with automatic provisioning) + install + launch on the paired iPhone
 scripts/run-device.sh
+
+# install only, then open Onlyu from the home screen
+ONLYU_LAUNCH=0 scripts/run-device.sh
 ```
+
+`devicectl device process launch` starts a Debug build stopped at a debugger entry point
+("waiting for the debugger"), so the app can appear frozen until Xcode attaches. For a plain
+on-device check, install with `ONLYU_LAUNCH=0` and tap the icon. Debug builds make the web view
+inspectable, so the page can be inspected (and its `window.__onlyu*` APIs driven) from Safari's
+Develop menu while the phone is unlocked and on the same network.
 
 `run-device.sh` runs, in order:
 

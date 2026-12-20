@@ -16,7 +16,8 @@ Onlyu is a **web-native wrapper**: YouTube's mobile website is the entire produc
 │  ├─ WKUIDelegate           window.open / target=_blank → load in same web view │
 │  ├─ WKScriptMessageHandler bridge name: "onlyu"  (via WeakScriptMessageHandler)│
 │  ├─ ContentRuleStore       compiles/loads adblock-rules.json → WKContentRuleList│
-│  └─ ScriptLoader           bundles Scripts/*.js into WKUserScripts             │
+│  ├─ ScriptLoader           bundles Scripts/*.js into WKUserScripts             │
+│  └─ MiniplayerGestureCoordinator  swipe-down → page miniplayer card            │
 │                                                                               │
 │ WKWebView  ──loads──►  https://m.youtube.com/                                  │
 │   configuration:                                                               │
@@ -31,10 +32,10 @@ Onlyu is a **web-native wrapper**: YouTube's mobile website is the entire produc
 │                                                                               │
 │ Injected (page world, all frames)                                              │
 │   documentStart: codec-guard.js → adblock.js → background.js → fullscreen.js   │
-│   documentEnd:   ui-cleanup.js → queue-bridge.js                               │
+│   documentEnd:   ui-cleanup.js → queue-bridge.js → miniplayer.js (top frame)   │
 │                                                                               │
 │ Native services (added in later phases)                                        │
-│   QueueStore · SleepTimer · Diagnostics · NowPlaying/RemoteCommand (optional)   │
+│   QueueStore · SleepTimer · Diagnostics · MiniplayerGestureCoordinator         │
 └───────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -90,6 +91,7 @@ Scripts are plain `.js` files in `Onlyu/Scripts/`, copied into the bundle as res
 | 4 | `fullscreen.js` | document start | all | Make `requestFullscreen` route to `video.webkitEnterFullscreen()`; expose PiP helpers |
 | 5 | `ui-cleanup.js` | document end | all | CSS/JS cleanup: banners, feed ads, optional Shorts hiding, dark theme |
 | 6 | `queue-bridge.js` | document end | all | Inject "Play next/last in queue" into YouTube's three-dot video menu, report watch-player events/navigation, expose `window.__onlyuQueue` (top YouTube frame only) |
+| 7 | `miniplayer.js` | document end | top frame only | Swipe-down miniplayer card: minimize WebKit's own player, pin `#player-container-id` bottom-right, expose `window.__onlyuMini` (enter/exit/expand/cancel), bridge `miniplayer` state events |
 
 `WebViewConfigurationBuilder` adds one tiny bootstrap `WKUserScript` before the modules (`window.__onlyuMediaPolicy = { version: 1, hardwareDecodeRequired: bool }`). It is not a separate module: it only tells `codec-guard.js` whether WebKit is already enforcing hardware decode.
 
@@ -118,13 +120,15 @@ All payloads are plain objects with a `type` string. Unknown types are ignored (
 | `stats` | `{ script, pruned, blocked, dismissed }` | When counters change (throttled) | Diagnostics counters |
 | `log` | `{ script, level, message }` | Errors and milestones only | `os_log` / diagnostics |
 | `navigation` | `{ url }` | `origin + pathname + search` changed (hash ignored) | Queue context, diagnostics |
+| `miniplayer` | `{ state: "active" \| "closed" }` | The miniplayer card opened (`miniplayer.js` entered) or closed (close control, expand, player torn down by YouTube) | Diagnostics log lines; available for future native UI |
 
 ### Native → page
 
 Native drives the page with `evaluateJavaScript`. Two kinds of calls:
 
 - **Queue bridge commands** (Phase 5, `BrowserController` extension): `window.__onlyuQueue.playVideoById(id)`, `.pause()`, `.play()`, `.seekTo(s)`, `.setRate(r)`, `.getState()`, `.sweep()`. `playVideo(id:)` validates the id (`^[A-Za-z0-9_-]{6,20}$`) and JSON-quotes it before interpolating. `playVideoById` uses YouTube's own SPA router via a synthetic watch anchor (replay via `seekTo(0)` + `playVideo()` when the id is already current; hard-navigation fallback after 2.5 s).
-- **Module hooks** exposed as namespaced functions: `window.__onlyuBg.*` (background), `window.__onlyuFs.enterPiP()` (fullscreen/PiP), `window.__onlyuQueue.*` (queue).
+- **Module hooks** exposed as namespaced functions: `window.__onlyuBg.*` (background), `window.__onlyuFs.enterPiP()` (fullscreen/PiP), `window.__onlyuQueue.*` (queue), `window.__onlyuMini.canStartAt/prepare/commit/cancel/enter/exit/expand/state` (miniplayer).
+- **Miniplayer calls are synchronous with respect to painting.** The gesture coordinator runs `canStartAt`/`prepare`/`commit` from a touch handler and waits for the result on the runloop (bounded ~0.2 s); the page handlers are pure DOM/player calls so they return in the first turn. `commit` must keep that contract.
 
 Keep the set of native → page calls small and documented here when added.
 
@@ -192,6 +196,24 @@ Owned by `BrowserController`; created after the web view. Listens on `Notificati
 
 The page-side counterpart is `background.js` (docs/USERSCRIPTS.md §2): visibility spoof, swallowed lifecycle events that never overwrite the `leaveForeground()` snapshot, a 1 s transition window (system pre-pause accepted up to 3.5 s before `willResignActive` when not user-initiated) with a pause event net and a 250 ms page-side self-heal interval, and the JS entry points `leaveForeground()`, `enterForeground()`, `resume()`, `isPlaying()`, `resumeAfterInterruption()`.
 
+### `MiniplayerGestureCoordinator` (v0.9.0)
+
+Owned by `BrowserController`. The visual miniplayer is entirely in the page; this class only
+decides when a swipe happened.
+
+- It does not add a competing `UIPanGestureRecognizer`. It installs a non-beginning
+  `TrackingPanGestureRecognizer` (delegate returns false from `gestureRecognizerShouldBegin`)
+  that only reports touch travel, so WebKit's scrolling keeps working exactly as before.
+- The first touch on a watch page asks `window.__onlyuMini.canStartAt(x, y)`. A downward drag
+  past 24 pt calls `prepare()` (freezes the page scroll offset); 90 pt with ≤10 pt horizontal
+  drift calls `commit()` (minimize the player + pin the card) and takes one light haptic.
+  A commit takes a short (~0.6 s) scroll hold, implemented by wrapping the delegates WebKit
+  installed on its internal recognizers in `SimultaneousPanForwarder` so that fresh
+  one-finger downward drags are not recognized simultaneously while the card settles.
+- Shorts and the bottom 80 pt (the floating tab bar) never start a miniplayer.
+- Debug builds make the web view inspectable (`inspectable` KVC + `developerExtrasEnabled`),
+  which is how the page-side API can be driven from Safari's Web Inspector on the phone.
+
 ### `DiagnosticsStore` + hidden diagnostics sheet (Phase 1, grows in Phase 6)
 
 - `Features/DiagnosticsStore.swift` is an `ObservableObject` fed by `BrowserController` from bridge messages and native callbacks: installed script versions and install counts, content-rule state + rule count, page-load count, current URL, last `navigation` bridge URL, per-script stats, and a ring buffer of the last 120 logs. Every entry is mirrored to `os_log` through `Support/Log.swift` (categories `web`, `bridge`, `ads`, `background`, `pip`, `queue`, `diagnostics`; subsystem `com.knath88.onlyu`).
@@ -225,6 +247,7 @@ Onlyu/
     BrowserController.swift           Owns WKWebView; navigation/UI/gesture/script-message delegates; hidden gesture
     WebViewConfigurationBuilder.swift WKWebViewConfiguration factory (see §3)
     ScriptLoader.swift                Loads Scripts/*.js → [WKUserScript] in fixed order
+    MiniplayerSwipeRecognizer.swift   MiniplayerGestureCoordinator + tracking pan (swipe → page card)
     ContentRuleStore.swift            Compiles/loads adblock-rules.json; reports rule count
   Bridge/
     BridgeMessage.swift               Typed decoding of page → native payloads (+ PlayerEvent, ScriptStats)
@@ -239,7 +262,7 @@ Onlyu/
     Log.swift                         os_log categories and script→category mapping
     AppInfo.swift                     Marketing version + build string
   Scripts/
-    codec-guard.js  adblock.js  background.js  fullscreen.js  ui-cleanup.js  queue-bridge.js
+    codec-guard.js  adblock.js  background.js  fullscreen.js  ui-cleanup.js  queue-bridge.js  miniplayer.js
   Resources/
     adblock-rules.json
   Assets.xcassets/
@@ -247,7 +270,7 @@ Config/
   Info.plist
 scripts/
   build.sh  run-device.sh  test-scripts.sh
-  tests/adblock.test.mjs  tests/background.test.mjs
+  tests/*.test.mjs (adblock, background, codec-guard, fullscreen, ui-cleanup, queue-bridge, miniplayer)
 ```
 
 ## 10. Threading & lifecycle notes

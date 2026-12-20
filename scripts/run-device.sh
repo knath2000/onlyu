@@ -8,6 +8,11 @@ DEVICE_ID="${ONLYU_DEVICE_ID:-00008120-000A75340AC0201E}"
 BUNDLE_ID="${ONLYU_BUNDLE_ID:-com.knath88.onlyu}"
 CONFIGURATION="${ONLYU_CONFIGURATION:-Debug}"
 
+# Onlyu is normally started from the home screen. `devicectl ... launch` starts it stopped at
+# a debugger entry point ("waiting for the debugger"), which leaves the app frozen, so launching
+# is opt-out: pass ONLYU_LAUNCH=0 to install only.
+LAUNCH="${ONLYU_LAUNCH:-1}"
+
 if ! xcrun devicectl list devices 2>/dev/null | grep -q "$DEVICE_ID"; then
   echo "error: iPhone $DEVICE_ID is not listed by devicectl. Unlock it, connect USB or the same Wi-Fi, and retry." >&2
   echo "       xcrun devicectl list devices" >&2
@@ -33,5 +38,9 @@ fi
 echo "==> Installing $APP_PATH"
 xcrun devicectl device install app --device "$DEVICE_ID" "$APP_PATH"
 
-echo "==> Launching $BUNDLE_ID"
-xcrun devicectl device process launch --device "$DEVICE_ID" "$BUNDLE_ID"
+if [[ "$LAUNCH" == "1" ]]; then
+  echo "==> Launching $BUNDLE_ID"
+  xcrun devicectl device process launch --device "$DEVICE_ID" "$BUNDLE_ID"
+else
+  echo "==> Installed. Open Onlyu from the iPhone home screen."
+fi

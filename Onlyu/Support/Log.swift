@@ -21,6 +21,7 @@ enum Log {
         case "background": return background
         case "fullscreen": return pip
         case "queue-bridge": return queue
+        case "miniplayer": return pip
         case "ui-cleanup": return web
         default: return bridge
         }

@@ -408,6 +408,106 @@ Video payload sent to native: `{ videoId, title, channel, duration (seconds), th
 
 ---
 
-## 6. Version tracking
+## 6. `miniplayer.js` — injected at document end, top YouTube frame only
+
+Goal: the YouTube-app behaviour of swiping down from a playing video to shrink it into a
+floating card at the bottom-right, with playback continuing while the rest of YouTube is used.
+This is **not** Picture-in-Picture (that is `fullscreen.js` + iOS's system player); it is an
+in-page card.
+
+How YouTube's own players do it:
+
+- **Desktop web:** right-click → *Miniplayer* reparents the same `#movie_player` into
+  `ytd-miniplayer` (fixed bottom-right). We verified this live: `ytd-miniplayer` becomes
+  `display:flex`, `ytd-app.miniplayerIsActive` is set, and the player element moves into the card.
+- **WebKit's player** ships the visuals either way: `movie_player.setMinimized(true)` adds
+  `ytp-player-minimized` to the player root and shows `ytp-miniplayer-ui` (scrim, close,
+  play/pause, previous/next, progress, expand-to-watch-page). The host page positions the player.
+- **The iOS YouTube app** uses native UIKit for its miniplayer, which a web wrapper cannot reuse.
+
+The mobile web client does **not** mount `ytd-miniplayer`, but it does give the watch player a
+body-level container (`#player-container-id.sticky-player`), so Onlyu builds the card itself on
+top of WebKit's minimized player.
+
+**Status (v0.1.0, app v0.9.0):** implemented as specified below; verified by
+`scripts/tests/miniplayer.test.mjs` (`scripts/test-scripts.sh`); device verification pending.
+
+### 6.1 Public API (`window.__onlyuMini`)
+
+| Member | Purpose |
+| --- | --- |
+| `canStartAt(x, y)` | Read-only gate: watch page, a non-preview `#movie_player`, video playing (`getPlayerState()` 1/3 or `!paused`). Returns `{ ok, onVideo, playing, videoId, top, height, pageY }` or `{ ok: false, reason }` (`already-active`, `no-player`, `not-playing`, `player-hidden`) |
+| `prepare(x, y)` | Calls `canStartAt`, records `window.scrollY`, sets `document.body.style.overflow = 'hidden'`. Returns `{ ok, scrollY, videoRectTop, videoRectHeight, videoId }` |
+| `commit()` | Synchronous: restores the frozen offset, adds `onlyu-miniplayer` to `<html>`, calls `player.setMinimized(true)` (+ `setActiveMiniplayer(true)` when present), schedules a scroll re-assert and the fallback controls. Refuses if `prepare` is older than 8 s, the player is gone or paused. Posts `{ type: "miniplayer", state: "active" }` |
+| `cancel()` | Unfreezes scrolling and restores the offset (a swipe that turned out not to be a miniplayer) |
+| `enter(x, y)` | `prepare` + `commit` in one call (diagnostics, tests, shortcuts) |
+| `exit({focus})` | Removes the card class and fallback controls, `setMinimized(false)`, unfreezes scrolling, posts `{ state: "closed" }` |
+| `expand()` | Restores the watch layout in place when the page still shows the playing video, otherwise closes the card and SPA-navigates to `/watch?v=<videoId>` |
+| `isActive()` / `state()` | Diagnostics |
+
+### 6.2 Card layout (CSS, `!important` on every positioning property)
+
+YouTube writes inline `position/top/height/transform` on `#player-container-id` as the page
+scrolls, so the card rules must win:
+
+```css
+html.onlyu-miniplayer #player-container-id {
+  position: fixed; right: max(12px, env(safe-area-inset-right));
+  bottom: calc(64px + env(safe-area-inset-bottom)); top: auto; width: min(46vw, 260px);
+  height: auto; transform: none; z-index: 2147482000; border-radius: 12px;
+  overflow: hidden; box-shadow: 0 8px 28px rgba(0,0,0,.65); background: #000;
+}
+html.onlyu-miniplayer #player-container-id #movie_player {
+  width: 100%; height: auto; aspect-ratio: 16 / 9; position: relative;
+}
+```
+
+The card sits just above YouTube's floating tab bar (`64px`, the same offset the queue pill
+uses) and inside the safe areas. YouTube's own close / expand controls are forced visible so the
+card is dismissible even when the player's controls are hidden.
+
+### 6.3 Behaviour
+
+- **Staying alive:** `yt-navigate-finish`, `yt-navigate-start`, `popstate`, a `MutationObserver`
+  on the document, and a 700 ms sweep re-apply the card after YouTube re-renders. If YouTube
+  leaves the minimized state on its own (its `onCloseMiniplayer` path), the card closes with it.
+  If the player container disappears entirely, the card closes and logs it.
+- **Opening another video:** a SPA navigation to a watch page while the card is up closes the
+  card and restores the normal watch layout.
+- **Close control:** `.ytp-miniplayer-close-button` / `.ytp-gated-actions-overlay-miniplayer-close-button`
+  stops playback and closes the card (as in the YouTube app).
+- **Expand control:** `.ytp-miniplayer-expand-watch-page-button` calls `expand()`.
+- **Fallback controls:** only when YouTube renders no `ytp-miniplayer-ui` at all (renamed or
+  removed in a future build), a small close/expand pair is injected into the player
+  (`.onlyu-miniplayer-fallback`).
+- **Shorts and other hosts:** ignored. Sub-frames only post their version marker; the module is
+  injected top-frame-only.
+
+### 6.4 Native counterpart (`MiniplayerGestureCoordinator`)
+
+The swipe is decided in Swift (see ARCHITECTURE §7 "MiniplayerGestureCoordinator"); the page
+never listens for touch events, so YouTube's own gestures (double-tap seek, scroll-to-fullscreen)
+are untouched. The native side calls `canStartAt` on touch-down, `prepare` at 24 pt and `commit`
+at 90 pt with ≤10 pt horizontal drift, and blocks Shorts and the bottom 80 pt.
+
+### 6.5 Failure modes
+
+- **Player does not shrink / black card:** `setMinimized` is not on this player build. Diagnostics
+  logs `entered miniplayer (setMinimized unavailable)`; the card still pins the container, which
+  is the degraded-but-usable outcome.
+- **Card fights the page:** the `!important` rules are the contract; if YouTube adds its own
+  `position: fixed` container, check `player-container-id` in Web Inspector.
+- **SPA navigation swaps the container:** the observer + sweep re-apply the card; if the player is
+  torn down the card closes (logged) rather than pinning a dead element.
+- **Non-watch pages:** `canStartAt` refuses with `no-player`, so the gesture is a no-op there.
+
+Harness: `node scripts/tests/miniplayer.test.mjs Onlyu/Scripts/miniplayer.js` (fake DOM): gate on
+watch page / paused / Shorts / off-host, prepare→commit scroll freeze and offset restore, style
+injection, minimize + restore calls, `active`/`closed` events, close control stopping playback,
+the card following YouTube's own minimized state, and expand navigating back to the video.
+
+---
+
+## 7. Version tracking
 
 Each module keeps `var VERSION = "x.y.z"` and posts `scriptInstalled`. Bump the version whenever behaviour changes, and record the matching app build in the diagnostics screen. When YouTube changes something, the diagnostics screen should make it obvious which module is stale (e.g. `adblock` installed but `pruned` counter not rising).

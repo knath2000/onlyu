@@ -79,6 +79,10 @@ final class DiagnosticsStore: ObservableObject {
                 message: "stats pruned=\(newStats.pruned) blocked=\(newStats.blocked) dismissed=\(newStats.dismissed) ssai=\(newStats.ssai)"
             )
 
+        case let .miniplayer(state):
+            appendLog(script: "miniplayer", level: "info", message: "card \(state)")
+            Log.log(script: "miniplayer", level: "info", message: "card \(state)")
+
         case let .unknown(type):
             appendLog(script: "bridge", level: "debug", message: "unknown message type: \(type)")
         }

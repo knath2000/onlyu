@@ -12,6 +12,8 @@ enum BridgeMessage: Equatable {
     case player(PlayerEvent)
     case queue(QueueCommand)
     case stats(ScriptStats)
+    /// In-page miniplayer card opened/closed (`miniplayer.js`).
+    case miniplayer(state: String)
     case unknown(type: String)
 
     init?(body: Any) {
@@ -41,6 +43,8 @@ enum BridgeMessage: Equatable {
             self = .queue(QueueCommand(dictionary: dictionary))
         case "stats":
             self = .stats(ScriptStats(dictionary: dictionary))
+        case "miniplayer":
+            self = .miniplayer(state: dictionary["state"] as? String ?? "unknown")
         default:
             self = .unknown(type: type)
         }

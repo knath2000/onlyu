@@ -26,6 +26,7 @@ final class BrowserController: NSObject {
 
     private let diagnostics: DiagnosticsStore
     private let backgroundKeeper: BackgroundPlaybackKeeper
+    private let miniplayerGesture: MiniplayerGestureCoordinator
 
     init(diagnostics: DiagnosticsStore) {
         self.diagnostics = diagnostics
@@ -34,6 +35,8 @@ final class BrowserController: NSObject {
         self.webView = webView
         // Owns background-task / audio-session handling for background playback (Phase 3).
         backgroundKeeper = BackgroundPlaybackKeeper(webView: webView, diagnostics: diagnostics)
+        // Swipe-down-from-the-video miniplayer: the page renders the card, this decides when.
+        miniplayerGesture = MiniplayerGestureCoordinator(webView: webView, diagnostics: diagnostics)
         super.init()
 
         let controller = configuration.userContentController
@@ -51,6 +54,7 @@ final class BrowserController: NSObject {
         webView.overrideUserInterfaceStyle = .dark
 
         installHiddenDiagnosticsGesture()
+        miniplayerGesture.install(on: webView)
         loadStartPage()
     }
 
@@ -238,6 +242,26 @@ extension BrowserController {
     func setPlaybackRate(_ rate: Double) {
         guard rate.isFinite, (0.25...4).contains(rate) else { return }
         evaluateQueue("window.__onlyuQueue && window.__onlyuQueue.setRate(\(rate))", label: "setRate")
+    }
+}
+
+// MARK: - Miniplayer (native → page)
+
+extension BrowserController {
+    /// Starts the in-page miniplayer without a gesture (diagnostics, shortcuts, tests).
+    func enterMiniplayer() {
+        diagnostics.appendLog(script: "miniplayer", level: "info", message: "enter from native")
+        webView.evaluateJavaScript("window.__onlyuMini && window.__onlyuMini.enter()") { _, error in
+            if let error {
+                Log.pip.error("enterMiniplayer failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// Leaves the miniplayer and returns to the watch page.
+    func exitMiniplayer() {
+        diagnostics.appendLog(script: "miniplayer", level: "info", message: "exit from native")
+        webView.evaluateJavaScript("window.__onlyuMini && window.__onlyuMini.exit({focus:true})") { _, _ in }
     }
 }
 

@@ -106,7 +106,7 @@ Sleep timer rows 5.14–5.16 are implemented in the Phase 5 follow-up; the queue
 | --- | --- | --- |
 | 6.1 | Continuous mixed session: 20 minutes of video, background audio, PiP, queue advances, rotation, lock/unlock | No crash, no hang; audio never stuck; memory returns to baseline after leaving watch pages |
 | 6.2 | Launch from cold start | Reaches YouTube home in a reasonable time (note seconds); no flash of white |
-| 6.3 | Diagnostics sheet | Shows all six script versions, rule list compiled + count, prune/dismiss stats, current URL, recent logs; "Reload page" works; "Copy diagnostics" produces text |
+| 6.3 | Diagnostics sheet | Shows all seven script versions, rule list compiled + count, prune/dismiss stats, current URL, recent logs; "Reload page" works; "Copy diagnostics" produces text |
 | 6.4 | Turn airplane mode on, play a cached-free page, turn it off | Graceful offline page; reconnect works without relaunch |
 | 6.5 | 20 minutes of background audio | Battery drain acceptable (record %/20 min for comparison) |
 | 6.6 | Re-sign cycle: wait for 7-day expiry (or revoke profile), run `scripts/run-device.sh` | App reinstalls and launches; signed-in account and queue are still there |
@@ -116,6 +116,23 @@ Sleep timer rows 5.14–5.16 are implemented in the Phase 5 follow-up; the queue
 | 6.10 | On an A17 Pro or later device (if available) | Hardware AV1 is allowed (4K AV1 offered); on A16 AV1 stays unavailable (`av01` false) and VP9 is used at 2K/4K |
 | 6.11 | 10-bit/HDR 4K video on the A16 | If it plays, watch for stutter: 10-bit VP9 is software unless the native policy is active. If it stutters, the JS fallback should be hiding it (`codec guard: hid 10-bit VP9 …`) — check diagnostics |
 | 6.12 | Measure smoothness objectively if 2K/4K looks janky | `video.getVideoPlaybackQuality()` dropped frames staying near 0 while `requestVideoFrameCallback` intervals > 20 ms means main-thread jank (injected scripts), not decode |
+
+## 8. Miniplayer (v0.9.0)
+
+Use a normal long-form video (not a Short, not made-for-kids).
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 8.1 | Play a video; swipe down starting in the top-left of the video, ~90 pt | The video shrinks into a rounded card bottom-right above the tab bar without jumping; playback continues; light haptic; diagnostics shows `miniplayer: entered miniplayer` and `card active` |
+| 8.2 | Tap Home, Search, a channel, Subscriptions | Card stays put and keeps playing; feed scrolling is smooth |
+| 8.3 | Open another video from the feed | Card closes and the normal watch page opens |
+| 8.4 | Tap the card's expand control | Returns to the watch page of the playing video (or reopens it if you had left the watch page) |
+| 8.5 | Tap the card's close control | Playback stops, card disappears, watch layout restored |
+| 8.6 | Swipe down partly (30–50 pt) and release | Nothing happens; the page scrolls normally and is not left frozen |
+| 8.7 | Tap the video twice (double-tap seek), scroll the watch page, swipe up | Unchanged YouTube behaviour; no accidental card |
+| 8.8 | Swipe down on the Shorts feed and on the home feed | Scrolling works; no card |
+| 8.9 | With the card open: rotate to landscape and back, background the app for 30 s, enter PiP from the card if possible | Card re-anchors correctly; audio continues in the background; no crash |
+| 8.10 | Diagnostics | `miniplayer v0.1.0` installed; logs show the swipe coordinates and card open/close |
 
 ## 7. Smoke test for the weekly re-sign
 
