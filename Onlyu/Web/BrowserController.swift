@@ -120,8 +120,14 @@ final class BrowserController: NSObject {
         if let ruleList { configuration.userContentController.add(ruleList) }
         let wv = WKWebView(frame: rootView.bounds, configuration: configuration)
         configure(wv, role: "watch")
+        // Opaque black card surface: nothing from the browse web view must show through.
+        wv.isOpaque = true
+        wv.backgroundColor = .black
+        wv.scrollView.isOpaque = true
+        wv.scrollView.backgroundColor = .black
         wv.layer.masksToBounds = true
         wv.layer.cornerRadius = 0
+        wv.layer.cornerCurve = .continuous
         watchWebView = wv
         rootView.addSubview(wv)
         attachWatchGestures(wv)
@@ -182,6 +188,9 @@ final class BrowserController: NSObject {
         }
     }
 
+    /// Rounded 16:9 card corners matching the YouTube app miniplayer.
+    static let miniplayerCornerRadius: CGFloat = 18
+
     /// Frame of the miniplayer card in root-view coordinates (bottom-right above the tab bar).
     func miniplayerCardFrame() -> CGRect {
         let bounds = rootView.bounds
@@ -207,7 +216,7 @@ final class BrowserController: NSObject {
             options: [.curveEaseInOut, .allowUserInteraction],
             animations: {
                 wv.frame = target
-                wv.layer.cornerRadius = 12
+                wv.layer.cornerRadius = Self.miniplayerCornerRadius
             }
         )
         diagnostics.appendLog(script: "watch", level: "info", message: "miniplayer card frame \(Int(target.width))x\(Int(target.height))")
@@ -252,7 +261,7 @@ final class BrowserController: NSObject {
             wv.layer.cornerRadius = 0
         case .miniplayer:
             wv.frame = miniplayerCardFrame()
-            wv.layer.cornerRadius = 12
+            wv.layer.cornerRadius = Self.miniplayerCornerRadius
         case .hidden:
             break
         }

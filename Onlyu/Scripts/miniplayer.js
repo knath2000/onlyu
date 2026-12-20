@@ -30,6 +30,23 @@
 //     `ytp-miniplayer-ui`; the card therefore carries its own app-style controls: large round
 //     pause/play and close buttons over the video (as in the YouTube app) and tap-to-expand.
 //     Playback state is tracked so the button glyph flips.
+// v0.7.1 (app v0.10.0):
+//   - Fix card play/pause glyph: playing video showed the Play icon on activation. The glyph
+//     (and toggle) now use the tracked card player/video first (state.cardPlayer/cardVideo)
+//     instead of relying only on getMainPlayer()'s class-sensitive selectors; the initial
+//     glyph is derived from actual playback state instead of being hardcoded; glyph state is
+//     reset when controls are removed; document-level capture listeners (play/playing/pause/
+//     ended) keep it synced even if YouTube replaces the <video>.
+// v0.7.0 (app v0.10.0):
+//   - Card is video + two big YouTube-app-style buttons only. All watch-page chrome
+//     (#player-control-overlay, .player-controls-content, the top-controls portal with
+//     autoplay/CC/gear/chevron/PiP, YouTube miniplayer UI and every sibling overlay) is
+//     hidden while the card is active; fullscreen.js auto-hide cannot re-show it.
+//   - Fix: the card-mode hide rule also matched .onlyu-miniplayer-controls, so our pause and
+//     close buttons were never visible. Now only the chevron is hidden.
+//   - Controls always render in card mode (even if YouTube mounts .ytp-miniplayer-ui) in a
+//     fixed body-level layer above the player, with ~33vh translucent dark circles (pause/play
+//     top-left, close top-right) and larger white glyphs matching the YouTube app miniplayer.
 // v0.6.1 (app v0.9.9, build 32 script update):
 //   - Tap-to-expand moves from the `.onlyu-miniplayer-tap` overlay div (which sat under
 //     YouTube's `#player-control-overlay` touch surface in the card's stacking context, so
@@ -115,7 +132,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.6.1';
+  var VERSION = '0.7.1';
   var SCRIPT = 'miniplayer';
 
   function post(payload) {
@@ -347,19 +364,31 @@
       '  opacity: 1 !important;',
       '  pointer-events: auto !important;',
       '}',
-      // App-style card controls (used when YouTube's own ytp-miniplayer-ui is absent).
+      // App-style card controls: YouTube's miniplayer look — two big translucent dark circles
+      // (pause/play top-left, close top-right) over a clean video. Sized in vh (== card height).
       'html.' + HTML_CLASS + ' .' + CARD_CONTROLS_CLASS + ' {',
-      '  position: absolute; inset: 0; z-index: 8; pointer-events: none;',
+      '  position: fixed !important; inset: 0 !important; z-index: 2147483600 !important;',
+      '  pointer-events: none !important; display: block !important;',
       '}',
       'html.' + HTML_CLASS + ' .' + CARD_CONTROLS_CLASS + ' button {',
-      '  position: absolute; top: 6px; width: 40px; height: 40px; border-radius: 50%;',
-      '  border: 0; padding: 0; cursor: pointer; pointer-events: auto; color: #fff;',
-      '  background: rgba(0, 0, 0, 0.55); display: flex; align-items: center;',
-      '  justify-content: center; -webkit-tap-highlight-color: transparent;',
+      '  position: absolute !important; top: 3.5vh !important;',
+      '  width: 33vh !important; height: 33vh !important; min-width: 0 !important; min-height: 0 !important;',
+      '  max-width: none !important; max-height: none !important;',
+      '  margin: 0 !important; padding: 0 !important; border: 0 !important; border-radius: 50% !important;',
+      '  box-sizing: border-box !important; cursor: pointer !important; pointer-events: auto !important;',
+      '  color: #fff !important; background: rgba(0, 0, 0, 0.55) !important;',
+      '  display: flex !important; align-items: center !important; justify-content: center !important;',
+      '  -webkit-tap-highlight-color: transparent !important; touch-action: manipulation !important;',
+      '  transition: background-color 0.12s ease !important;',
       '}',
-      'html.' + HTML_CLASS + ' .' + CARD_CONTROLS_CLASS + ' button.onlyu-mini-pause { left: 6px; }',
-      'html.' + HTML_CLASS + ' .' + CARD_CONTROLS_CLASS + ' button.onlyu-mini-close { right: 6px; }',
-      'html.' + HTML_CLASS + ' .' + CARD_CONTROLS_CLASS + ' svg { width: 22px; height: 22px; display: block; pointer-events: none; }',
+      'html.' + HTML_CLASS + ' .' + CARD_CONTROLS_CLASS + ' button:active {',
+      '  background: rgba(0, 0, 0, 0.72) !important;',
+      '}',
+      'html.' + HTML_CLASS + ' .' + CARD_CONTROLS_CLASS + ' button.onlyu-mini-pause { left: 3.5vh !important; right: auto !important; }',
+      'html.' + HTML_CLASS + ' .' + CARD_CONTROLS_CLASS + ' button.onlyu-mini-close { right: 3.5vh !important; left: auto !important; }',
+      'html.' + HTML_CLASS + ' .' + CARD_CONTROLS_CLASS + ' svg {',
+      '  width: 78% !important; height: 78% !important; display: block !important; pointer-events: none !important;',
+      '}',
       // Keep YouTube's own player overlays out of the card while it is active.
       'html.' + HTML_CLASS + ' #movie_player .ytp-chrome-top,',
       'html.' + HTML_CLASS + ' #movie_player .ytp-chrome-bottom,',
@@ -368,8 +397,41 @@
       'html.' + HTML_CLASS + ' #movie_player .ytp-progress-bar-container,',
       'html.' + HTML_CLASS + ' #movie_player .ytp-pause-overlay,',
       'html.' + HTML_CLASS + ' #movie_player .ytp-title,',
-      'html.' + HTML_CLASS + ' #movie_player .ytp-chapter-container {',
-      '  display: none !important;',
+      'html.' + HTML_CLASS + ' #movie_player .ytp-chapter-container,',
+      // Mobile watch page chrome + Onlyu's top-controls portal + any YouTube miniplayer UI:
+      // in card mode the card is just the video and our two buttons.
+      'html.' + HTML_CLASS + ' #player-control-overlay,',
+      'html.' + HTML_CLASS + ' .player-controls-content,',
+      'html.' + HTML_CLASS + ' .player-controls-background,',
+      'html.' + HTML_CLASS + ' .player-controls-background-container,',
+      'html.' + HTML_CLASS + ' .player-controls-top,',
+      'html.' + HTML_CLASS + ' .player-controls-top-right,',
+      'html.' + HTML_CLASS + ' player-top-controls,',
+      'html.' + HTML_CLASS + ' .ytwPlayerTopControlsHost,',
+      'html.' + HTML_CLASS + ' .ytp-miniplayer-ui,',
+      'html.' + HTML_CLASS + ' .ytp-popup,',
+      'html.' + HTML_CLASS + ' .ytp-settings-menu,',
+      'html.' + HTML_CLASS + ' .ytp-gradient-top,',
+      'html.' + HTML_CLASS + ' .ytp-gradient-bottom,',
+      'html.' + HTML_CLASS + ' .ytp-pause-overlay {',
+      '  display: none !important; visibility: hidden !important; opacity: 0 !important;',
+      '  pointer-events: none !important;',
+      '}',
+      // Beat fullscreen.js's `:has()` / portal rules (higher specificity + later stylesheet).
+      'html.' + HTML_CLASS + '.onlyu-controls .player-controls-content:has(> [data-onlyu-top-controls="1"]),',
+      'html.' + HTML_CLASS + '.onlyu-controls[data-onlyu-playback-controls] .player-controls-content:has(> [data-onlyu-top-controls="1"]) {',
+      '  display: none !important; visibility: hidden !important; opacity: 0 !important;',
+      '  pointer-events: none !important;',
+      '}',
+      'html.' + HTML_CLASS + '.onlyu-controls [data-onlyu-top-controls="1"],',
+      'html.' + HTML_CLASS + '.onlyu-controls [data-onlyu-top-controls="1"] > [data-onlyu-top-kind] {',
+      '  display: none !important; visibility: hidden !important; opacity: 0 !important;',
+      '  pointer-events: none !important;',
+      '}',
+      // Safety net: any direct sibling overlay of the video container stays out of the card.
+      'html.' + HTML_CLASS + ' #movie_player .html5-video-container ~ * {',
+      '  display: none !important; visibility: hidden !important; opacity: 0 !important;',
+      '  pointer-events: none !important;',
       '}',
       // The in-player chevron button (enter the miniplayer from the top-left of the video).
       '.onlyu-miniplayer-chevron {',
@@ -395,8 +457,7 @@
       '  z-index: 2 !important; pointer-events: auto !important;',
       '}',
       '.onlyu-miniplayer-chevron[aria-pressed="true"] { opacity: 0.85 !important; }',
-      'html.' + HTML_CLASS + ' .onlyu-miniplayer-chevron,',
-      'html.' + HTML_CLASS + ' .' + CARD_CONTROLS_CLASS + ' {',
+      'html.' + HTML_CLASS + ' .onlyu-miniplayer-chevron {',
       '  display: none !important;',
       '}',
     ].join('\n');
@@ -710,20 +771,20 @@
     var ns = 'http://www.w3.org/2000/svg';
     var svg = document.createElementNS(ns, 'svg');
     svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('width', '22');
-    svg.setAttribute('height', '22');
+    svg.setAttribute('width', '24');
+    svg.setAttribute('height', '24');
     svg.setAttribute('aria-hidden', 'true');
     if (playing) {
       var a = document.createElementNS(ns, 'rect');
-      a.setAttribute('x', '6.5'); a.setAttribute('y', '5'); a.setAttribute('width', '3.6'); a.setAttribute('height', '14');
-      a.setAttribute('rx', '1'); a.setAttribute('fill', '#fff');
+      a.setAttribute('x', '6'); a.setAttribute('y', '4'); a.setAttribute('width', '4.6'); a.setAttribute('height', '16');
+      a.setAttribute('rx', '1.4'); a.setAttribute('fill', '#fff');
       var b = document.createElementNS(ns, 'rect');
-      b.setAttribute('x', '13.9'); b.setAttribute('y', '5'); b.setAttribute('width', '3.6'); b.setAttribute('height', '14');
-      b.setAttribute('rx', '1'); b.setAttribute('fill', '#fff');
+      b.setAttribute('x', '13.4'); b.setAttribute('y', '4'); b.setAttribute('width', '4.6'); b.setAttribute('height', '16');
+      b.setAttribute('rx', '1.4'); b.setAttribute('fill', '#fff');
       svg.appendChild(a); svg.appendChild(b);
     } else {
       var tri = document.createElementNS(ns, 'path');
-      tri.setAttribute('d', 'M8 5.2v13.6L19 12z');
+      tri.setAttribute('d', 'M7.5 4.5v15L20 12z');
       tri.setAttribute('fill', '#fff');
       svg.appendChild(tri);
     }
@@ -734,35 +795,76 @@
     var ns = 'http://www.w3.org/2000/svg';
     var svg = document.createElementNS(ns, 'svg');
     svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('width', '22');
-    svg.setAttribute('height', '22');
+    svg.setAttribute('width', '24');
+    svg.setAttribute('height', '24');
     svg.setAttribute('aria-hidden', 'true');
     var path = document.createElementNS(ns, 'path');
-    path.setAttribute('d', 'M6.5 6.5l11 11M17.5 6.5l-11 11');
+    path.setAttribute('d', 'M5.5 5.5l13 13M18.5 5.5l-13 13');
     path.setAttribute('stroke', '#fff');
-    path.setAttribute('stroke-width', '2.2');
+    path.setAttribute('stroke-width', '2.4');
     path.setAttribute('stroke-linecap', 'round');
     svg.appendChild(path);
     return svg;
   }
 
+  // The card owns a specific player/video pair captured at enter (and refreshed by applyCard).
+  // Prefer those tracked nodes: getMainPlayer()'s selectors depend on YouTube's classes
+  // (sticky-player, ytm-watch, …) and can stop matching while the card is up.
+  function cardPlayerNode() {
+    if (state.cardPlayer && isInDocument(state.cardPlayer)) { return state.cardPlayer; }
+    return getMainPlayer();
+  }
+
+  function cardVideoNode(player) {
+    if (state.cardVideo && isInDocument(state.cardVideo)) { return state.cardVideo; }
+    var video = getMainVideo(player || cardPlayerNode());
+    if (video) { state.cardVideo = video; }
+    return video;
+  }
+
+  // Snapshot of the card's playback state. The <video> is authoritative when present
+  // (!paused && !ended); the player state is the fallback if no video node can be found.
+  function cardPlaybackInfo() {
+    var player = cardPlayerNode();
+    var video = cardVideoNode(player);
+    var playerState = null;
+    try {
+      if (player && typeof player.getPlayerState === 'function') { playerState = player.getPlayerState(); }
+    } catch (e) { /* ignore */ }
+    var playing;
+    if (video) {
+      playing = !video.paused && !video.ended;
+    } else {
+      playing = playerState === 1 || playerState === 3;
+    }
+    return {
+      player: player,
+      video: video,
+      playerState: playerState,
+      playing: !!playing,
+      videoPaused: video ? !!video.paused : null,
+      videoEnded: video ? !!video.ended : null,
+    };
+  }
+
   function cardPlaying() {
-    var video = getMainVideo(getMainPlayer());
-    return !!(video && !video.paused && !video.ended);
+    return cardPlaybackInfo().playing;
   }
 
   function toggleCardPlayback(event) {
     if (event) { event.stopPropagation(); event.preventDefault(); }
-    var player = getMainPlayer();
-    var video = getMainVideo(player);
+    var info = cardPlaybackInfo();
+    var player = info.player;
+    var video = info.video;
     if (!video && !player) { return; }
-    if (cardPlaying()) {
+    if (info.playing) {
       try { if (player && typeof player.pauseVideo === 'function') { player.pauseVideo(); } } catch (e) {}
       try { if (video && video.pause) { video.pause(); } } catch (e) {}
     } else {
       try { if (player && typeof player.playVideo === 'function') { player.playVideo(); } } catch (e) {}
       try { if (video && video.play) { video.play(); } } catch (e) {}
     }
+    updateCardControls();
     schedule(function () { updateCardControls(); }, 80);
     schedule(function () { updateCardControls(); }, 400);
   }
@@ -775,7 +877,8 @@
     if (!wrap) { return; }
     var button = wrap.querySelector('button.onlyu-mini-pause');
     if (!button) { return; }
-    var playing = cardPlaying();
+    var info = cardPlaybackInfo();
+    var playing = info.playing;
     var want = playing ? 'true' : 'false';
     // data-playing tracks the last rendered glyph: 'true' means the pause glyph is showing.
     if (pauseGlyphState === want) { return; }
@@ -786,26 +889,30 @@
       while (button.firstChild) { button.removeChild(button.firstChild); }
       button.appendChild(createPlayIcon(playing));
     } catch (e) { /* ignore */ }
+    log('info', 'card button → ' + (playing ? 'pause' : 'play') +
+      ' (video=' + (info.video ? '1' : '0') +
+      ' paused=' + (info.videoPaused === null ? '-' : (info.videoPaused ? '1' : '0')) +
+      ' ended=' + (info.videoEnded === null ? '-' : (info.videoEnded ? '1' : '0')) +
+      ' playerState=' + (info.playerState === null ? '-' : String(info.playerState)) + ')');
   }
 
   function removeCardControls() {
-    var existing = document.querySelectorAll('.' + CARD_CONTROLS_CLASS + ', .' + CARD_TOUCH_CLASS);
+    var existing = document.querySelectorAll('.' + CARD_CONTROLS_CLASS + ', ' + CARD_TOUCH_CLASS);
 
     for (var i = 0; i < existing.length; i++) {
       try { existing[i].parentNode.removeChild(existing[i]); } catch (e) { /* ignore */ }
     }
+    pauseGlyphState = null;
   }
 
-  // Only used when YouTube renders no `ytp-miniplayer-ui` (the mobile web player has no
-  // `setMinimized`, so that is the case today). The card keeps app-style controls: pause/play
-  // and close over the video, tap anywhere else to expand.
+  var mediaEventsBound = false;
+
+  // Card controls are always ours: two big round buttons over a clean video. They live in a
+  // fixed body-level layer (above the player and YouTube's overlay stacking contexts) and tap
+  // anywhere else on the card expands it.
   function ensureCardControls(player) {
     if (!state.active || !player || !document.documentElement.classList.contains(HTML_CLASS)) { return; }
-    if (player.querySelector(MINI_UI_SELECTOR)) {
-      removeCardControls();
-      return;
-    }
-    if (player.querySelector('.' + CARD_CONTROLS_CLASS)) {
+    if (document.querySelector('.' + CARD_CONTROLS_CLASS)) {
       updateCardControls();
       return;
     }
@@ -816,8 +923,8 @@
       pause.type = 'button';
       pause.className = 'onlyu-mini-pause';
       pause.setAttribute('aria-label', 'Pause');
-      pause.appendChild(createPlayIcon(true));
-      pauseGlyphState = 'true';
+      // Glyph is rendered from actual playback state below (never hardcoded).
+      pauseGlyphState = null;
       pause.addEventListener('click', toggleCardPlayback, true);
       var close = document.createElement('button');
       close.type = 'button';
@@ -831,18 +938,19 @@
       }, true);
       wrap.appendChild(pause);
       wrap.appendChild(close);
-      // Also keep the card's play/pause glyph in sync with taps on the video itself.
-      var video = getMainVideo(player);
-      if (video && !player.__onlyuMiniVideoBound) {
-        player.__onlyuMiniVideoBound = true;
+      // Keep the glyph in sync with the card's video (including a video element YouTube swaps
+      // in). Document-level capture listeners catch events from any current player video.
+      if (!mediaEventsBound) {
+        mediaEventsBound = true;
         var sync = function () { if (state.active) { schedule(updateCardControls, 60); } };
         try {
-          video.addEventListener('play', sync);
-          video.addEventListener('pause', sync);
-          video.addEventListener('ended', sync);
+          document.addEventListener('play', sync, true);
+          document.addEventListener('playing', sync, true);
+          document.addEventListener('pause', sync, true);
+          document.addEventListener('ended', sync, true);
         } catch (e) { /* ignore */ }
       }
-      player.appendChild(wrap);
+      (document.body || document.documentElement).appendChild(wrap);
       updateCardControls();
     } catch (e) { /* ignore */ }
   }

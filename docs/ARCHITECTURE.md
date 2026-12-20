@@ -307,6 +307,18 @@ pause/close/PiP/chevron, YouTube miniplayer/play/pause controls, menus/dialogs) 
 only for a non-control tap inside the card while `state.active`. The older
 `.onlyu-miniplayer-tap` overlay div was removed because it sat below YouTube's
 `#player-control-overlay` touch surface in the card's stacking context.
+
+**Card surface and controls (v0.7.0/v0.7.1):** the native card is an opaque black watch
+WKWebView (`isOpaque = true`, black backgrounds) with an 18 pt continuous corner radius. In card
+mode `miniplayer.js` hides all watch chrome — `#player-control-overlay`,
+`.player-controls-content`, the Onlyu top-controls portal, `.ytp-miniplayer-ui` and any sibling
+overlay of `.html5-video-container` — using selectors specific enough to override
+`fullscreen.js`'s `:has()`/portal `!important` rules. The card's own two buttons live in a fixed
+body-level layer above the player (not inside `#movie_player`'s stacking context). Playback
+state for the glyph comes from the tracked `state.cardPlayer`/`state.cardVideo` (the `<video>`
+is authoritative: `!paused && !ended`; player state `1|3` is the fallback), not from
+selector-dependent lookups; document-capture `play`/`playing`/`pause`/`ended` listeners keep it
+synced across video replacement.
 Build 24 failed because `fullscreen.js` shifted the chevron 45 px left off-screen.
 
 ### `DiagnosticsStore` + hidden diagnostics sheet (Phase 1, grows in Phase 6)

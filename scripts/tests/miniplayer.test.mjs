@@ -311,7 +311,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
 {
   const page = makePage({ scrollY: 480 });
   const mini = page.run();
-  assert.equal(mini.version, '0.6.1');
+  assert.equal(mini.version, '0.7.1');
   assert.equal(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'miniplayer'), true);
 
   const committed = mini.enter();
@@ -475,6 +475,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
   mini.enter();
   const wrap = find(page.document.documentElement, (el) => String(el.className || '').split(/\s+/).includes('onlyu-miniplayer-controls'));
   assert.ok(wrap, 'card controls added when YouTube renders no miniplayer UI');
+  assert.equal(wrap.parentNode, page.document.body, 'controls live in a body-level layer above the player overlay');
   const pause = find(wrap, (el) => String(el.className).includes('onlyu-mini-pause'));
   const close = find(wrap, (el) => String(el.className).includes('onlyu-mini-close'));
   assert.ok(pause && close);
@@ -489,6 +490,117 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
   assert.equal(mini.isActive(), false, 'close stops the card');
   assert.equal(page.player.stopped, true, 'close stops playback');
   assert.equal(find(page.document.documentElement, (el) => String(el.className || '').split(/\s+/).includes('onlyu-miniplayer-controls')), null, 'controls removed on close');
+}
+
+// --- 12b. Card mode: only the video + our two big buttons; all watch chrome hidden ------
+{
+  const page = makePage();
+  // YouTube mounts its own miniplayer UI in this case; our controls must still win.
+  const ytMini = new FakeElement('div');
+  ytMini.className = 'ytp-miniplayer-ui';
+  page.player.appendChild(ytMini);
+  const mini = page.run();
+  mini.enter();
+  const wrap = find(page.document.documentElement, (el) => String(el.className || '').split(/\s+/).includes('onlyu-miniplayer-controls'));
+  assert.ok(wrap, 'card controls render even when YouTube mounts .ytp-miniplayer-ui');
+  assert.equal(wrap.parentNode, page.document.body, 'controls are a body-level fixed layer');
+  assert.equal(wrap.children.length, 2, 'exactly two buttons (pause/play, close)');
+  const css = page.document.getElementById('onlyu-miniplayer-style').textContent;
+  assert.ok(/html\.onlyu-miniplayer #player-control-overlay/.test(css), 'watch overlay hidden in card mode');
+  assert.ok(/html\.onlyu-miniplayer \.player-controls-content/.test(css), 'mobile playback chrome hidden in card mode');
+  assert.ok(/html\.onlyu-miniplayer\.onlyu-controls \.player-controls-content:has\(> \[data-onlyu-top-controls="1"\]\)/.test(css), 'card hides content over fullscreen.js :has() rule');
+  assert.ok(/html\.onlyu-miniplayer\.onlyu-controls \[data-onlyu-top-controls="1"\]/.test(css), 'top-controls portal hidden in card mode');
+  assert.ok(/html\.onlyu-miniplayer \.ytp-miniplayer-ui/.test(css), 'YouTube miniplayer UI hidden in card mode');
+  assert.ok(css.includes('width: 33vh !important; height: 33vh !important'), 'buttons are large circles relative to the card');
+  assert.ok(css.includes('background: rgba(0, 0, 0, 0.55) !important'), 'buttons use the translucent dark fill');
+  // The card-mode hide rule must only hide the chevron, never our controls.
+  assert.ok(/html\.onlyu-miniplayer \.onlyu-miniplayer-chevron \{\s*display: none !important;\s*\}/.test(css));
+  assert.ok(!/html\.onlyu-miniplayer \.onlyu-miniplayer-controls \{\s*display: none/.test(css), 'card controls not hidden in card mode');
+}
+
+// --- 12c. Play/pause glyph follows actual playback state -------------------------------
+{
+  const page = makePage();
+  page.player.playVideo = () => { page.video.paused = false; };
+  page.player.pauseVideo = () => { page.video.paused = true; };
+  const mini = page.run();
+  mini.enter();
+  const wrap = find(page.document.documentElement, (el) => String(el.className || '').split(/\s+/).includes('onlyu-miniplayer-controls'));
+  const pause = find(wrap, (el) => String(el.className).includes('onlyu-mini-pause'));
+  // Playing on activation → pause glyph (two rounded bars), not play.
+  assert.equal(pause.getAttribute('aria-label'), 'Pause', 'playing card starts with the pause button');
+  assert.equal(pause.children.length, 1);
+  assert.equal(pause.children[0].children.length, 2, 'pause glyph drawn (two bars)');
+  assert.equal(pause.children[0].children.every((c) => c.tagName === 'RECT'), true);
+
+  // Pause from outside the button (e.g. lockscreen / video event) → glyph turns into Play.
+  page.video.paused = true;
+  page.fire('pause', { target: page.video });
+  assert.equal(pause.getAttribute('aria-label'), 'Play', 'paused card shows the play button');
+  assert.equal(pause.children[0].children[0].tagName, 'PATH', 'play glyph drawn (triangle)');
+
+  // Tapping Play resumes and flips back to Pause.
+  pause.dispatchEvent({ type: 'click', stopPropagation() {}, preventDefault() {} });
+  assert.equal(page.video.paused, false, 'play button resumes playback');
+  assert.equal(pause.getAttribute('aria-label'), 'Pause', 'glyph flips back to Pause on resume');
+
+  // Tapping Pause pauses and flips to Play.
+  pause.dispatchEvent({ type: 'click', stopPropagation() {}, preventDefault() {} });
+  assert.equal(page.video.paused, true, 'pause button pauses playback');
+  assert.equal(pause.getAttribute('aria-label'), 'Play', 'glyph flips to Play on pause');
+  mini.exit();
+}
+
+// --- 12d. Glyph survives YouTube selector changes and video replacement ----------------
+{
+  const page = makePage();
+  const mini = page.run();
+  mini.enter();
+  const wrap = find(page.document.documentElement, (el) => String(el.className || '').split(/\s+/).includes('onlyu-miniplayer-controls'));
+  const pause = find(wrap, (el) => String(el.className).includes('onlyu-mini-pause'));
+  assert.equal(pause.getAttribute('aria-label'), 'Pause');
+
+  // YouTube drops the sticky-player class → getMainPlayer() no longer matches; tracked player/video win.
+  page.playerContainer.className = 'player-container';
+  page.video.paused = true;
+  page.fire('pause', { target: page.video });
+  assert.equal(pause.getAttribute('aria-label'), 'Play', 'glyph updates using the tracked card video even when getMainPlayer() fails');
+  page.video.paused = false;
+  page.fire('playing', { target: page.video });
+  assert.equal(pause.getAttribute('aria-label'), 'Pause', 'glyph tracks playback without selector match');
+
+  // YouTube swaps in a new <video>; document-capture events still sync the glyph.
+  page.player.removeChild(page.video);
+  const next = new FakeElement('video');
+  next.className = 'html5-main-video';
+  next.paused = true;
+  page.player.appendChild(next);
+  page.fire('pause', { target: next });
+  assert.equal(pause.getAttribute('aria-label'), 'Play', 'replaced video pause event flips glyph to Play');
+  next.paused = false;
+  page.fire('play', { target: next });
+  assert.equal(pause.getAttribute('aria-label'), 'Pause', 'replaced video play event flips glyph to Pause');
+  mini.exit();
+}
+
+// --- 12e. Glyph re-renders from state after close/re-enter ------------------------------
+{
+  const page = makePage();
+  const mini = page.run();
+  mini.enter();
+  let wrap = find(page.document.documentElement, (el) => String(el.className || '').split(/\s+/).includes('onlyu-miniplayer-controls'));
+  let pause = find(wrap, (el) => String(el.className).includes('onlyu-mini-pause'));
+  page.video.paused = true;
+  page.fire('pause', { target: page.video });
+  assert.equal(pause.getAttribute('aria-label'), 'Play');
+  mini.exit();
+  page.video.paused = false; // resumed before re-entering
+  mini.enter();
+  wrap = find(page.document.documentElement, (el) => String(el.className || '').split(/\s+/).includes('onlyu-miniplayer-controls'));
+  pause = find(wrap, (el) => String(el.className).includes('onlyu-mini-pause'));
+  assert.equal(pause.getAttribute('aria-label'), 'Pause', 'fresh card always renders from actual state, not stale glyph state');
+  assert.ok(page.logs().some((m) => /card button → pause \(video=1 paused=0 ended=0 playerState=1\)/.test(m)), 'glyph transition logged with state diagnostics');
+  mini.exit();
 }
 
 // --- 13. Tap on the card body expands (window capture; no overlay div) -----------------
