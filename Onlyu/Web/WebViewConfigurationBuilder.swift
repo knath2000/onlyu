@@ -12,7 +12,11 @@ enum WebViewConfigurationBuilder {
     /// WebKit compares the FourCC before the first `.` in each `codecs` parameter, so `vp09`
     /// also covers `vp09.00.51.08`, and `av01` covers `av01.0.12M.08`. Both the RFC 6381
     /// spelling and the short form YouTube sometimes probes are listed.
-    private static let hardwareOnlyCodecs = ["vp9", "vp09", "av01", "av1"]
+    ///
+    /// VP9 is deliberately not listed (v0.8.0): WebKit on iOS only accepts VP9 when its
+    /// hardware decoder is registered, and it reports 4K60 VP9 as `powerEfficient` on the
+    /// iPhone 14 Pro. Requiring hardware decode for VP9 only helped YouTube drop it.
+    private static let hardwareOnlyCodecs = ["av01", "av1"]
 
     static func makeConfiguration(scriptLoader: ScriptLoader) -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
@@ -27,11 +31,12 @@ enum WebViewConfigurationBuilder {
         configuration.allowsPictureInPictureMediaPlayback = true
         configuration.preferences.isElementFullscreenEnabled = true
 
-        // High-resolution YouTube formats are VP9/AV1. iPhones before A17 Pro have no AV1
-        // hardware decoder, and third-party apps cannot use the private VP9 hardware decoder
-        // entitlement, so WebKit falls back to software decode (stutter at 1440p/2160p).
-        // Ask WebKit to require hardware decode for those codecs instead; YouTube then picks
-        // the best hardware-decodable format (H.264 up to 1080p, or AV1 on A17 Pro and later).
+        // High-resolution YouTube formats are VP9 or AV1, and YouTube encodes no H.264 above
+        // 1080p. WebKit's VP9 decoder already requires the iOS hardware decoder (it reports
+        // 4K60 VP9 as powerEfficient on the iPhone 14 Pro), so 2K/4K VP9 is left alone.
+        // AV1 is hardware-decoded only from A17 Pro on; elsewhere WebKit itself answers false,
+        // and this policy keeps it false even if a future WebKit grows a software decoder:
+        // software AV1 is the stutter this policy exists to prevent.
         //
         // This is a private WKWebViewConfiguration property. It is set defensively: if a
         // future WebKit build removes it, `codec-guard.js` applies a JavaScript fallback.
@@ -88,7 +93,7 @@ enum WebViewConfigurationBuilder {
         // Verify the private setter took effect when the getter is available.
         if configuration.responds(to: getter),
            let applied = configuration.value(forKey: "mediaContentTypesRequiringHardwareSupport") as? String {
-            return applied.contains("vp09") || applied.contains("av01")
+            return applied.contains("av01")
         }
         return true
     }

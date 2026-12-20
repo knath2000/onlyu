@@ -2,20 +2,21 @@
 // Injection: document start, all frames, page world.
 // Spec: docs/USERSCRIPTS.md §0.
 //
-// Why: YouTube serves 1440p/2160p as VP9 or AV1. iPhones before A17 Pro have no AV1 hardware
-// decoder, and third-party apps cannot use the private VP9 hardware-decoder entitlement, so
-// WKWebView software-decodes those streams and drops frames. H.264 (up to 1080p) is
-// hardware-decoded and smooth.
+// Why: YouTube serves 1440p/2160p as VP9 or AV1. The iPhone 14 Pro (A16) has a hardware VP9
+// decoder that WebKit uses (MediaCapabilities reports VP9 4K60 as powerEfficient), and no AV1
+// decoder at all. Until v0.7.0 this script hid VP9 outright; that was wrong and capped every
+// video at 1080p. Since v0.8.0 the script is a thin safety net on top of WebKit:
 //
-// The native shell asks WebKit to require hardware decode for VP9/AV1
-// (`WebViewConfigurationBuilder`). This script is the fail-soft JS fallback: it hides those
-// codecs from YouTube's `MediaSource.isTypeSupported` / `canPlayType` probes when the native
-// policy is not active. AV1 is left alone when the native policy is active, so A17 Pro and
-// later can still use hardware AV1 for 4K.
+// - Video codecs are never hidden. WebKit on iOS only accepts VP9 when its hardware decoder is
+//   available, and only accepts AV1 on A17 Pro and later, so it is the correct authority.
+// - The only thing still guarded is 10-bit VP9 (Profile 2): that path is software on Apple
+//   silicon and is what stuttered before. It is hidden only where the native hardware policy
+//   is not active, and only after WebKit itself reports support for it, so devices without
+//   WebKit VP9 support (where YouTube never reaches 10-bit anyway) are untouched.
 (function () {
   'use strict';
 
-  var VERSION = '0.1.0';
+  var VERSION = '0.2.0';
   var SCRIPT = 'codec-guard';
 
   function post(payload) {
@@ -38,7 +39,7 @@
     try { return HOST_RE.test(location.hostname); } catch (e) { return false; }
   }
 
-  // Non-YouTube pages (including accounts.google.com) keep their normal codec support.
+  // Non-YouTube pages (including accounts.google.com) are left alone entirely.
   if (!onYouTubeHost()) { return; }
 
   var nativeHardware = false;
@@ -46,26 +47,15 @@
     nativeHardware = !!(window.__onlyuMediaPolicy && window.__onlyuMediaPolicy.hardwareDecodeRequired);
   } catch (e) { nativeHardware = false; }
 
-  var VP9_RE = /\bvp0?9\b/i;
-  var AV1_RE = /\bav0?1\b/i;
-  var logged = {};
-
-  function isBlocked(type) {
-    var value = String(type || '');
-    // No iPhone gives a third-party app a hardware VP9 decoder, so hide it on every device.
-    if (VP9_RE.test(value)) { return true; }
-    // With the native policy active, let WebKit answer for AV1: true only when the device
-    // has an AV1 hardware decoder (A17 Pro and later), false on A16 and earlier.
-    if (AV1_RE.test(value)) { return !nativeHardware; }
-    return false;
-  }
+  // VP9 Profile 2 / Main 10, e.g. `vp09.02.50.10`, `vp9.2`. Profile digit is the second field
+  // after the dot. String probes YouTube sometimes uses (`vp9.2`) are covered too.
+  var VP9_10BIT_RE = /\bvp0?9\.(?:0?2)(?:[.\s'",;)]|$)|\bvp0?9\.2\b/i;
+  var logged = false;
 
   function note(type) {
-    var key = VP9_RE.test(type) ? 'vp9' : 'av1';
-    if (logged[key]) { return; }
-    logged[key] = true;
-    log('info', 'codec guard: hid ' + key.toUpperCase() + ' from the player (' +
-      (nativeHardware ? 'native hardware policy active' : 'JS fallback') + ')');
+    if (logged) { return; }
+    logged = true;
+    log('info', 'codec guard: hid 10-bit VP9 from the player (JS fallback): ' + String(type).slice(0, 80));
   }
 
   function markGuarded(fn) {
@@ -73,13 +63,15 @@
     return fn;
   }
 
-  function patchStatic(target, name) {
+  // Patch a static method that answers codec probes. `blocked` receives the original answer.
+  function patchStatic(target, name, blocked) {
     if (!target || typeof target[name] !== 'function') { return; }
     var original = target[name];
     if (original.__onlyuGuarded) { return; }
     var wrapped = markGuarded(function (type) {
-      if (isBlocked(type)) { note(type); return false; }
-      return original.apply(this, arguments);
+      var answer = original.apply(this, arguments);
+      if (answer && blocked(type)) { note(type); return false; }
+      return answer;
     });
     try {
       Object.defineProperty(target, name, { configurable: true, writable: true, value: wrapped });
@@ -94,8 +86,9 @@
     var original = proto.canPlayType;
     if (original.__onlyuGuarded) { return; }
     var wrapped = markGuarded(function (type) {
-      if (isBlocked(type)) { note(type); return ''; }
-      return original.apply(this, arguments);
+      var answer = original.apply(this, arguments);
+      if (answer && blocked(type)) { note(type); return ''; }
+      return answer;
     });
     try {
       Object.defineProperty(proto, 'canPlayType', { configurable: true, writable: true, value: wrapped });
@@ -104,8 +97,15 @@
     }
   }
 
+  function blocked(type) {
+    // The native hardware-decode policy (if WebKit keeps the private keys) already answers.
+    // 8-bit VP9, AV1 and everything else are always WebKit's call.
+    if (nativeHardware) { return false; }
+    return VP9_10BIT_RE.test(String(type || ''));
+  }
+
   try {
-    patchStatic(window.MediaSource, 'isTypeSupported');
+    patchStatic(window.MediaSource, 'isTypeSupported', blocked);
   } catch (e) {
     log('warn', 'codec guard: MediaSource patch failed (' + e + ')');
   }
@@ -115,5 +115,39 @@
     log('warn', 'codec guard: canPlayType patch failed (' + e + ')');
   }
 
-  log('debug', 'codec guard installed; native hardware policy=' + String(nativeHardware));
+  // YouTube also probes asynchronously through MediaCapabilities. Patch it when present; the
+  // promise answer is rewritten rather than the call being refused.
+  try {
+    var capabilities = navigator && navigator.mediaCapabilities;
+    if (capabilities && typeof capabilities.decodingInfo === 'function') {
+      var originalDecodingInfo = capabilities.decodingInfo;
+      if (!originalDecodingInfo.__onlyuGuarded) {
+        var wrappedDecodingInfo = markGuarded(function (configuration) {
+          var promise = originalDecodingInfo.apply(this, arguments);
+          try {
+            return promise.then(function (info) {
+              var type = configuration && configuration.video && configuration.video.contentType;
+              if (info && info.supported && blocked(type)) {
+                note(type);
+                return { supported: false, smooth: false, powerEfficient: false };
+              }
+              return info;
+            }, function (error) { throw error; });
+          } catch (e) { return promise; }
+        });
+        try {
+          Object.defineProperty(capabilities, 'decodingInfo', {
+            configurable: true, writable: true, value: wrappedDecodingInfo
+          });
+        } catch (e) {
+          try { capabilities.decodingInfo = wrappedDecodingInfo; } catch (e2) {}
+        }
+      }
+    }
+  } catch (e) {
+    log('warn', 'codec guard: MediaCapabilities patch failed (' + e + ')');
+  }
+
+  log('debug', 'codec guard installed; native hardware policy=' + String(nativeHardware) +
+    '; VP9/AV1 left to WebKit' + (nativeHardware ? '' : ', 10-bit VP9 hidden when reported'));
 })();

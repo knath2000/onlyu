@@ -110,11 +110,12 @@ Sleep timer rows 5.14–5.16 are implemented in the Phase 5 follow-up; the queue
 | 6.4 | Turn airplane mode on, play a cached-free page, turn it off | Graceful offline page; reconnect works without relaunch |
 | 6.5 | 20 minutes of background audio | Battery drain acceptable (record %/20 min for comparison) |
 | 6.6 | Re-sign cycle: wait for 7-day expiry (or revoke profile), run `scripts/run-device.sh` | App reinstalls and launches; signed-in account and queue are still there |
-| 6.7 | Play a 1440p/2160p test video on the iPhone 14 Pro (A16) and open YouTube's quality menu | Highest offered quality is smooth (hardware H.264, typically up to 1080p); 1440p/2160p is absent from the menu or clearly hardware-decodable. No dropped frames/stutter in 1080p, 60 fps, or 10+ minutes of playback |
-| 6.8 | Check diagnostics logs / Web Inspector after 6.7 | `codec guard installed; native hardware policy=true` and `codec guard: hid VP9 …` / `hid AV1 …` appear once each; page uses H.264 (`avc1`) rather than software VP9/AV1 |
+| 6.7 | Play a 1440p/2160p test video on the iPhone 14 Pro (A16) (e.g. `n-r3ShtkYCw`) and open YouTube's quality menu | 2160p is offered; selecting it plays with no visible stutter for 60+ s; Stats for nerds shows `vp09` at 2160p and Framedrop stays 0 |
+| 6.8 | Check Stats for nerds and diagnostics after 6.7 | `Video: … vp09.00.…` (VP9, hardware-decoded), not `avc1`. Diagnostics has `codec guard v0.2.0`; `codec guard installed; native hardware policy=true; VP9/AV1 left to WebKit` and no `hid 10-bit VP9` line unless an HDR/10-bit video was played |
 | 6.9 | Scroll the home feed and watch a 1080p video for 5 minutes; open/close the three-dot menu and tap the PiP button | No scroll jank or playback stalls; PiP button appears spaced between autoplay and CC; queue rows still inject and close the sheet; thumbnails remain static |
-| 6.10 | On an A17 Pro or later device (if available) | Hardware AV1 is allowed (4K offered); otherwise record that A16 caps at hardware H.264 ≤1080p by design |
-| 6.11 | Record the quality menu on the iPhone 14 Pro (A16) | **Known limitation (v0.7.0):** max 1080p. `VTIsHardwareDecodeSupported` is false for VP9/AV1 in the app process and YouTube serves no H.264 above 1080p, so the hardware policy removes 1440p/2160p. The stock YouTube app can show 2K/4K because it has its own VP9/AV1 decoders and Apple's private VP9 entitlement. See PLAN.md "Open investigation — >1080p under the hardware-decode policy" |
+| 6.10 | On an A17 Pro or later device (if available) | Hardware AV1 is allowed (4K AV1 offered); on A16 AV1 stays unavailable (`av01` false) and VP9 is used at 2K/4K |
+| 6.11 | 10-bit/HDR 4K video on the A16 | If it plays, watch for stutter: 10-bit VP9 is software unless the native policy is active. If it stutters, the JS fallback should be hiding it (`codec guard: hid 10-bit VP9 …`) — check diagnostics |
+| 6.12 | Measure smoothness objectively if 2K/4K looks janky | `video.getVideoPlaybackQuality()` dropped frames staying near 0 while `requestVideoFrameCallback` intervals > 20 ms means main-thread jank (injected scripts), not decode |
 
 ## 7. Smoke test for the weekly re-sign
 

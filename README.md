@@ -17,10 +17,11 @@ Onlyu does not rebuild YouTube. It wraps YouTube's own mobile web client (`m.you
 | 4 | Fullscreen & Picture-in-Picture | 🟡 v0.5.3 installed on the iPhone — fullscreen PiP confirmed; standard-player PiP button now measures its rect and shifts any overlapping left-hand control (the autoplay toggle) left with CSS `translate` so autoplay — PiP — CC stay clearly spaced; verification pending |
 | 5 | Queue & sleep timer | 🟡 v0.6.0 (build 20) installed — queue core done: "Play next in queue" / "Play last in queue" at the top of YouTube's three-dot video menu (Shorts ignored), native queue panel + pill, drag reorder/remove, tap-to-play, auto-advance, repeat/shuffle, persistence; sleep timer still to come |
 | 6 | Hardening & diagnostics | ⬜ |
+| 6a | Playback smoothness / >1080p | 🟡 v0.8.0 (build 22) installed — VP9 is handed back to WebKit (hardware-decoded up to 4K60 on the iPhone 14 Pro), AV1 stays hardware-only; Stats for nerds shows `vp09` again; quality-menu check pending |
 
-**v0.7.0 (build 21, installed on the iPhone, verification pending):** high-resolution playback stutter fix — native hardware-decode requirement for VP9/AV1 plus `codec-guard.js` fallback, and injected-script hot-path throttling; harnesses green.
+**v0.8.0 (build 22, installed on the iPhone, verification pending):** restores 2K/4K. The v0.7.0 hardware-decode policy was built on a premise that no longer holds: `VTRegisterSupplementalVideoDecoderIfAvailable` became public in iOS 26.2 and WebKit's GPU process calls it, so a normal `WKWebView` on the iPhone 14 Pro hardware-decodes VP9 up to 4K60 (`powerEfficient` in `mediaCapabilities`). Requiring hardware decode for VP9 — and hiding it in `codec-guard.js` — was what pinned every video to H.264 1080p. Now only AV1 is required to be hardware (A17 Pro+), VP9 is left to WebKit, and the browser shows `vp09` again. `codec-guard.js` v0.2.0 only keeps software 10-bit VP9 out.
 
-Known limitation (v0.7.0): on the iPhone 14 Pro (A16) the quality menu now stops at 1080p. That is the hardware policy working as intended — VP9/AV1 have no hardware decoder in a third-party web view and YouTube serves no H.264 above 1080p — and it is the price of removing the 1440p/2160p stutter. The stock YouTube app can still show 2K/4K because it has its own decoders and a private Apple entitlement; restoring >1080p here is tracked as a tabled investigation in [docs/PLAN.md](docs/PLAN.md).
+**v0.7.0 (build 21):** codec guard + private hardware-decode policy and injected-script hot-path throttling; harnesses green. Its VP9 requirement — and the resulting 1080p cap — is superseded by v0.8.0.
 
 ## How it works
 
