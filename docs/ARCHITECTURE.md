@@ -195,6 +195,17 @@ Owned by `BrowserController`; created after the web view. Listens on `Notificati
 
 The page-side counterpart is `background.js` (docs/USERSCRIPTS.md §2): visibility spoof, swallowed lifecycle events that never overwrite the `leaveForeground()` snapshot, a 1 s transition window (system pre-pause accepted up to 3.5 s before `willResignActive` when not user-initiated) with a pause event net and a 250 ms page-side self-heal interval, and the JS entry points `leaveForeground()`, `enterForeground()`, `resume()`, `isPlaying()`, `resumeAfterInterruption()`.
 
+### Top-controls layer (v0.9.3, embedded player only)
+
+The embedded (in-page) watch player's top row — autoplay, CC, gear, Onlyu's PiP button and
+the miniplayer chevron — is pinned by `fullscreen.js` v0.2.5 in one shared layer: one empty
+`<div data-onlyu-top-controls="1">` inside `#movie_player` (z 2147483000), the real YouTube
+buttons pinned in place inside its stacking context with inline `!important` geometry, and
+YouTube's own top bar hidden while the layer owns the row. A capture-phase press on the
+video surface hides the row for that touch so YouTube's scrub bar / play / skip overlay is
+unchanged. The native fullscreen path (`video.webkitEnterFullscreen()`) is untouched.
+Details: USERSCRIPTS §3.9.
+
 ### Miniplayer (v0.9.2: chevron only)
 
 There is **no native gesture**. The swipe path (`MiniplayerGestureCoordinator`,

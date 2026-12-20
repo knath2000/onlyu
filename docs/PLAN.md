@@ -154,7 +154,7 @@ Device verification still required:
 - [x] Home feed / search / watch-next thumbnails stay static (no inline preview video or animated thumbnail) and the watch-page player + Shorts still play (v0.4.6/v0.4.7, confirmed by user)
 - [ ] v0.4.10: swiping up to the home screen with a video playing (fast or slow swipe) keeps audio playing in the background for at least 30+ s (log: `leaveForeground: playing=true ...` then `resumed playback after backgrounding`; the background task now stays alive ~28 s instead of ~1.2 s)
 - [ ] v0.4.10: tapping the Dynamic Island / Now Playing card opens the app playing if background playback was ongoing and paused if it was paused; an in-app pause followed by a quick swipe home stays paused
-- [ ] Diagnostics shows `codec-guard v0.1.0`, `background v0.4.5`, `fullscreen v0.2.4`, `ui-cleanup v0.6.2` and `queue-bridge v0.2.1`; resume attempts (`resume#N: play-called|skip:…`) and `play()` promise outcomes are logged
+- [ ] Diagnostics shows `codec-guard v0.1.0`, `background v0.4.5`, `fullscreen v0.2.5`, `ui-cleanup v0.6.2` and `queue-bridge v0.2.1`; resume attempts (`resume#N: play-called|skip:…`) and `play()` promise outcomes are logged
 - [ ] Now Playing metadata and controls on the lock screen come from the page's Media Session (confirm; only add `MPNowPlayingInfoCenter`/`MPRemoteCommandCenter` if missing)
 - [ ] "Still watching?" prompt does not stop background audio (handled by `adblock.js`); confirm `dismissed` rises if it appears
 
@@ -202,7 +202,7 @@ Device verification still required:
 
 **Lesson learned (recorded so it is not repeated):** the app-process `VTIsHardwareDecodeSupported` result is not evidence about what WebKit can decode. WebKit decodes in its GPU process, and since iOS 26.2 any app can call the public `VTRegisterSupplementalVideoDecoderIfAvailable`, which WebKit already does. Always probe inside the WKWebView (`navigator.mediaCapabilities.decodingInfo`, `MediaSource.isTypeSupported`) on the actual device before changing codec policy. Hiding a codec is never a safe fallback: YouTube has no H.264 above 1080p, so hiding VP9 silently caps quality.
 
-### Miniplayer (chevron card) — v0.9.2 (build 25) 🟡
+### Miniplayer (chevron card) — v0.9.3 (build 26) 🟡
 
 Goal: the YouTube-app behaviour of swiping down from the top-left of a playing video to shrink it
 into a floating card at the bottom-right while the rest of YouTube stays usable — without touching
@@ -218,7 +218,7 @@ How the reference apps do it:
   player a body-level `#player-container-id.sticky-player`.
 
 Implemented (single web view, chrome-only entry point as of v0.9.2):
-- [x] `miniplayer.js` v0.3.0 (document end, top frame only): `window.__onlyuMini` `enter()/exit()/expand()/isActive()/state()` (swipe API removed); `html.onlyu-miniplayer` pins `#player-container-id` bottom-right; observers + 700 ms sweep keep the card alive across SPA navigation and close it if YouTube tears the player down
+- [x] `miniplayer.js` v0.4.0 (document end, top frame only): `window.__onlyuMini` `enter()/exit()/expand()/isActive()/state()` (swipe API removed); `html.onlyu-miniplayer` pins `#player-container-id` bottom-right; observers + 700 ms sweep keep the card alive across SPA navigation and close it if YouTube tears the player down
 - [x] Top-left chevron button (`[data-onlyu-miniplayer-chevron]`): inserted as the first control of the player's top row (overlapping YouTube control shifted right via `translate`; overlay fallback when no row exists); `z-index: 2147483100` above YouTube overlays and the PiP button; all press events swallowed in capture so YouTube never shows the scrub bar/pause/skip controls; hidden while the card is active; re-applied after navigation and player re-renders
 - [x] App-style card controls when YouTube renders no `ytp-miniplayer-ui` (mobile web has no `setMinimized`): round pause/play (glyph follows `play`/`pause`/`ended`), round close (stops playback), tap the card body to expand; YouTube watch overlays hidden inside the card
 - [x] `fullscreen.js` v0.2.5: `isOnlyuControl()` guard in `layoutPipButton` / `shiftControlLeft` / CC scan so the PiP spacing pass never moves the chevron or card controls; `.onlyu-pip-overlay` moved to top-right; harness covers the chevron not being shifted
@@ -226,9 +226,10 @@ Implemented (single web view, chrome-only entry point as of v0.9.2):
 - [x] Debug builds set `WKWebView.isInspectable`; no private KVC outside the guarded media-policy keys
 - [x] `scripts/tests/miniplayer.test.mjs` (chevron tap → card, no swipe API, pause/play/close/tap, player followed, off-host silence) and `fullscreen.test.mjs` (chevron untouched); all seven harnesses and unsigned build green
 - [x] `scripts/run-device.sh` honours `ONLYU_LAUNCH=0` (install only; `devicectl launch` starts a stopped-at-debugger instance)
-- [ ] Device check `TESTING.md` §8: chevron stays visible at top-left (no flash-and-vanish); tapping it opens the card without showing the scrub bar; card controls work; Home/Search/Subscriptions keep the card playing; rotation / PiP / background
+- [x] v0.9.3 (build 26): shared top-controls layer (`fullscreen.js` v0.2.5) — autoplay, CC, settings, PiP and the chevron pinned over the video inside `[data-onlyu-top-controls]` (z 2147483000) with YouTube's own top bar hidden; a press on the video hides the row for that touch; hit-test + press diagnostics; chevron joins the layer and activates on click or touchend (`miniplayer.js` v0.4.0). Embedded player only; native fullscreen unchanged.
+- [ ] Device check `TESTING.md` §8: chevron stays visible at top-left; tapping chevron / CC / settings / autoplay / PiP shows no scrub bar and runs its own action; card controls work; Home/Search/Subscriptions keep the card playing; rotation / PiP / background
 
-**History / lessons.** (1) A "tracking" pan whose `gestureRecognizerShouldBegin` returned false never saw movement — a real `UIPanGestureRecognizer` was needed. (2) With a real pan, left-side swipes failed the 14 pt drift limit and the 70 pt distance; widening it let top-left swipes work but the feature was still fragile, so in v0.9.2 the swipe was **removed** in favour of the chevron. (3) Build 24's chevron bug: `fullscreen.js`'s PiP spacing pass shifted the chevron 45 px left off-screen; every Onlyu control must be excluded from every other script's layout scans (`isOnlyuControl`). (4) Build 23 launch crash: unguarded KVC `inspectable` on `WKWebViewConfiguration`; public `WKWebView.isInspectable` is the correct API.
+**History / lessons.** (1) A "tracking" pan whose `gestureRecognizerShouldBegin` returned false never saw movement — a real `UIPanGestureRecognizer` was needed. (2) With a real pan, left-side swipes failed the 14 pt drift limit and the 70 pt distance; widening it let top-left swipes work but the feature was still fragile, so in v0.9.2 the swipe was **removed** in favour of the chevron. (3) Build 24's chevron bug: `fullscreen.js`'s PiP spacing pass shifted the chevron 45 px left off-screen; every Onlyu control must be excluded from every other script's layout scans (`isOnlyuControl`). (4) Build 23 launch crash: unguarded KVC `inspectable` on `WKWebViewConfiguration`; public `WKWebView.isInspectable` is the correct API. (5) Build 25: the chevron was visible but the tap never reached it — the mobile player's autohiding top bar was non-interactive, so every top-row tap (chevron, CC, gear, autoplay, PiP) was hit-tested to the video surface; fixed in build 26 with the shared top-controls layer (`fullscreen.js` v0.2.5).
 
 Fallback if mobile web tears the player down on SPA navigation (Phase B, only if device testing
 shows it): a dedicated player `WKWebView` kept on the watch page plus a separate browse

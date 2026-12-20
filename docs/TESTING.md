@@ -117,14 +117,15 @@ Sleep timer rows 5.14–5.16 are implemented in the Phase 5 follow-up; the queue
 | 6.11 | 10-bit/HDR 4K video on the A16 | If it plays, watch for stutter: 10-bit VP9 is software unless the native policy is active. If it stutters, the JS fallback should be hiding it (`codec guard: hid 10-bit VP9 …`) — check diagnostics |
 | 6.12 | Measure smoothness objectively if 2K/4K looks janky | `video.getVideoPlaybackQuality()` dropped frames staying near 0 while `requestVideoFrameCallback` intervals > 20 ms means main-thread jank (injected scripts), not decode |
 
-## 8. Miniplayer (v0.9.2, chevron only)
+## 8. Miniplayer & top-controls layer (v0.9.3, build 26)
 
 Use a normal long-form video (not a Short, not made-for-kids).
 
 | # | Step | Expected |
 | --- | --- | --- |
-| 8.1 | With the video playing, look at the top-left of the player for a few seconds | A small round chevron-down button stays visible there; YouTube's autoplay/CC/gear and the PiP button are not covered or moved; diagnostics shows no `PiP spacing: shifted control … onlyu-miniplayer-chevron` line |
-| 8.2 | Tap the chevron | The card appears bottom-right above the tab bar and never shows the scrub bar or pause/skip controls; diagnostics logs `chevron tapped`, `chevron → miniplayer`, `card active`; the chevron hides |
+| 8.0 | With a video playing (embedded player, not the Safari fullscreen player), tap CC, settings gear, autoplay toggle and the PiP button | Each runs its own action (captions toggle, quality menu, autoplay toggle, PiP) and the player's scrub bar / pause / skip overlay does NOT appear; a tap on the video itself still shows the scrub bar as before |
+| 8.1 | Look at the top row of the player | The chevron (round, translucent) sits at the top-left; autoplay, CC, settings and the PiP button are visible next to it, none covered or shifted (`PiP spacing: shifted control … chevron` must not appear); Diagnostics `hit test (placed)` shows `hit=self` for each |
+| 8.2 | Tap the chevron | The card appears bottom-right above the tab bar and never shows the scrub bar or pause/skip controls; diagnostics logs `chevron tapped (click|touchend)`, `chevron → miniplayer`, `card active`; the chevron hides |
 | 8.3 | Tap Home, Search, a channel, Subscriptions | Card stays put and keeps playing; feed scrolling is smooth |
 | 8.4 | On the card: tap pause then play | Glyph flips; playback pauses and resumes |
 | 8.5 | Tap the card's X | Playback stops, card disappears, watch layout restored, chevron returns |
@@ -132,7 +133,7 @@ Use a normal long-form video (not a Short, not made-for-kids).
 | 8.7 | Open another video from the feed while the card is up | Card closes and the normal watch page opens |
 | 8.8 | Swipe down on the video, on comments, and on the feed | Nothing minimises; scrolling and double-tap seek behave as before |
 | 8.9 | With the card open: rotate, background the app for 30 s, enter PiP if possible | Card re-anchors; audio continues; no crash |
-| 8.10 | Diagnostics | `miniplayer v0.3.0` installed; logs include `chevron tapped`, `entered miniplayer`, `card active/closed` |
+| 8.10 | Diagnostics | `miniplayer v0.4.0` and `fullscreen v0.2.5` installed; logs include `hit test (placed): … hit=self`, `chevron tapped (…)`, `entered miniplayer`, `card active/closed`; a press on the controls shows `press target=… kind=CC|settings|autoplay|chevron|PiP` (never `press target=video` for a control) |
 
 ## 7. Smoke test for the weekly re-sign
 

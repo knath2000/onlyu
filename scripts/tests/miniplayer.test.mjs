@@ -109,16 +109,23 @@ function matches(el, selector) {
 
 function selectors(selector) {
   // Comma-separated lists with simple `#id.class`, `.class`, `tag.class`, attribute and
-  // `[class*="x"]` parts.
+  // `[class*="x"]` parts. A leading ancestor part (`ancestor target`) is handled by the
+  // caller via `ancestor` below.
   return selector.split(',').map((s) => s.trim()).filter(Boolean).map((part) => {
-    const tokens = part.split(/(?=[.#])/);
+    const pieces = part.split(/\s+/);
+    const own = pieces[pieces.length - 1];
+    const tokens = own.split(/(?=[.#])/);
+    const attrMatch = own.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
     return {
       id: tokens.filter((t) => t.startsWith('#')).map((t) => t.slice(1)),
       classes: tokens.filter((t) => t.startsWith('.')).map((t) => t.slice(1)),
       attrContains: (() => {
-        const m = part.match(/^\[class\*="([^"]+)"\]$/);
+        const m = own.match(/^\[class\*="([^"]+)"\]$/);
         return m ? m[1] : null;
       })(),
+      attr: attrMatch ? attrMatch[1] : null,
+      attrValue: attrMatch ? (attrMatch[2] === undefined ? '' : attrMatch[2]) : null,
+      ancestor: pieces.length > 1 ? pieces.slice(0, -1).join(' ') : null,
     };
   });
 }
@@ -138,17 +145,27 @@ function find(root, pred) {
 
 function queryAll(selector, root) {
   const out = [];
+  const sel = selectors(selector);
+  const nodeMatches = (el, s) => {
+    if (s.attrContains) return String(el.className || '').includes(s.attrContains) || String(el.getAttribute('class') || '').includes(s.attrContains);
+    if (s.attr) return String(el.getAttribute(s.attr) || '') === s.attrValue;
+    if (s.id.length) {
+      return s.id.includes(el.id) && s.classes.every((c) => el.classList.contains(c));
+    }
+    if (s.classes.length) return s.classes.every((c) => el.classList.contains(c));
+    return false;
+  };
+  const ancestorMatches = (el, anc) => {
+    if (!anc) return true;
+    const ancSel = selectors(anc)[0];
+    for (let n = el.parentNode; n; n = n.parentNode) {
+      if (!ancSel || !nodeMatches(n, ancSel)) continue;
+      if (ancSel.ancestor) { if (ancestorMatches(n, ancSel.ancestor)) return true; } else return true;
+    }
+    return false;
+  };
   walk(root, (el) => {
-    if (selectors(selector).some((s) => {
-      if (s.attrContains) return String(el.className || '').includes(s.attrContains) || String(el.getAttribute('class') || '').includes(s.attrContains);
-      if (s.id.length) {
-        return (!s.id.length || s.id.includes(el.id)) && s.classes.every((c) => el.classList.contains(c));
-      }
-      if (s.classes.length) return s.classes.every((c) => el.classList.contains(c));
-      const attr = selector.match(/^\[([a-zA-Z0-9_-]+)=""?([^"\]]*)"?\]$/);
-      if (attr) return String(el.getAttribute(attr[1]) || '') === attr[2];
-      return false;
-    })) out.push(el);
+    if (sel.some((s) => nodeMatches(el, s) && ancestorMatches(el, s.ancestor))) out.push(el);
   });
   return out;
 }
@@ -182,6 +199,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
   player.getPlayerState = () => playing;
   if (playing !== 1) video.paused = true;
   player.getVideoData = () => ({ video_id: 'abc123def45' });
+  player.contains = (node) => { for (let n = node; n; n = n.parentNode) if (n === player) return true; return false; };
   player.stopVideo = function () { this.stopped = true; };
   player.appendChild(video);
   playerContainer.appendChild(player);
@@ -229,7 +247,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
 {
   const page = makePage({ scrollY: 480 });
   const mini = page.run();
-  assert.equal(mini.version, '0.3.0');
+  assert.equal(mini.version, '0.4.0');
   assert.equal(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'miniplayer'), true);
 
   const committed = mini.enter();
@@ -426,4 +444,43 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
   assert.equal(mini.isActive(), false, 'tapping the card expands back to the watch page');
 }
 
+// --- 14. Chevron joins the shared top-controls layer when fullscreen.js installed it ----
+{
+  const page = makePage();
+  // Simulate fullscreen.js: a layer inside the player + window.__onlyuTopControls.place().
+  const layer = new FakeElement('div');
+  layer.attrs['data-onlyu-top-controls'] = '1';
+  layer.parentNode = page.player;
+  page.player.appendChild(layer);
+  page.win.__onlyuTopControls = { __onlyu: true, place() { placed += 1; }, hitTest() {} };
+  let placed = 0;
+  page.run();
+  const chevron = find(page.document.documentElement, (el) => el.getAttribute('data-onlyu-miniplayer-chevron') === '1');
+  assert.ok(chevron, 'chevron created');
+  assert.equal(chevron.parentNode, layer, 'chevron appended to the top-controls layer (not the player root)');
+  assert.ok(placed >= 1, 'layer placement nudged');
+}
+
+// --- 15. Chevron activates on touchend when the synthetic click is withheld --------------
+{
+  const page = makePage();
+  const mini = page.run();
+  const chevron = find(page.document.documentElement, (el) => el.getAttribute('data-onlyu-miniplayer-chevron') === '1');
+  chevron.dispatchEvent({ type: 'touchstart', touches: [{ clientX: 20, clientY: 80 }], stopPropagation() {}, preventDefault() {} });
+  chevron.dispatchEvent({ type: 'touchend', changedTouches: [{ clientX: 22, clientY: 82 }], stopPropagation() {}, preventDefault() {} });
+  assert.equal(mini.isActive(), true, 'touchend on the chevron enters the miniplayer');
+  assert.equal(page.messages.some((m) => m.type === 'log' && /chevron tapped \(touchend\)/.test(m.message)), true, 'touchend logged');
+}
+
+// --- 16. A swipe from a control (large movement) does not activate it --------------------
+{
+  const page = makePage();
+  const mini = page.run();
+  const chevron = find(page.document.documentElement, (el) => el.getAttribute('data-onlyu-miniplayer-chevron') === '1');
+  chevron.dispatchEvent({ type: 'touchstart', touches: [{ clientX: 20, clientY: 80 }], stopPropagation() {}, preventDefault() {} });
+  chevron.dispatchEvent({ type: 'touchend', changedTouches: [{ clientX: 60, clientY: 140 }], stopPropagation() {}, preventDefault() {} });
+  assert.equal(mini.isActive(), false, 'a drag past the tolerance does not trigger');
+}
+
 console.log('miniplayer.js harness: all checks passed');
+

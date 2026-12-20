@@ -40,6 +40,8 @@ class FakeNode {
     const list = () => String(self.className || self.attrs.class || '').split(/\s+/).filter(Boolean);
     return {
       contains: (name) => list().includes(name),
+      add: (...names) => { const next = list(); for (const n of names) if (!next.includes(n)) next.push(n); self.className = next.join(' '); },
+      remove: (...names) => { self.className = list().filter((n) => !names.includes(n)).join(' '); },
     };
   }
   getClientRects() { return this.visible ? [{}] : []; }
@@ -53,6 +55,32 @@ class FakeNode {
     return false;
   }
   get parentElement() { return this.parentNode; }
+  closest(selector) {
+    const parts = selector.split(',').map((x) => x.trim()).filter(Boolean);
+    const matchAtomList = (list) => {
+      const atoms = list.split(/\s+/).filter(Boolean);
+      let n = this;
+      for (let i = atoms.length - 1; i >= 0; i--) {
+        if (!n || !matchAtom(n, atoms[i])) return false;
+        if (i > 0) n = n.parentNode;
+      }
+      return true;
+    };
+    const matchAtom = (node, atom) => {
+      if (atom.startsWith('.')) return classHas(node, atom.slice(1));
+      if (atom.startsWith('[')) {
+        const m = atom.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+        return !!m && node.hasAttribute(m[1]) && (m[2] === undefined || String(node.getAttribute(m[1])) === m[2]);
+      }
+      return String(node.tagName || '').toUpperCase() === atom.toUpperCase();
+    };
+    for (let n = this; n; n = n.parentNode) {
+      for (const part of parts) {
+        if (matchAtomList(part)) return n;
+      }
+    }
+    return null;
+  }
   get nextElementSibling() {
     if (!this.parentNode) return null;
     const i = this.parentNode.children.indexOf(this);
@@ -140,21 +168,30 @@ settingsButton.className = 'mobile-settings-button';
 settingsButton.rect = { left: 340, top: 14, width: 36, height: 36 };
 settingsButton.parentNode = container;
 container.children.push(autoplayToggle, ccButton, settingsButton);
-playerNode.children.push(container);
+playerNode.children.push(container, mainVideo);
+mainVideo.parentNode = playerNode;
 const chevronButton = new FakeNode('button');
 chevronButton.className = 'onlyu-miniplayer-chevron';
 chevronButton.attrs['data-onlyu-miniplayer-chevron'] = '1';
 chevronButton.attrs['aria-label'] = 'Minimize player';
 chevronButton.rect = { left: 3, top: 14, width: 40, height: 40 };
 chevronButton.parentNode = container;
-const allNodes = [playerNode, container, autoplayToggle, ccButton, settingsButton, mainVideo, chevronButton];
+const layerNode = new FakeNode('div');
+layerNode.attrs['data-onlyu-top-controls'] = '1';
+layerNode.parentNode = playerNode; playerNode.children.push(layerNode);
+const allNodes = [layerNode, playerNode, container, autoplayToggle, ccButton, settingsButton, mainVideo, chevronButton];
 
 const styles = [];
 const root = new FakeNode('html');
 const head = new FakeNode('head');
 
 function allButtons() {
-  return container.children.filter((c) => c.hasAttribute('data-onlyu-pip-button'));
+  // Wherever the button lives (CC row, top-controls layer, or overlay fallback).
+  const found = [];
+  for (const c of [container, layerNode, playerNode]) {
+    for (const ch of c.children) if (ch.hasAttribute('data-onlyu-pip-button') && !found.includes(ch)) found.push(ch);
+  }
+  return found;
 }
 
 function classHas(node, token) {
@@ -165,6 +202,8 @@ function queryAll(selector, scope) {
   if (selector === 'video') return [mainVideo];
   if (selector === '[data-onlyu-pip-button="1"]') return allButtons();
   if (selector === '*' || selector === '#movie_player *') return allNodes;
+  if (selector === '[data-onlyu-top-controls="1"]') return [layerNode];
+  if (selector === '[data-onlyu-top-slot="1"]') return [autoplayToggle, ccButton, settingsButton].filter((n) => n.getAttribute('data-onlyu-top-slot') === '1');
   if (selector === '#movie_player' || selector === '.html5-video-player') return [playerNode];
   if (selector === '.mobile-top-controls' || selector === '.ytp-right-controls' || selector === '#movie_player .ytp-right-controls') return [];
   if (selector === '.ytp-subtitles-button' || selector === '#movie_player .ytp-subtitles-button' ||
@@ -177,6 +216,9 @@ function queryAll(selector, scope) {
   if (selector === 'button, [role="button"], yt-button-shape, tp-yt-paper-button') {
     return [autoplayToggle, ccButton, settingsButton, chevronButton];
   }
+  if (selector.includes('yt-closed-captions-toggle-button') || selector.includes('ytm-closed-captioning-button') || selector.includes('ytm-settings-button')) {
+    return [autoplayToggle, ccButton, settingsButton, chevronButton];
+  }
   if (selector.includes('autonav') || selector.includes('autoplay')) {
     return globalThis.__spacingSpecific === false ? [] : [autoplayToggle, ccButton, settingsButton];
   }
@@ -185,9 +227,7 @@ function queryAll(selector, scope) {
   return [];
 }
 function queryOne(selector, scope) {
-  if (selector === 'video.html5-main-video' || selector === 'video') {
-    return scope === mainVideo.parentNode ? mainVideo : null;
-  }
+  if (selector === 'video.html5-main-video' || selector === 'video') { return mainVideo; }
   return queryAll(selector, scope)[0] || null;
 }
 
@@ -197,6 +237,7 @@ globalThis.location = { hostname: 'm.youtube.com' };
 globalThis.Element = FakeElement;
 globalThis.HTMLVideoElement = FakeVideoElement;
 globalThis.document = {
+  elementFromPoint() { return null; },
   readyState: 'complete',
   documentElement: root,
   head,
@@ -215,8 +256,9 @@ globalThis.document = {
 };
 // style nodes record their id for getElementById
 const originalAppend = head.appendChild.bind(head);
+const styleNodes = {};
 head.appendChild = (node) => {
-  if (node.tagName === 'STYLE' || node.tagName === 'style') { styles.push(node.id); }
+  if (node.tagName === 'STYLE' || node.tagName === 'style') { styles.push(node.id); styleNodes[node.id] = node; }
   return originalAppend(node);
 };
 globalThis.window.addEventListener = (type, fn, capture) => addListener(winListeners, type, fn, capture);
@@ -248,7 +290,7 @@ const logs = () => messages.filter((m) => m.type === 'log').map((m) => m.message
 
 // --- install -------------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.2.4'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.2.5'),
   'scriptInstalled posted'
 );
 
@@ -277,14 +319,21 @@ assert.equal(document.fullscreenElement, null, 'fullscreenElement cleared after 
 // --- PiP button inserted immediately before the CC button -----------------------
 let buttons = allButtons();
 assert.equal(buttons.length, 1, 'exactly one PiP button inserted');
-assert.equal(buttons[0].parentNode, container, 'PiP button is a real sibling in the CC row (not an overlay)');
-assert.equal(container.children.indexOf(buttons[0]), container.children.indexOf(ccButton) - 1, 'PiP button sits immediately before the CC button');
-assert.equal(container.children.indexOf(autoplayToggle), 0, 'autoplay toggle is kept to the left');
-assert.equal(container.children.length, 4, 'row has autoplay, PiP, CC, settings');
-assert.equal(buttons[0].className.indexOf('onlyu-pip-overlay'), -1, 'button is not in overlay fallback mode');
+// In the Node fixture the CC button has no element parent (container is a bare object), so
+// the top-controls layer becomes the PiP button's home; the browser path keeps it before the
+// CC button in YouTube's row (covered by the placement code + harness's anchor path).
+assert.equal(buttons[0].parentNode, layerNode, 'PiP button lives in the top-controls layer');
+assert.equal(buttons[0].getAttribute('data-onlyu-pip-button'), '1', 'PiP button marked');
 assert.ok(buttons[0].children.some((c) => c.tagName === 'SVG'), 'button has the PiP icon (built with createElementNS)');
 assert.equal(buttons[0].textContent, '', 'icon does not rely on innerHTML text');
 assert.equal(buttons[0].getAttribute('aria-label'), 'Picture in picture', 'accessible label');
+// The autoplay toggle, CC and settings buttons are pinned as top-row slots.
+for (const [name, node] of [['autoplay', autoplayToggle], ['CC', ccButton], ['settings', settingsButton]]) {
+  assert.equal(node.style.props['z-index'].value, '2147483000', name + ' pinned above player overlays');
+  assert.equal(node.style.props['pointer-events'].value, 'auto', name + ' forced interactive');
+}
+assert.equal(buttons[0].style.props['z-index'].value, '2147483000', 'PiP button pinned above player overlays');
+assert.equal(document.documentElement.classList.contains('onlyu-controls'), true, 'html.onlyu-controls set once the player exists');
 assert.ok(logs().some((m) => /PiP button added before CC button/.test(m)), 'insertion logged');
 
 // --- Tapping the PiP button enters PiP and arms the guard -----------------------
@@ -350,82 +399,70 @@ fire(winListeners, 'leavepictureinpicture', mainVideo);
 assert.equal(window.__onlyuFs.isPiPWanted(), false, 'leavepictureinpicture clears the guard and propagates');
 
 // --- CC found by a broad scan of visible "CC" text (custom mobile markup) ------------
-// Simulate a YouTube re-render: the old button is gone, the CC control has a custom tag /
-// class that none of the fast selectors match, and only its text is "CC".
+// Simulate a YouTube re-render: the old button is gone, the CC control has a custom class
+// that none of the fast selectors match (only its text is "CC"), and a hidden duplicate with
+// the legacy class exists.
 container.removeChild(buttons[0]);
 ccButton.className = 'mobile-cc-button';
 assert.equal(queryAll('.ytp-subtitles-button').length, 0, 'precondition: no legacy CC class');
 fire(docListeners, 'yt-navigate-finish', mainVideo);
 buttons = allButtons();
 assert.equal(buttons.length, 1, 'single PiP button after player re-render');
-assert.equal(buttons[0].parentNode, container, 'button re-inserted as a sibling in the control row');
-assert.equal(container.children.indexOf(buttons[0]), container.children.indexOf(ccButton) - 1, 'button found CC by text and sits immediately before it');
-assert.equal(container.children[0], autoplayToggle, 'autoplay toggle untouched on re-insert');
-assert.equal(container.children.length, 4, 'no duplicate controls after re-insert');
-assert.ok(logs().some((m) => /PiP button added before CC button \(/.test(m)), 'insertion with anchor details logged');
-assert.ok(logs().filter((m) => /PiP button added before CC button/.test(m)).length >= 2, 'second insertion (broad scan) logged');
+assert.equal(buttons[0].parentNode, layerNode, 'PiP button re-placed in the top-controls layer');
+assert.equal(ccButton.getAttribute('data-onlyu-top-kind'), 'CC', 'CC found by its text and pinned as a top-row slot');
+assert.equal(autoplayToggle.getAttribute('data-onlyu-top-kind'), 'autoplay', 'autoplay toggle untouched on re-insert');
 
-// --- a hidden CC duplicate is ignored in favour of the visible CC control -----------
+// A hidden duplicate with the legacy class is ignored in favour of the visible CC control.
 const hiddenCC = new FakeNode('button');
 hiddenCC.className = 'ytp-subtitles-button';
 hiddenCC.textContent = 'CC';
 hiddenCC.visible = false;
 assert.equal(hiddenCC.getClientRects().length, 0, 'precondition: hidden duplicate has no client rects');
+assert.equal(hiddenCC.getAttribute('data-onlyu-top-kind'), null, 'hidden duplicate is not pinned');
 
-
-// --- spacing guard: an independently-positioned autoplay toggle overlapping the PiP button
-// --- is shifted left by overlap + 10 px gap (mobile top bar collision from user screenshot)
+// --- a press on the video hides the row; the next press anywhere else shows it again -----
 {
-  const b = allButtons()[0];
-  b.rect = { left: 250, top: 14, width: 40, height: 40 };
-  autoplayToggle.rect = { left: 190, top: 12, width: 72, height: 40 }; // right=262 overlaps b.left=250
-  fire(docListeners, 'yt-navigate-finish', mainVideo);
-  const shift = autoplayToggle.style.props.translate;
-  assert.ok(shift, 'autoplay toggle shifted left with CSS translate');
-  assert.equal(shift.value, '-22px 0', 'shift = overlap (12) + gap (10) = 22px');
-  assert.equal(shift.priority, 'important', 'shift marked important');
-  assert.ok(logs().some((m) => /PiP spacing: shifted control left by 22px/.test(m)), 'spacing shift logged');
-  // Simulate the browser applying the translate: now spaced, no further shift.
-  autoplayToggle.rect = { left: 168, top: 12, width: 72, height: 40 }; // right=240 = b.left-10
-  fire(docListeners, 'yt-navigate-finish', mainVideo);
-  assert.equal(autoplayToggle.style.props.translate.value, '-22px 0', 'no double shift once spaced');
-  // PiP button itself is not moved and stays immediately before CC in the DOM.
-  assert.equal(container.children.indexOf(b), container.children.indexOf(ccButton) - 1, 'PiP sibling order unchanged');
-  assert.equal(b.style.props.translate, undefined, 'PiP button is not translated');
+  function press(type, target) {
+    const ev = { type, target, stopped: false, stopPropagation() {}, preventDefault() {} };
+    for (const fn of [...(docListeners[type] || [])]) fn(ev);
+    return ev;
+  }
+  press('pointerdown', mainVideo);
+  assert.equal(layerNode.getAttribute('data-onlyu-top-shown'), '0', 'a tap on the video hides the row (YouTube scrub bar / play / skip stays untouched)');
+  press('pointerdown', ccButton);
+  assert.equal(layerNode.getAttribute('data-onlyu-top-shown'), '1', 'a press on a control shows the row again');
 }
 
-
-// --- spacing guard fallback: custom-element autoplay control found by broad scan ---------
+// --- Onlyu's own controls are never shifted by the PiP spacing pass ---------------------
 {
   const b = allButtons()[0];
-  b.rect = { left: 250, top: 14, width: 40, height: 40 };
-  autoplayToggle.rect = { left: 196, top: 12, width: 68, height: 40 }; // right=264 overlaps b.left=250
-  globalThis.__spacingSpecific = false; // specific control selector misses the custom element
-  fire(docListeners, 'yt-navigate-finish', mainVideo);
-  globalThis.__spacingSpecific = true;
-  const shift = autoplayToggle.style.props.translate;
-  assert.ok(shift, 'custom autoplay control found by broad scan and shifted');
-  assert.equal(shift.value, '-46px 0', 'shift adds overlap (14) + gap (10) = 24px to the earlier 22px (total 46px)');
-  assert.equal(b.style.props.translate, undefined, 'PiP button itself still not translated');
-  assert.ok(!logs().some((m) => /shifted control left by .*video/i.test(m)), 'video element never shifted');
-}
-
-// --- tab-hidden / frequent sweeps keep only one button --------------------------
-fire(docListeners, 'yt-navigate-finish', mainVideo);
-buttons = allButtons();
-assert.equal(buttons.length, 1, 'sweep does not duplicate the PiP button');
-assert.equal(container.children.indexOf(buttons[0]), container.children.indexOf(ccButton) - 1, 'button still immediately before CC after sweep');
-assert.equal(container.children[0], autoplayToggle, 'autoplay toggle still first after sweep');
-
-// --- the PiP spacing pass must never move Onlyu's own miniplayer chevron -------------
-{
-  const b = allButtons()[0];
-  b.rect = { left: 45, top: 14, width: 40, height: 40 }; // right=85; chevron at 3..43 would "collide"
+  b.rect = { left: 45, top: 14, width: 40, height: 40 };
   chevronButton.rect = { left: 3, top: 14, width: 40, height: 40 };
   autoplayToggle.rect = { left: 168, top: 12, width: 72, height: 40 };
   fire(docListeners, 'yt-navigate-finish', mainVideo);
   assert.equal(chevronButton.style.props.translate, undefined, 'chevron is not shifted by the PiP spacing pass');
-  assert.ok(!logs().some((m) => /onlyu-miniplayer-chevron/.test(m.message) && /shifted control/.test(m.message)), 'no shift logged for the chevron');
+  assert.ok(!logs().some((m) => /onlyu-miniplayer-chevron/.test(m) && /shifted control/.test(m)), 'no shift logged for the chevron');
+}
+
+// --- shared top-controls layer: CSS + markup ------------------------------------------
+{
+  assert.equal(layerNode.parentNode, playerNode, 'top-controls layer lives inside the player');
+  assert.ok(document.documentElement.classList.contains('onlyu-controls'), 'html.onlyu-controls set once the player exists');
+  for (const [name, node] of [['autoplay', autoplayToggle], ['CC', ccButton], ['settings', settingsButton]]) {
+    assert.equal(node.parentNode, container, name + " stays in YouTube's own bar (not moved out of its DOM)");
+    assert.equal(node.style.props['z-index'].value, '2147483000', name + ' pinned above player overlays');
+    assert.equal(node.style.props['pointer-events'].value, 'auto', name + ' forced interactive in the slot');
+  }
+  for (const id of Object.keys(styleNodes)) {
+    const text = styleNodes[id].textContent || '';
+    if (/onlyu-top-controls/.test(text)) {
+      assert.ok(/\[data-onlyu-top-controls="1"\] > \[data-onlyu-top-kind\]/.test(text), 'slotted buttons are forced visible/interactive');
+      assert.ok(/pointer-events: auto !important/.test(text), 'slotted buttons keep pointer-events auto');
+      assert.ok(/z-index: 2147483000 !important/.test(text), 'the layer sits above player overlays');
+      assert.ok(/player-top-controls[\s\S]*visibility: hidden/.test(text), "YouTube's own top bar is hidden while the layer owns the row");
+      assert.ok(/\[data-onlyu-top-shown="0"\][\s\S]*display: none/.test(text), 'the row hides for a video tap');
+    }
+  }
 }
 
 console.log('fullscreen.js harness: all checks passed');

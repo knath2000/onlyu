@@ -30,10 +30,17 @@
 //     `ytp-miniplayer-ui`; the card therefore carries its own app-style controls: large round
 //     pause/play and close buttons over the video (as in the YouTube app) and tap-to-expand.
 //     Playback state is tracked so the button glyph flips.
+// v0.4.0 (app v0.9.3):
+//   - The chevron joins Onlyu's shared top-controls layer (`[data-onlyu-top-controls]`,
+//     installed by fullscreen.js v0.2.5 at document start). That layer pins the real
+//     autoplay, CC, settings and PiP controls over the top of the video, above the player
+//     overlays, so a press on any of them is a control tap and never reaches the video.
+//   - Chevron activation: click (normal), plus touchend when WebKit withholds the
+//     synthetic click after a swallowed press. A drag past 16 px is not a tap.
 (function () {
   'use strict';
 
-  var VERSION = '0.3.0';
+  var VERSION = '0.4.0';
   var SCRIPT = 'miniplayer';
 
   function post(payload) {
@@ -267,10 +274,12 @@
       '.onlyu-miniplayer-chevron {',
       '  display: inline-flex !important; align-items: center !important; justify-content: center !important;',
       '  width: 40px !important; height: 40px !important; min-width: 40px !important; padding: 0 !important;',
-      '  margin: 0 3px !important; background: transparent !important; border: 0 !important;',
+      '  margin: 0 3px !important; background: rgba(0, 0, 0, 0.38) !important; border: 0 !important;',
+      '  border-radius: 50% !important;',
       '  color: #fff !important; vertical-align: middle !important; position: relative !important;',
       '  flex: 0 0 auto !important; box-sizing: border-box !important; cursor: pointer !important;',
-      '  -webkit-tap-highlight-color: transparent !important; z-index: 2147482900 !important;',
+      '  -webkit-tap-highlight-color: transparent !important; z-index: 2147483100 !important;',
+      '  pointer-events: auto !important; touch-action: manipulation !important;',
       '}',
       '.onlyu-miniplayer-chevron svg { width: 24px !important; height: 24px !important; display: block !important;',
       '  pointer-events: none !important; }',
@@ -278,6 +287,10 @@
       '  position: absolute !important; top: 8px !important; left: 8px !important; right: auto !important;',
       '  z-index: 2147483100 !important; background: rgba(0, 0, 0, 0.38) !important;',
       '  border-radius: 50% !important; margin: 0 !important; pointer-events: auto !important;',
+      '}',
+      // Inside Onlyu's top-controls layer the layer owns the position (inline left/top).
+      'html.onlyu-controls [data-onlyu-top-controls="1"] .onlyu-miniplayer-chevron {',
+      '  margin: 0 !important; background: rgba(0, 0, 0, 0.38) !important;',
       '}',
       '.onlyu-miniplayer-chevron[aria-pressed="true"] { opacity: 0.85 !important; }',
       'html.' + HTML_CLASS + ' .onlyu-miniplayer-chevron,',
@@ -324,15 +337,46 @@
     // No preventDefault: the click must still be synthesised.
   }
 
+  var lastChevronActivation = 0;
+  var chevronTouchStart = null;
+
+  function activateChevron(how) {
+    var now = Date.now();
+    if (now - lastChevronActivation < 350) { return; } // click + touchend for one tap
+    lastChevronActivation = now;
+    if (state.active) { return; }
+    log('info', 'chevron tapped (' + how + ')');
+    var answer = enterTouch();
+    log('info', 'chevron → miniplayer' + (answer && answer.ok ? '' : ' failed (' + String(answer && answer.reason || 'unknown') + ')'));
+  }
+
   function onChevronClick(event) {
     event.stopPropagation();
     event.preventDefault();
-    if (state.active) { return; }
     var target = event.currentTarget;
     if (target && typeof target.blur === 'function') { try { target.blur(); } catch (e) {} }
-    log('info', 'chevron tapped');
-    var answer = enterTouch();
-    log('info', 'chevron → miniplayer' + (answer && answer.ok ? '' : ' failed (' + String(answer && answer.reason || 'unknown') + ')'));
+    activateChevron('click');
+  }
+
+  // WebKit sometimes withholds the synthetic click after a press whose events were
+  // swallowed in capture phase; a tap (touchend) on the button then activates directly.
+  // Small movement tolerance so a scroll gesture starting on the button is not a tap.
+  function onChevronTouchStart(event) {
+    var touch = event && event.touches && event.touches[0];
+    if (!touch) { chevronTouchStart = null; return; }
+    chevronTouchStart = { x: touch.clientX, y: touch.clientY, at: Date.now() };
+  }
+
+  function onChevronTouchEnd(event) {
+    var start = chevronTouchStart;
+    chevronTouchStart = null;
+    var touch = event && event.changedTouches && event.changedTouches[0];
+    if (!start || !touch) { return; }
+    if (Date.now() - start.at > 800) { return; }
+    var dx = Math.abs(touch.clientX - start.x);
+    var dy = Math.abs(touch.clientY - start.y);
+    if (dx > 16 || dy > 16) { return; }
+    activateChevron('touchend');
   }
 
   function createChevron(overlay) {
@@ -348,6 +392,8 @@
     for (var i = 0; i < pressEvents.length; i++) {
       button.addEventListener(pressEvents[i], swallowChevronPress, true);
     }
+    button.addEventListener('touchstart', onChevronTouchStart, true);
+    button.addEventListener('touchend', onChevronTouchEnd, true);
     button.addEventListener('click', onChevronClick, true);
     return button;
   }
@@ -458,6 +504,26 @@
     ensureStyle();
 
     var button = chevronButton(player);
+    var layer = topLayer(player);
+    if (layer) {
+      // Onlyu's shared top-controls layer (fullscreen.js) pins autoplay / CC / settings /
+      // PiP over the video; the chevron is one of its slots. placeTopControls reads the
+      // chevron's rect and moves it into the layer — the first call places it, the second
+      // (two frames later, after CSS/layout) pins it.
+      if (!button) {
+        button = createChevron(false);
+        if (button.parentNode !== layer) {
+          try { layer.appendChild(button); } catch (e) {}
+        }
+      }
+      reportChevron(button, 'layer');
+      var top = window.__onlyuTopControls;
+      if (top && typeof top.place === 'function') {
+        try { top.place(); } catch (e) {}
+        schedule(function () { try { top.place(); } catch (e) {} }, 80);
+      }
+      return;
+    }
     var anchor = findTopLeftAnchor(player);
     if (!button) {
       button = createChevron(!anchor);
@@ -480,6 +546,27 @@
     }
     try { layoutChevron(button); } catch (e) { /* ignore */ }
     schedule(function () { try { layoutChevron(button); } catch (e) { /* ignore */ } }, 250);
+    reportChevron(button, 'row');
+  }
+
+  // Onlyu's shared top-controls layer, if fullscreen.js has installed it.
+  function topLayer(player) {
+    try {
+      var layer = document.querySelector('[data-onlyu-top-controls="1"]');
+      if (layer && player.contains && player.contains(layer)) { return layer; }
+    } catch (e) {}
+    return null;
+  }
+
+  // Diagnostics: where the chevron ended up and whether a press there reaches it.
+  function reportChevron(button, where) {
+    try {
+      if (!button || !button.getBoundingClientRect) { return; }
+      var r = button.getBoundingClientRect();
+      if (!r || !r.width || !r.height) { return; }
+      if (window.__onlyuTopControls && typeof window.__onlyuTopControls.hitTest === 'function') { return; } // fullscreen.js already does the hit test
+      log('debug', 'chevron placed (' + where + ') rect=' + Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
+    } catch (e) {}
   }
 
   // The first control in the player's top bar. YouTube's mobile watch page draws its top
