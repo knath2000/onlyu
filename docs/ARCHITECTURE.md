@@ -206,6 +206,69 @@ PiP and chevron are portal children. A press on the video / background hides the
 that touch so YouTube's scrub bar / play / skip is unchanged. Native fullscreen
 (`video.webkitEnterFullscreen()`) is untouched. Details: USERSCRIPTS §3.9.
 
+### YouTube mobile watch player: what we learned
+
+Recorded after the v0.9.3 → v0.9.4 debugging rounds (builds 25–27), so the next change to the
+embedded player does not repeat them.
+
+- **DOM / stacking (m.youtube.com watch page):** `#movie_player` holds the video and its own
+  overlays. The interactive top chrome lives in `#player-control-overlay`
+  (under `#player-container-id`, which may be a sibling of `#movie_player` rather than its
+  ancestor — so `#movie_player.contains(overlay)` cannot be relied on). Inside the overlay:
+  `.player-controls-content` → `.player-controls-background-container` →
+  `div.player-controls-background.contrast-audit-fixes` (a full-width transparent touch
+  surface with YouTube's touchstart/move/end/cancel handlers), and `.player-controls-top` /
+  `.player-controls-top-right` / `.ytwPlayerTopControlsHost` with the real autoplay, CC
+  (`ytm-closed-captioning-button` / `yt-closed-captions-toggle-button`) and settings
+  (`ytm-settings-button`, `.player-settings-icon`) buttons.
+- **Why a layer inside `#movie_player` fails:** a z-index huge inside `#movie_player` only
+  wins inside `#movie_player`'s stacking context. The overlay paints above that context, and
+  its `.player-controls-background` gets every hit — `document.elementFromPoint` at the
+  chevron / PiP returns `div.player-controls-background…`, and YouTube's overlay handler
+  treats the tap as a video tap (scrub bar, pause, skip). A layer must be a **later sibling
+  in the same stacking context as the background**: the last child of `.player-controls-content`
+  (fallback `#player-control-overlay`), `position:absolute; inset:0; pointer-events:none;
+  z-index:2147483647`. It then paints above the background, and its children with
+  `pointer-events:auto` are the hit targets.
+- **Move the real YouTube buttons; don't clone or iframe them:** `appendChild` into the portal
+  keeps their click handlers, state and menus working. Tag them (`data-onlyu-top-kind`) and add
+  capture-phase `stopPropagation` on pointer/touch/mouse down+up (no `preventDefault` on down,
+  or WebKit will not synthesise the click) so a press on a control never reaches the overlay's
+  touch surface. Re-scan after each move would read the moved rect — skip anything already in
+  the portal and re-place from its stored slot (`data-onlyu-top-x/y/w/h`).
+- **The overlay content can hide/fade itself** with the player autohide state
+  (`.pointer-events-off`, opacity/visibility). `pointer-events:none` on an ancestor does not
+  block children with `pointer-events:auto`, but opacity/visibility/display do — keep
+  `.player-controls-content:has(> [data-onlyu-top-controls="1"])` at `opacity:1;
+  visibility:visible`. Hide YouTube's own top bars (`player-top-controls`,
+  `.player-controls-top`, `.ytp-chrome-top`) so no second copy of the buttons appears.
+- **Keep the video's own tap surface working:** a press on the video or on
+  `.player-controls-background` is a video tap — hide the portal for that touch
+  (`data-onlyu-top-shown="0"`), and let YouTube's scrub bar / play / skip do its thing; show
+  the portal again on the next press of a control. The native fullscreen player
+  (`video.webkitEnterFullscreen()`) is a separate Safari-owned UI and must not be touched.
+- **Scan scopes:** look for the YouTube top-row controls in `#player-control-overlay` /
+  `.player-controls-content` / `#player-container-id` / `#movie_player` — never only in
+  `#movie_player` (it has none of them on this page). If a scan finds nothing, log the overlay
+  subtree (`tag.cls WxH@x,y` for the direct children) so the diagnostics sheet shows where
+  YouTube put them.
+- **Diagnostics that proved decisive:** `elementFromPoint` at each control's centre
+  (`hit test: <kind> rect=… pe=… z=… hit=self|<node>`), the actual press target
+  (`press target=<tag> video=<bool> kind=<…> portal=<bool> xy=…`), and `portal inside
+  <parent>` / `portal scanned top controls: …`. A control whose hit is
+  `div.player-controls-background` is under the touch surface; `portal=false` on a control
+  press means the tap never reached the portal.
+- **Every script that scans or shifts player controls must skip Onlyu's own controls**
+  (`isOnlyuControl` / `isOnlyuNode`: PiP, chevron, card controls, and anything inside
+  `[data-onlyu-top-controls]`) — build 24's PiP spacing pass shifted the chevron 45 px left
+  off-screen.
+- **Harness gotchas:** the stub `setInterval(sweep, 2000)` keeps Node alive, so harnesses call
+  `process.exit(0)` after their checks; a stubbed `closest()` must handle comma-separated
+  attribute selectors and walk ancestors (a bug there made `isOnlyuNode` silently false and
+  hid the chevron from the portal); stub `getBoundingClientRect` should honour inline
+  left/top for portal children when asserting hit tests; the real DOM moves a node out of the
+  scan's scope, so tests must re-parent nodes when simulating re-renders.
+
 ### Miniplayer (v0.9.4: chevron only)
 
 There is **no native gesture**. The swipe path (`MiniplayerGestureCoordinator`,

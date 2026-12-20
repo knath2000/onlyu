@@ -207,7 +207,7 @@ AVAudioSession.interruptionNotification .ended:
 
 Goal: a working fullscreen button on iPhone that sends the `<video>` to iOS's native fullscreen player (which supplies PiP, AirPlay and the lock-screen controls), a PiP button in YouTube's standard player controls (left of CC), and helpers for native/JS PiP.
 
-**Status (v0.2.6, Phase 4, app v0.9.4):** implemented as specified below; verified by `scripts/tests/fullscreen.test.mjs`. Adds besides §3.1–3.2: the in-player PiP button, the PiP guard, and (v0.2.5) the shared **top-controls layer** described at the end of this section.
+**Status (v0.2.6, Phase 4, app v0.9.4 — confirmed on device, build 27):** implemented as specified below; verified by `scripts/tests/fullscreen.test.mjs`. Adds besides §3.1–3.2: the in-player PiP button, the PiP guard, and (v0.2.5) the shared **top-controls layer** described at the end of this section.
 
 ### 3.1 Fullscreen restoration
 
@@ -448,7 +448,9 @@ top of WebKit's minimized player.
 and its native recognizer are removed). The chevron joins the top-controls portal from
 fullscreen.js v0.2.6 (`user scripts §3.9`); the portal lookup accepts it under the player
 container / overlay too. Verified by `scripts/tests/miniplayer.test.mjs`
-(`scripts/test-scripts.sh`); device verification pending for build 27.
+(`scripts/test-scripts.sh`) and **confirmed on device (build 27, 2026-12-20)**: tapping the chevron
+opens the card without showing the scrub bar; CC / settings / autoplay / PiP each run their own
+action.
 
 ### 6.0 Changes in v0.4.1 (build 27)
 

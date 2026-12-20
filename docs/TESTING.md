@@ -117,13 +117,13 @@ Sleep timer rows 5.14–5.16 are implemented in the Phase 5 follow-up; the queue
 | 6.11 | 10-bit/HDR 4K video on the A16 | If it plays, watch for stutter: 10-bit VP9 is software unless the native policy is active. If it stutters, the JS fallback should be hiding it (`codec guard: hid 10-bit VP9 …`) — check diagnostics |
 | 6.12 | Measure smoothness objectively if 2K/4K looks janky | `video.getVideoPlaybackQuality()` dropped frames staying near 0 while `requestVideoFrameCallback` intervals > 20 ms means main-thread jank (injected scripts), not decode |
 
-## 8. Miniplayer & top-controls portal (v0.9.4, build 27)
+## 8. Miniplayer & top-controls portal (v0.9.4, build 27) — ✅ confirmed on device
 
-Use a normal long-form video (not a Short, not made-for-kids).
+Use a normal long-form video (not a Short, not made-for-kids). Steps 8.0–8.2 were confirmed fixed on the phone on 2026-12-20 (build 27): the chevron opens the card, CC / settings / autoplay / PiP each run their own action with no scrub bar, and a tap on the video still shows the scrub bar.
 
 | # | Step | Expected |
 | --- | --- | --- |
-| 8.0 | With a video playing (embedded player, not the Safari fullscreen player), tap CC, settings gear, autoplay toggle and the PiP button | Each runs its own action (captions toggle, quality menu, autoplay toggle, PiP) and the player's scrub bar / pause / skip overlay does NOT appear; a tap on the video itself still shows the scrub bar as before |
+| 8.0 | With a video playing (embedded player, not the Safari fullscreen player), tap CC, settings gear, autoplay toggle and the PiP button | ✅ Confirmed (build 27): each runs its own action (captions toggle, quality menu, autoplay toggle, PiP) and the player's scrub bar / pause / skip overlay does NOT appear; a tap on the video itself still shows the scrub bar as before |
 | 8.1 | Look at the top row of the player | The chevron (round, translucent) sits at the top-left; autoplay, CC, settings and the PiP button are visible next to it, none covered or shifted (`PiP spacing: shifted control … chevron` must not appear); Diagnostics `hit test (placed)` shows `hit=self` for each |
 | 8.2 | Tap the chevron | The card appears bottom-right above the tab bar and never shows the scrub bar or pause/skip controls; diagnostics logs `chevron tapped (click|touchend)`, `chevron → miniplayer`, `card active`; the chevron hides |
 | 8.3 | Tap Home, Search, a channel, Subscriptions | Card stays put and keeps playing; feed scrolling is smooth |
@@ -133,7 +133,7 @@ Use a normal long-form video (not a Short, not made-for-kids).
 | 8.7 | Open another video from the feed while the card is up | Card closes and the normal watch page opens |
 | 8.8 | Swipe down on the video, on comments, and on the feed | Nothing minimises; scrolling and double-tap seek behave as before |
 | 8.9 | With the card open: rotate, background the app for 30 s, enter PiP if possible | Card re-anchors; audio continues; no crash |
-| 8.10 | Diagnostics | `miniplayer v0.4.1` and `fullscreen v0.2.6` installed; logs include `portal inside player-controls-content`, `portal scanned top controls: …`, `hit test (…)` with `hit=self` for CC/settings/autoplay/chevron/PiP and no `hit=div.player-controls-background`; logs include `hit test (placed): … hit=self`, `chevron tapped (…)`, `entered miniplayer`, `card active/closed`; a press on the controls shows `press target=… kind=CC|settings|autoplay|chevron|PiP` (never `press target=video` for a control) |
+| 8.10 | Diagnostics | `miniplayer v0.4.1` and `fullscreen v0.2.6` installed; logs include `portal inside player-controls-content`, `portal scanned top controls: autoplay@… | CC@… | settings@…`, `hit test (…)` with `hit=self` for CC/settings/autoplay/chevron/PiP and no `hit=div.player-controls-background`; logs include `chevron tapped (…)`, `entered miniplayer`, `card active/closed`; a press on the controls shows `press target=… kind=CC|settings|autoplay|onlyu portal=true` (never `press target=video` for a control) |
 
 ## 7. Smoke test for the weekly re-sign
 
