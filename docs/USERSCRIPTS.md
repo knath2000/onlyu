@@ -207,7 +207,7 @@ AVAudioSession.interruptionNotification .ended:
 
 Goal: a working fullscreen button on iPhone that sends the `<video>` to iOS's native fullscreen player (which supplies PiP, AirPlay and the lock-screen controls), a PiP button in YouTube's standard player controls (left of CC), and helpers for native/JS PiP.
 
-**Status (v0.2.5, Phase 4, app v0.9.3):** implemented as specified below; verified by `scripts/tests/fullscreen.test.mjs`. Adds besides §3.1–3.2: the in-player PiP button, the PiP guard, and (v0.2.5) the shared **top-controls layer** described at the end of this section.
+**Status (v0.2.6, Phase 4, app v0.9.4):** implemented as specified below; verified by `scripts/tests/fullscreen.test.mjs`. Adds besides §3.1–3.2: the in-player PiP button, the PiP guard, and (v0.2.5) the shared **top-controls layer** described at the end of this section.
 
 ### 3.1 Fullscreen restoration
 
@@ -280,18 +280,20 @@ v0.2.2 inserted the PiP button as a sibling immediately before the mobile CC con
 - Only outermost overlapping candidates are kept (so an inner pill and its wrapper are not shifted twice); the closest one (largest right edge) is shifted left by `overlap + 10 px` using the independent CSS `translate` property with `!important`. The DOM position of YouTube's controls is never changed, and the PiP button itself is not moved.
 - Shifts accumulate per element so repeated sweeps do not oscillate; once the rect is 10 px clear no further shift is applied. The guard logs `PiP spacing: shifted control left by Npx (<control>; left=… right=…, button left=…)`.
 
-### 3.9 v0.2.5 top-controls layer (app v0.9.3)
+### 3.9 v0.2.6 top-controls portal (app v0.9.4)
 
-The mobile web watch page draws its top controls (autoplay toggle, CC, gear) inside a bar that follows the player's autohide state. While the bar is hidden it is not interactive (`pointer-events: none` / `opacity: 0`), so a tap on any of those controls was hit-tested to the video surface instead — the player showed its scrub bar / pause / skip controls and the control's own click handler never ran. Onlyu's chevron (miniplayer.js) and PiP button live in that same row, so all of them were affected (build 25 diagnostics: `miniplayer v0.3.0` installed, no `chevron tapped`, no `PiP spacing` line).
+The mobile web watch page draws its top controls (autoplay toggle, CC, gear) inside `#player-control-overlay > .player-controls-content`, with `div.player-controls-background` as a full-width sibling touch surface that YouTube's overlay handlers treat as "tap on the video" (scrub bar / pause / skip). Build 26 diagnostics showed the v0.2.5 layer (inside `#movie_player`) hit-tested to `div.player-controls-background.contrast-audit-fixes` for every control, and the scan over `#movie_player` found no CC/autoplay/settings because those controls live inside the overlay.
 
-Fix — one shared layer for the embedded player only (the native fullscreen path `webkitEnterFullscreen` is unchanged):
+Fix — one portal per watch page, embedded player only (native fullscreen `webkitEnterFullscreen` unchanged):
 
-- `html.onlyu-controls` is set on the document once the watch player exists. `fullscreen.js` inserts one empty layer `<div data-onlyu-top-controls="1" class="onlyu-top-controls">` inside `#movie_player` (position absolute, top 0, left/right 0, `pointer-events: none`, `z-index: 2147483000`); its CSS lives in the shared `onlyu-pip-style` sheet.
-- The real YouTube top-row buttons stay in YouTube's own bar (their DOM and click handlers are untouched) and are pinned in place with inline `!important` `left/top/width/height/z-index: 2147483000/pointer-events: auto` inside the layer's stacking context. They are tagged `data-onlyu-top-slot="1"` + `data-onlyu-top-kind="autoplay|CC|settings"`. YouTube's own bar (`player-top-controls`, `.player-controls-top`, `.ytp-chrome-top`) is hidden while the layer owns the row.
-- Onlyu's own buttons (PiP, and the chevron appended by miniplayer.js v0.4.0) are children of the layer and positioned at their measured slots.
-- The row is shown by default. A capture-phase press on the video surface hides the row for that touch (`data-onlyu-top-shown="0"`) so YouTube's own scrub bar / play / skip overlay behaves exactly as before; the next press anywhere else in the player shows the row again.
-- Diagnostics: `hit test (placed): autoplay … hit=self | CC … hit=self | settings … | chevron … | onlyu …` (logged when the row changes) and `press target=<element> video=<bool> kind=<autoplay|CC|settings|-> xy=… shown=…` (throttled to 1.5 s). `press target=video` / `hit=video` means the layer is not on top on the device.
-- Harness: `scripts/tests/fullscreen.test.mjs` checks the pinned slots (`z-index 2147483000`, `pointer-events: auto`, `data-onlyu-top-kind`), the layer CSS, and press-to-hide/show.
+- `html.onlyu-controls` is set once the watch player exists. `fullscreen.js` v0.2.6 creates `<div data-onlyu-top-controls="1" class="onlyu-top-controls">` as the **last child of `.player-controls-content`** (fallback `#player-control-overlay`, then `#player-container-id`): `position:absolute; inset:0; pointer-events:none; z-index:2147483647`. Because it is a later sibling in the overlay's own stacking context it paints above `.player-controls-background`; the portal itself lets touches through, its children re-enable pointer events.
+- Discovery: `scanYoutubeRow` scans `.player-controls-content` / `#player-control-overlay` / `#player-container-id` / `#movie_player` for visible top-band buttons and classifies them as `autoplay` | `CC` | `settings`. Logs `portal inside <parent>` (with the overlay subtree) and `portal scanned top controls: …`; if nothing is found, logs `portal scan found no autoplay/CC/settings; overlay subtree: …`.
+- The **real YouTube buttons** are moved into the portal (handlers/menus stay attached), get `data-onlyu-top-kind`, and capture-phase press handlers that stop propagation to the overlay touch surface. Onlyu's PiP button and the chevron (miniplayer.js) are portal children too. Row layout: chevron top-left (8,8,40×40), PiP top-right, autoplay/CC/settings right-aligned between them without overlap (measured y/width kept); positioned with inline `!important` left/top/width/height/`z-index: 2`/`pointer-events: auto`.
+- YouTube's own bars (`player-top-controls`, `.player-controls-top`, `.player-controls-top-right`, `.ytwPlayerTopControlsHost`, `.ytp-chrome-top`) are hidden while the portal owns the row; `.player-controls-content:has(> [data-onlyu-top-controls])` is kept at `opacity:1; visibility:visible` against the autohide state.
+- Re-home: a MutationObserver (throttled 400 ms) + the 2 s sweep drop a stale portal and re-create it as the last child of the current `.player-controls-content`; controls already in the portal are re-placed from their stored slot.
+- Video taps: a press on the video surface or the player background hides the portal for that touch (`data-onlyu-top-shown="0"`) so YouTube's scrub bar / play / skip is untouched; a press on a portal control shows it again (the control's own capture handler isolates it).
+- Diagnostics: `hit test (placed|sweep): PiP rect=… hit=self | chevron … | autoplay … | CC … | settings …` and `press target=<tag> video=<bool> kind=<autoplay|CC|settings|onlyu|-> portal=<bool> xy=… shown=…`. `hit=div.player-controls-background` or `portal=false` on a control means the portal is not on top.
+- Harness `scripts/tests/fullscreen.test.mjs`: portal is the last child of `.player-controls-content`; real buttons moved + tagged + placed; `elementFromPoint` at each control returns the control (none hit the background); press on the background/video hides the row, press on a control shows it and its capture handler stops; re-render re-homes the portal; hidden duplicates ignored; portal CSS checks. `miniplayer.test.mjs`: chevron joins a portal under `#player-container-id` as well as inside `#movie_player`.
 
 ### 3.8 v0.2.4 performance pass (app v0.7.0)
 
@@ -442,10 +444,16 @@ The mobile web client does **not** mount `ytd-miniplayer`, but it does give the 
 body-level container (`#player-container-id.sticky-player`), so Onlyu builds the card itself on
 top of WebKit's minimized player.
 
-**Status (v0.4.0, app v0.9.3):** the **chevron button is the only entry point** (the swipe
-and its native recognizer are removed). The chevron joins the shared top-controls layer from
-fullscreen.js v0.2.5 (`user scripts §3.9`). Verified by `scripts/tests/miniplayer.test.mjs`
-(`scripts/test-scripts.sh`); device verification pending for build 26.
+**Status (v0.4.1, app v0.9.4):** the **chevron button is the only entry point** (the swipe
+and its native recognizer are removed). The chevron joins the top-controls portal from
+fullscreen.js v0.2.6 (`user scripts §3.9`); the portal lookup accepts it under the player
+container / overlay too. Verified by `scripts/tests/miniplayer.test.mjs`
+(`scripts/test-scripts.sh`); device verification pending for build 27.
+
+### 6.0 Changes in v0.4.1 (build 27)
+
+- **Chevron joins the top-controls portal.** `topLayer` finds `[data-onlyu-top-controls]` inside `#movie_player`, under `#player-container-id`, or inside `#player-control-overlay`. `ensureChevron` appends the chevron to the portal (not the `#movie_player` root) and nudges `window.__onlyuTopControls.place()`; fullscreen.js positions it top-left over the video.
+- Unchanged: click + touchend activation (≤16 px, ≤800 ms, 350 ms de-dupe), round 40 px chevron, app-style card controls.
 
 ### 6.0 Changes in v0.4.0 (build 26)
 

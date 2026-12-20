@@ -54,6 +54,7 @@ class FakeElement {
   }
   get classList() { return classList(this); }
   get parentElement() { return this.parentNode; }
+  contains(node) { for (let n = node; n; n = n.parentNode) if (n === this) return true; return false; }
   appendChild(child) {
     if (child.parentNode) child.parentNode.removeChild(child);
     child.parentNode = this;
@@ -247,7 +248,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
 {
   const page = makePage({ scrollY: 480 });
   const mini = page.run();
-  assert.equal(mini.version, '0.4.0');
+  assert.equal(mini.version, '0.4.1');
   assert.equal(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'miniplayer'), true);
 
   const committed = mini.enter();
@@ -480,6 +481,33 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
   chevron.dispatchEvent({ type: 'touchstart', touches: [{ clientX: 20, clientY: 80 }], stopPropagation() {}, preventDefault() {} });
   chevron.dispatchEvent({ type: 'touchend', changedTouches: [{ clientX: 60, clientY: 140 }], stopPropagation() {}, preventDefault() {} });
   assert.equal(mini.isActive(), false, 'a drag past the tolerance does not trigger');
+}
+
+// --- 17. Portal under the player container (overlay is not a descendant of #movie_player) --
+{
+  const page = makePage();
+  // Real watch-page layout: #player-container-id > #player-control-overlay >
+  // .player-controls-content > [data-onlyu-top-controls]. The overlay is a SIBLING of
+  // #movie_player (both children of the player container), so player.contains(portal) is false.
+  const overlay = new FakeElement('div');
+  overlay.id = 'player-control-overlay';
+  const content = new FakeElement('div');
+  content.className = 'player-controls-content';
+  overlay.appendChild(content);
+  page.playerContainer.appendChild(overlay);
+  const layer = new FakeElement('div');
+  layer.attrs['data-onlyu-top-controls'] = '1';
+  layer.attrs['data-onlyu-top-shown'] = '1';
+  content.appendChild(layer);
+  const placed = { n: 0 };
+  page.win.__onlyuTopControls = { __onlyu: true, place() { placed.n += 1; }, hitTest() {} };
+  page.run();
+  const chevron = find(page.document.documentElement, (el) => el.getAttribute('data-onlyu-miniplayer-chevron') === '1');
+  assert.ok(chevron, 'chevron created');
+  assert.equal(chevron.parentNode, layer, 'chevron appended to the portal in the overlay (under the player container)');
+  assert.equal(chevron.classList.contains('onlyu-miniplayer-chevron-overlay'), false, 'chevron uses the portal placement, not the overlay fallback');
+  assert.ok(placed.n >= 1, 'portal placement nudged');
+  assert.equal(page.player.contains(layer), false, 'precondition: the overlay portal is not inside #movie_player');
 }
 
 console.log('miniplayer.js harness: all checks passed');

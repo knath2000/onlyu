@@ -41,6 +41,23 @@
 //         or sits closer than 10 px (the autoplay toggle), and shifts that control left by
 //         the overlap + gap using the CSS `translate` property. It re-checks on every sweep,
 //         so it stays spaced after re-renders without moving YouTube's controls in the DOM.
+// v0.2.6 (app v0.9.4): top-controls PORTAL inside YouTube's player overlay. Build 26 logs
+//         showed the v0.2.5 layer (inside #movie_player) hit-tested to
+//         `div.player-controls-background` for every control — that div is YouTube's full-
+//         width touch surface in `#player-control-overlay`, painted above #movie_player's
+//         stacking context — and the CC/autoplay/settings scan over #movie_player found
+//         nothing because on the mobile watch page those controls live inside the overlay.
+//         fullscreen.js now creates one portal as the LAST child of `.player-controls-content`
+//         (fallback `#player-control-overlay`; position:absolute; inset:0; pointer-events:none;
+//         z-index:2147483647), discovers autoplay/CC/settings by scanning the overlay /
+//         player container, MOVES the real YouTube buttons into the portal (their handlers
+//         and menu state stay attached) and adds Onlyu's PiP + chevron as portal children,
+//         each positioned over the top of the video. A press on a portal control is stopped
+//         at capture so it never reaches the overlay's touch surface; a press on the video
+//         surface still hides the row for that touch and leaves YouTube's scrub bar / play /
+//         skip handling untouched. Re-homes on re-renders. Logs the portal's parent and the
+//         overlay subtree when no control is found, plus `hit test: <kind> … hit=self` and
+//         `press target=… kind=…`. Native fullscreen (webkitEnterFullscreen) is unchanged.
 // v0.2.5 (app v0.9.3): shared top-controls layer for the embedded (in-page) player. The
 //         mobile web watch page hides its top bar with the player autohide state, so a tap
 //         on autoplay, CC, settings, the PiP button or the chevron was hit-tested to the
@@ -59,7 +76,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.5';
+  var VERSION = '0.2.6';
 
   function post(payload) {
     try {
@@ -548,21 +565,21 @@
         '}',
         '.onlyu-pip-button[data-onlyu-pip-active="1"] svg rect.onlyu-pip-frame { stroke: #f00 !important; }',
         '.onlyu-pip-button[data-onlyu-pip-active="1"] svg rect.onlyu-pip-inner { fill: #f00 !important; }',
-        // Top-controls layer: while `html.onlyu-controls` is set, the mobile player's top
-        // bar is visible, interactive and above the video tap surface, so a press on
-        // autoplay / CC / settings / the chevron / the PiP button never reaches the video.
-        // YouTube's mobile top bar is `player-top-controls > div.player-controls-top`
-        // (left title, right autoplay/CC/gear/PiP row); desktop-style players use
-        // `.ytp-chrome-top`. Both are covered.
-        // Onlyu's top-controls layer lives inside #movie_player. The player's own top bar
-        // (player-top-controls / .ytp-chrome-top) is hidden so YouTube's autohiding bar
-        // cannot draw a second copy of the buttons or sit above ours.
+        // Top-controls portal: one empty layer that is the LAST child of
+        // `.player-controls-content` (fallback: `#player-control-overlay`). Because it is a
+        // later sibling in YouTube's own overlay stacking context, it paints ABOVE
+        // `.player-controls-background` (YouTube's full-width player-tap surface) and gets
+        // the hit. `inset: 0` + `pointer-events: none` so the rest of the video is still
+        // YouTube's; the slotted children re-enable pointer events. Positions are relative
+        // to the portal (== the overlay box), set inline per control.
         'html.onlyu-controls [data-onlyu-top-controls="1"] {',
-        '  position: absolute !important; top: 0 !important; left: 0 !important; right: 0 !important;',
-        '  margin: 0 !important; padding: 0 !important;',
+        '  position: absolute !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important;',
+        '  margin: 0 !important; padding: 0 !important; border: 0 !important;',
         '  pointer-events: none !important;',
-        '  z-index: 2147483000 !important;',
+        '  z-index: 2147483647 !important;',
         '  display: block !important;',
+        '  overflow: visible !important;',
+        '  background: transparent !important;',
         '}',
         'html.onlyu-controls [data-onlyu-top-controls="1"][data-onlyu-top-shown="0"] {',
         '  display: none !important;',
@@ -572,6 +589,7 @@
         '  visibility: visible !important;',
         '  pointer-events: auto !important;',
         '  color: #fff !important;',
+        '  box-sizing: border-box !important;',
         '}',
         'html.onlyu-controls [data-onlyu-top-controls="1"] svg { fill: currentColor !important; }',
         'html.onlyu-controls [data-onlyu-top-controls="1"] > [data-onlyu-top-kind="autoplay"] {',
@@ -585,12 +603,30 @@
         '  width: 40px !important; height: 40px !important; border-radius: 50% !important;',
         '  background: rgba(0, 0, 0, 0.38) !important;',
         '}',
+        // The overlay content node can fade / disable itself with the player autohide state;
+        // keep it visible & hit-testable while it hosts Onlyu's portal (the top bar inside
+        // it and the tap surface stay governed by the rules above / their own styles).
+        'html.onlyu-controls .player-controls-content:has(> [data-onlyu-top-controls="1"]) {',
+        '  opacity: 1 !important;',
+        '  visibility: visible !important;',
+        '}',
         'html.onlyu-controls player-top-controls,',
         'html.onlyu-controls .player-top-controls,',
-        'html.onlyu-controls .ytp-chrome-top {',
+        'html.onlyu-controls .ytp-chrome-top,',
+        // YouTube's own top bar in the overlay: the buttons have been moved into the portal,
+        // so the bar itself (title / gradient / tap surface) is hidden while the portal owns
+        // the row.
+        'html.onlyu-controls .player-controls-top,',
+        'html.onlyu-controls .player-controls-top-right,',
+        'html.onlyu-controls .ytwPlayerTopControlsHost {',
         '  opacity: 0 !important;',
         '  visibility: hidden !important;',
         '  pointer-events: none !important;',
+        '}',
+        // The portal's own children must stay visible even though they came from the hidden bar.
+        'html.onlyu-controls [data-onlyu-top-controls="1"] > [data-onlyu-top-kind] {',
+        '  opacity: 1 !important;',
+        '  visibility: visible !important;',
         '}',
         // Onlyu's own in-player buttons keep their 40x40 footprint.
         'html.onlyu-controls .onlyu-miniplayer-chevron,',
@@ -852,7 +888,7 @@
           el.getAttribute('data-onlyu-miniplayer-chevron') === '1')) { return true; }
       var cls = String((el.getAttribute && el.getAttribute('class')) || el.className || '');
       if (/\bonlyu-pip-button\b|\bonlyu-miniplayer-chevron\b|\bonlyu-miniplayer-controls\b|\bonlyu-miniplayer-tap\b|\bonlyu-mini-pause\b|\bonlyu-mini-close\b/.test(cls)) { return true; }
-      if (el.closest && el.closest('[data-onlyu-pip-button="1"], [data-onlyu-miniplayer-chevron="1"], .onlyu-miniplayer-controls')) { return true; }
+      if (el.closest && el.closest('[data-onlyu-pip-button="1"], [data-onlyu-miniplayer-chevron="1"], .onlyu-miniplayer-controls, [data-onlyu-top-controls="1"]')) { return true; }
     } catch (e) {}
     return false;
   }
@@ -888,6 +924,8 @@
         var el = all[i];
         if (!el || el === button) { continue; }
         if (isOnlyuControl(el)) { continue; } // never move the chevron or card controls
+        // Controls in the top-controls portal are positioned by the portal itself.
+        if (el.closest && el.closest('[data-onlyu-top-controls="1"]')) { continue; }
         if (skipTags[String(el.tagName || '').toUpperCase()]) { continue; }
         if (button.contains && button.contains(el)) { continue; }
         if (el.contains && el.contains(button)) { continue; } // a row/container holding us
@@ -949,6 +987,39 @@
     ensureStyle();
     var player = findPlayerContainer();
 
+    // Top-controls portal path (v0.2.6): when the watch-page overlay exists, the PiP button
+    // lives in the portal with the real autoplay / CC / settings buttons and the chevron —
+    // over the top of the video, above YouTube's `.player-controls-background` touch surface.
+    // The portal positions it; there is no CC-anchor insertion or spacing pass to run here.
+    var portalLayerEarly = null;
+    try { portalLayerEarly = typeof findTopLayer === 'function' ? findTopLayer() : null; } catch (e) {}
+    var overlayHostEarly = null;
+    try { overlayHostEarly = typeof findOverlayHost === 'function' ? findOverlayHost() : null; } catch (e) {}
+    if (player && overlayHostEarly && overlayHostEarly.el) {
+      if (!portalLayerEarly) { try { portalLayerEarly = ensureTopLayer(); } catch (e) {} }
+      if (portalLayerEarly) {
+        var pitPip = null;
+        var pitButtons;
+        try { pitButtons = document.querySelectorAll('[' + PIP_BUTTON_ATTR + '="1"]'); } catch (e) { pitButtons = []; }
+        for (var pitIndex = 0; pitIndex < pitButtons.length; pitIndex++) {
+          if (!pitPip) { pitPip = pitButtons[pitIndex]; }
+          else if (pitButtons[pitIndex].parentNode) { try { pitButtons[pitIndex].parentNode.removeChild(pitButtons[pitIndex]); } catch (e) {} }
+        }
+        if (!pitPip) {
+          try {
+            pitPip = createPipButton(false);
+            pitPip.className = 'onlyu-pip-button';
+            portalLayerEarly.appendChild(pitPip);
+            log('info', 'PiP button added to the top-controls portal');
+          } catch (e) { log('warn', 'PiP button create failed: ' + e); return; }
+        } else if (pitPip.parentNode !== portalLayerEarly) {
+          try { portalLayerEarly.appendChild(pitPip); pitPip.className = 'onlyu-pip-button'; } catch (e) {}
+        }
+        updateButtonState();
+        return;
+      }
+    }
+
     // Fast path: if our button is already sitting immediately before a CC-like sibling, keep
     // it there without rescanning the whole player on every mutation. Layout measurement
     // (getBoundingClientRect + candidate scans) is skipped for mutation-driven checks and
@@ -963,12 +1034,14 @@
         if (shouldLayout) { layoutPipButton(current, true); }
         return;
       }
-      // Overlay fallback that has been reparented into the top-controls layer.
-      if (current.parentNode && current.parentNode.closest && current.parentNode.closest('[data-onlyu-top-controls="1"]')) {
+      // The PiP button lives in the top-controls portal: the portal positions it over the
+      // top of the video, so there is nothing to re-insert or measure here.
+      if (current.parentNode && current.parentNode.getAttribute && current.parentNode.getAttribute('data-onlyu-top-controls') === '1') {
         updateButtonState();
         return;
       }
     }
+
 
     var cc = findCCButton();
     var rightControls = null;
@@ -1100,7 +1173,9 @@
 
   function isOnlyuNode(el) {
     try {
-      if (el && el.closest && el.closest('[' + PIP_BUTTON_ATTR + '="1"], [data-onlyu-miniplayer-chevron="1"], .onlyu-miniplayer-controls')) { return true; }
+      // Anything inside the top-controls portal is managed by Onlyu (our own buttons and the
+      // moved YouTube buttons) — never re-discovered by scans or touched by other passes.
+      if (el && el.closest && el.closest('[' + PIP_BUTTON_ATTR + '="1"], [data-onlyu-miniplayer-chevron="1"], .onlyu-miniplayer-controls, [data-onlyu-top-controls="1"]')) { return true; }
       var cls = String((el && el.getAttribute && el.getAttribute('class')) || (el && el.className) || '');
       return /\bonlyu-pip-button\b|\bonlyu-miniplayer-chevron\b|\bonlyu-miniplayer-controls\b/.test(cls);
     } catch (e) { return false; }
@@ -1113,7 +1188,11 @@
       if (!player) { return false; }
       if (el === player) { return true; }
       if (player.contains && player.contains(el)) { return true; }
-      if (el.closest && el.closest('#movie_player, .html5-video-player, ytm-player')) { return true; }
+      // The mobile watch page's overlay (#player-control-overlay > .player-controls-content)
+      // can hang off #player-container-id next to #movie_player rather than inside it.
+      var container = document.getElementById('player-container-id');
+      if (container && container.contains && container.contains(el)) { return true; }
+      if (el.closest && el.closest('#movie_player, .html5-video-player, ytm-player, #player-control-overlay, #player-container-id')) { return true; }
       var node = el;
       for (var i = 0; i < 16 && node; i++) {
         if (node === player) { return true; }
@@ -1132,6 +1211,8 @@
       if (t.tagName && t.tagName.toUpperCase() === 'VIDEO') { return true; }
       if (t.closest) {
         if (t.closest('button, a, [role="button"], .ytp-chrome-top, .ytp-chrome-bottom, .ytp-chrome-controls, player-top-controls, [class*="player-top-controls"], .player-controls-top, .ytp-overlay, [data-onlyu-pip-button="1"], [data-onlyu-miniplayer-chevron="1"], .onlyu-miniplayer-controls, [data-onlyu-top-controls="1"]')) { return false; }
+        // YouTube's own full-width player-tap surface inside the overlay is "video", not "control".
+        if (t.closest('.player-controls-background, .player-controls-background-container')) { return true; }
         return !!t.closest('#movie_player .html5-video-container, #movie_player video, ytm-player video, video.html5-main-video');
       }
     } catch (e) {}
@@ -1153,29 +1234,27 @@
     return null;
   }
 
-  // --- Shared top-controls overlay -----------------------------------------------------
-  // The top-row controls (autoplay, CC, settings, PiP, chevron) sit inside a YouTube bar
-  // that follows the autohide state and can sit below player overlays. Onlyu pins each of
-  // them into one shared overlay layer over the top of the video:
-  //   <div data-onlyu-top-controls="1">   position:absolute; top:0; left:0; right:0; height:44px;
-  //                                        pointer-events:none; z-index:2147483000
-  //   ... the real YouTube buttons (autoplay, CC, settings), the PiP button and, once it
-  //       exists, the chevron — each positioned at its measured slot (left/top/width/height),
-  //       pointer-events:auto.
-  // The YouTube buttons are NOT moved out of their bar: they stay in YouTube's DOM/stacking
-  // context and are pinned in place with inline !important left/top/z-index inside the
-  // layer's stacking context (z 2147483000), so their click handlers and menu state still
-  // work. YouTube's own top bar (player-top-controls / .ytp-chrome-top) is hidden while
-  // the layer owns the row.
-  // The row is shown by default; a press on the video surface hides it for that touch so
-  // YouTube's own scrub bar / play / skip overlay behaves as before (the row comes back on
-  // the next press anywhere else in the player).
-  // Only the first instance to run (fullscreen.js, before miniplayer.js) installs it.
+  // --- Top-controls portal (embedded player only) --------------------------------------
+  // Build 26 logs: the v0.2.5 layer lived inside #movie_player, a lower stacking context than
+  // YouTube's `#player-control-overlay`, where `div.player-controls-background` is the full-
+  // width touch surface (it has YouTube's touch handlers). elementFromPoint at the chevron /
+  // PiP returned `div.player-controls-background.contrast-audit-fixes`, so a tap there was a
+  // player tap (scrub bar / pause / skip). And on the mobile watch page autoplay / CC /
+  // settings are rendered inside the overlay, not #movie_player, so the old scan found none.
+  // Fix: one portal, the LAST child of `.player-controls-content` (fallback:
+  // `#player-control-overlay`), painted after (above) the background in the same stacking
+  // context. The real YouTube buttons are MOVED into the portal (handlers/menus stay
+  // attached, `data-onlyu-top-kind=autoplay|CC|settings`), and Onlyu's PiP + chevron are
+  // portal children. Every control sits over the top strip of the video; a press on one is
+  // stopped at capture on the control and never reaches the background. A press on the
+  // video surface hides the row for that touch so YouTube's own scrub bar / play / skip
+  // behaves as before. Only the first instance to run (fullscreen.js) installs it.
   var TOP_LAYER_ATTR = 'data-onlyu-top-controls';
-  var TOP_LAYER_Z = '2147483000';
+  var TOP_PORTAL_Z = '2147483647';
   var TOP_ROW_HEIGHT = 44;
   var topCtl = {
-    shown: true, placedAt: 0, lastHitKey: '', lastWarnAt: 0, installedAt: 0, lastPressLogAt: 0, lastHitAt: 0
+    shown: true, placedAt: 0, lastHitKey: '', lastWarnAt: 0, installedAt: 0, lastPressLogAt: 0, lastHitAt: 0,
+    portalReason: '', portalParent: null, lastScanLogAt: 0, subtreeLoggedAt: 0, lastMoveLogAt: 0
   };
   var ROW_SCAN_MS = 2000;
   var lastRowScanAt = 0;
@@ -1188,117 +1267,279 @@
     try { var r = player && player.getBoundingClientRect ? player.getBoundingClientRect() : null; return (r && r.width && r.height) ? r : null; } catch (e) { return null; }
   }
 
-  // Get (or create) the layer inside the player. Its CSS geometry lives in the shared
-  // <style> sheet (html.onlyu-controls [data-onlyu-top-controls]).
-  function ensureTopLayer(player) {
+  // The element the portal goes into: `.player-controls-content` (YouTube's overlay content,
+  // the sibling stacking context of `.player-controls-background`), else the overlay itself.
+  function findOverlayHost() {
+    try {
+      var content = document.querySelector('.player-controls-content');
+      if (content) { return { el: content, reason: 'player-controls-content' }; }
+      var overlay = document.querySelector('#player-control-overlay');
+      if (overlay) { return { el: overlay, reason: 'player-control-overlay' }; }
+      var container = document.getElementById('player-container-id');
+      if (container) { return { el: container, reason: 'player-container-id' }; }
+    } catch (e) {}
+    return null;
+  }
+
+  // Get (or create) the portal as the LAST child of the overlay host. If YouTube re-renders
+  // the content (new node), the old portal is dropped and a new one is appended.
+  function ensureTopLayer() {
+    var host = findOverlayHost();
+    if (!host || !host.el) { return null; }
     var layer = findTopLayer();
-    if (layer && player.contains && player.contains(layer)) { return layer; }
+    if (layer && layer.parentNode === host.el && !host.el.__onlyuPortalReset) {
+      if (layer !== host.el.lastElementChild) { try { host.el.appendChild(layer); } catch (e) {} }
+      topCtl.portalReason = host.reason;
+      topCtl.portalParent = host.el;
+      return layer;
+    }
     if (layer && layer.parentNode) { try { layer.parentNode.removeChild(layer); } catch (e) {} }
     layer = document.createElement('div');
     layer.setAttribute(TOP_LAYER_ATTR, '1');
     layer.className = 'onlyu-top-controls';
-    try { layer.setAttribute('data-onlyu-top-shown', '1'); player.appendChild(layer); } catch (e) { return null; }
+    layer.setAttribute('data-onlyu-top-shown', '1');
+    try { host.el.appendChild(layer); } catch (e) { return null; }
+    topCtl.portalReason = host.reason;
+    topCtl.portalParent = host.el;
+    var now = Date.now();
+    if (now - (topCtl.lastSubtreeAt || 0) > 5000) {
+      topCtl.lastSubtreeAt = now;
+      log('info', 'portal inside ' + host.reason + ': ' + describeSubtree(host.el));
+    }
     return layer;
   }
 
-  // The YouTube top-row buttons: small visible clickable boxes in the top band of the
-  // player, not Onlyu's. Captures each one's home parent and measured slot the first time
-  // it is seen (the caller does that before the button is moved).
-  function scanYoutubeRow(player) {
-    var pr = playerRectOf(player);
-    if (!pr) { return []; }
-    var layer = findTopLayer();
-    var all;
-    try { all = player.querySelectorAll('button, [role="button"], yt-closed-captions-toggle-button, ytm-closed-captioning-button, ytm-settings-button'); } catch (e) { all = []; }
-    var out = [];
-    for (var i = 0; i < all.length; i++) {
-      var el = all[i];
-      if (!el || isOnlyuNode(el)) { continue; }
-      if (el.getAttribute && el.getAttribute('data-onlyu-top-done') === '1') { continue; }
-      if (el.closest && el.closest('[' + TOP_LAYER_ATTR + '="1"]')) { continue; }
-      if (!isVisible(el)) { continue; }
-      var r = el.getBoundingClientRect();
-      if (!r || r.width < 16 || r.height < 16 || r.width > 100 || r.height > 64) { continue; }
-      if (r.top > pr.top + Math.min(pr.height * 0.4, 90)) { continue; }
-      if (r.left < pr.left - 2) { continue; }
-      var kind = classifyTopControl(el);
-      // Only the row Onlyu knows how to draw (autoplay toggle, CC, settings gear). Other
-      // small buttons (titles, share, next, overlays) are left to YouTube.
-      if (!kind) { continue; }
-      out.push({ el: el, home: el.parentNode, kind: kind, slot: {
-        x: Math.round(r.left - pr.left), y: Math.round(r.top - pr.top),
-        w: Math.round(r.width), h: Math.round(r.height)
-      } });
-    }
-    return out;
-  }
-
-  function ourSlotFor(player, el) {
-    // Onlyu's own in-row buttons (PiP, chevron): their slot is relative to the player.
-    var pr = playerRectOf(player);
-    if (!pr) { return null; }
-    var r = el.getBoundingClientRect();
-    if (!r || !r.width || !r.height) { return null; }
-    return { x: Math.round(r.left - pr.left), y: Math.round(r.top - pr.top), w: Math.round(r.width), h: Math.round(r.height) };
-  }
-
-  function rowItems(player, forceScan) {
-    var layer = findTopLayer();
-    var now = Date.now();
-    if (!forceScan && !player.__onlyuTopRowChecked) { forceScan = true; }
-    if (forceScan || now - lastRowScanAt >= ROW_SCAN_MS) {
-      lastRowScanAt = now;
-      player.__onlyuTopRowChecked = now;
-      var scanned = scanYoutubeRow(player);
-      for (var s = 0; s < scanned.length; s++) {
-        var item = scanned[s];
-        item.el.__onlyuHomeParent = item.home;
-        item.el.__onlyuSlot = item.slot;
-        try {
-          item.el.setAttribute('data-onlyu-top-slot', '1');
-          item.el.setAttribute('data-onlyu-top-kind', item.kind || classifyTopControl(item.el));
-          item.el.setAttribute('data-onlyu-top-x', item.slot.x);
-          item.el.setAttribute('data-onlyu-top-y', item.slot.y);
-          item.el.setAttribute('data-onlyu-top-w', item.slot.w);
-          item.el.setAttribute('data-onlyu-top-h', item.slot.h);
-        } catch (e) {}
-      }
-    }
-    // Build the current item list: YouTube slots (wherever they live in the player's DOM,
-    // marked data-onlyu-top-slot) + Onlyu buttons.
-    var out = [];
+  // Compact diagnostic listing of the overlay's direct children (tag.cls rect), logged when
+  // no top-row control is found so the Diagnostics sheet shows where YouTube put them.
+  function describeSubtree(el) {
     try {
-      var slots = player.querySelectorAll('[data-onlyu-top-slot="1"]');
-      for (var i = 0; i < slots.length; i++) {
-        var child = slots[i];
-        if (child && child !== layer && !(child.getAttribute && child.getAttribute('data-onlyu-top-done') === '1')) {
-          out.push({ el: child, slot: slotFromAttrs(child, player) });
+      var parts = [];
+      var kids = el.children || [];
+      for (var i = 0; i < kids.length && i < 14; i++) {
+        var c = kids[i];
+        var r = c.getBoundingClientRect ? c.getBoundingClientRect() : null;
+        parts.push(describeNode(c) + (r && r.width ? ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + '@' + Math.round(r.left) + ',' + Math.round(r.top) : ''));
+        var g = c.children || [];
+        for (var j = 0; j < g.length && j < 6; j++) {
+          var gc = g[j];
+          var gr = gc.getBoundingClientRect ? gc.getBoundingClientRect() : null;
+          parts.push('  ' + describeNode(gc) + (gr && gr.width ? ' ' + Math.round(gr.width) + 'x' + Math.round(gr.height) : ''));
         }
       }
-    } catch (e) {}
-    try {
-      var pip = document.querySelector('[' + PIP_BUTTON_ATTR + '="1"]');
-      if (pip) { out.push({ el: pip, slot: ourSlotFor(player, pip), onlyu: true }); }
-      var chevron = document.querySelector('[data-onlyu-miniplayer-chevron="1"]');
-      if (chevron) { out.push({ el: chevron, slot: ourSlotFor(player, chevron), onlyu: true }); }
-    } catch (e) {}
+      return parts.join(' ; ').slice(0, 700);
+    } catch (e) { return '?'; }
+  }
+
+  // Stop a press on a control from reaching YouTube's overlay touch surface: capture-phase
+  // stopPropagation on the control itself. No preventDefault on down (click must synthesise).
+  function swallowControlPress(event) {
+    try { event.stopPropagation(); } catch (e) {}
+  }
+
+  // YouTube's top-row buttons inside the overlay / player container: small visible boxes in
+  // the top band, classified by aria-label / class / custom tag as autoplay, CC or settings.
+  function scanYoutubeRow() {
+    var host = findOverlayHost();
+    var player = findPlayerContainer();
+    var pr = playerRectOf(player) || (host && playerRectOf(host.el));
+    if (!pr) { return []; }
+    var scopes = [];
+    if (host && host.el) { scopes.push(host.el); }
+    var overlay = document.querySelector('#player-control-overlay');
+    if (overlay && overlay !== (host && host.el)) { scopes.push(overlay); }
+    var container = document.getElementById('player-container-id');
+    if (container) { scopes.push(container); }
+    if (player) { scopes.push(player); }
+    var out = [];
+    var seen = [];
+    for (var s = 0; s < scopes.length; s++) {
+      var all;
+      try { all = scopes[s].querySelectorAll('button, [role="button"], yt-closed-captions-toggle-button, ytm-closed-captioning-button, ytm-settings-button, yt-button-shape, label, [class*="autoplay"], [class*="autonav"], [class*="player-settings"], [class*="closed-caption"], [class*="captions"]'); } catch (e) { all = []; }
+      for (var i = 0; i < all.length; i++) {
+        var el = all[i];
+        if (!el || el.__onlyuSeen) { continue; }
+        el.__onlyuSeen = true;
+        seen.push(el); // always cleared at the end of this scope, so the flag never sticks
+        // Anything already in the portal (Onlyu's buttons + the moved YouTube buttons) is
+        // placed from its stored slot, never re-scanned (the move changed its home rect).
+        if (el.closest && el.closest('[' + TOP_LAYER_ATTR + '="1"]')) { continue; }
+        if (isOnlyuNode(el)) { continue; }
+        if (!isVisible(el)) { continue; }
+        var r = el.getBoundingClientRect();
+        if (!r || r.width < 16 || r.height < 16 || r.width > 160 || r.height > 64) { continue; }
+        if (r.top > pr.top + Math.min(pr.height * 0.45, 100)) { continue; }
+        if (r.left < pr.left - 4) { continue; }
+        var kind = classifyTopControl(el);
+        if (!kind) { continue; }
+        // Avoid classifying an inner glyph of an element already found (keep outermost box).
+        var dup = false;
+        for (var k = 0; k < out.length; k++) {
+          if (out[k].el === el) { dup = true; break; }
+        }
+        if (dup) { continue; }
+        out.push({ el: el, kind: kind, slot: {
+          x: Math.round(r.left - pr.left), y: Math.round(r.top - pr.top),
+          w: Math.round(r.width), h: Math.round(r.height)
+        } });
+      }
+      for (var z = 0; z < seen.length; z++) { try { delete seen[z].__onlyuSeen; } catch (e) {} }
+    }
+    // Drop inner children of a found element (e.g. an svg/span also classified).
+    out = out.filter(function (it) {
+      for (var m = 0; m < out.length; m++) {
+        if (out[m].el !== it.el && out[m].el.contains && out[m].el.contains(it.el)) { return false; }
+      }
+      return true;
+    });
     return out;
   }
 
-  function slotFromAttrs(el, player) {
-    var pr = playerRectOf(player);
+  function parseSlot(el) {
     var x = parseInt(el.getAttribute('data-onlyu-top-x'), 10);
     var y = parseInt(el.getAttribute('data-onlyu-top-y'), 10);
     var w = parseInt(el.getAttribute('data-onlyu-top-w'), 10);
     var h = parseInt(el.getAttribute('data-onlyu-top-h'), 10);
     if (isNaN(x) || isNaN(y) || isNaN(w) || isNaN(h)) { return null; }
-    // YouTube's row may be centered in the player width; scale X by the width ratio so the
-    // buttons stay right-aligned after rotation.
-    var sx = (el.__onlyuSlot && el.__onlyuSlot.prw && pr) ? pr.width / el.__onlyuSlot.prw : 1;
-    if (el.__onlyuSlot && el.__onlyuSlot.prw && pr) {
-      x = Math.round(pr.width - (el.__onlyuSlot.prw - el.__onlyuSlot.x - w) - w);
-    }
     return { x: x, y: y, w: w, h: h };
+  }
+
+  function rememberSlot(el, kind, slot) {
+    try {
+      el.__onlyuHomeParent = el.__onlyuHomeParent || el.parentNode;
+      el.__onlyuSlot = slot;
+      el.setAttribute('data-onlyu-top-kind', kind);
+      el.setAttribute('data-onlyu-top-x', slot.x);
+      el.setAttribute('data-onlyu-top-y', slot.y);
+      el.setAttribute('data-onlyu-top-w', slot.w);
+      el.setAttribute('data-onlyu-top-h', slot.h);
+    } catch (e) {}
+  }
+
+  // Install (once per node) capture-phase press swallowers on a YouTube button moved into the
+  // portal: the press must never reach YouTube's overlay touch surface
+  // (div.player-controls-background), whose handlers treat it as a tap on the video and bring
+  // up the scrub bar / pause / skip overlay. No preventDefault on down: the click must still
+  // be synthesised so the button's own handler runs.
+  function isolatePortalControl(el) {
+    if (!el || el.__onlyuIsolated) { return; }
+    el.__onlyuIsolated = true;
+    var pressEvents = ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'mousedown', 'mouseup'];
+    for (var i = 0; i < pressEvents.length; i++) {
+      try { el.addEventListener(pressEvents[i], swallowControlPress, true); } catch (e) {}
+    }
+  }
+
+  // Put a control in the portal and position it over the top strip of the video.
+  function placePortalChild(el, slot, kind, isOnlyu) {
+    if (!el || !slot) { return; }
+    var layer = findTopLayer();
+    if (!layer) { return; }
+    if (el.parentNode !== layer) {
+      try { layer.appendChild(el); } catch (e) {}
+    }
+    // Tag every portal child by kind (autoplay | CC | settings | PiP | chevron): the CSS
+    // shows/re-enables interaction only for [data-onlyu-top-kind] children, and the hit test
+    // lists each control by its kind.
+    if (!isOnlyu) { isolatePortalControl(el); }
+    rememberSlot(el, kind, slot);
+    var w = isOnlyu ? 40 : Math.round(slot.w);
+    var h = isOnlyu ? 40 : Math.round(slot.h);
+    try {
+      el.style.setProperty('position', 'absolute', 'important');
+      el.style.setProperty('left', Math.round(slot.x) + 'px', 'important');
+      el.style.setProperty('top', Math.round(slot.y) + 'px', 'important');
+      el.style.setProperty('width', w + 'px', 'important');
+      el.style.setProperty('height', h + 'px', 'important');
+      el.style.setProperty('margin', '0', 'important');
+      el.style.setProperty('right', 'auto', 'important');
+      el.style.setProperty('bottom', 'auto', 'important');
+      el.style.setProperty('translate', 'none', 'important');
+      el.style.setProperty('transform', 'none', 'important');
+      el.style.setProperty('z-index', '2', 'important');
+      el.style.setProperty('pointer-events', 'auto', 'important');
+      el.style.setProperty('opacity', '1', 'important');
+      el.style.setProperty('visibility', 'visible', 'important');
+    } catch (e) {}
+  }
+
+  function pipOf(layer) {
+    try { return layer.querySelector('[' + PIP_BUTTON_ATTR + '="1"]'); } catch (e) { return null; }
+  }
+
+  function placeOnlyuSlots(layer, pr) {
+    if (!layer || !pr) { return; }
+    // The top row over the video, left to right:
+    //   chevron (40px) · autoplay · CC · settings · PiP (40px)
+    // Chevron at the left edge, PiP at the right edge, the YouTube controls distributed in
+    // between from their measured slots without overlapping each other or the corners.
+    var pip = layer.querySelector('[' + PIP_BUTTON_ATTR + '="1"]');
+    var chevron = layer.querySelector('[data-onlyu-miniplayer-chevron="1"]');
+    if (!chevron) {
+      try {
+        for (var c = 0; c < layer.children.length; c++) {
+          if (layer.children[c].getAttribute && layer.children[c].getAttribute('data-onlyu-miniplayer-chevron') === '1') { chevron = layer.children[c]; break; }
+        }
+      } catch (eC) {}
+    }
+    var left = 8;
+    var right = pr.width - 8;
+    var chevronX = left;
+    var chevronY = 8;
+    var pipX = right - 40;
+    var pipY = 8;
+    if (chevron) {
+      placePortalChild(chevron, chevron.__onlyuSlot || { x: chevronX, y: chevronY, w: 40, h: 40 }, 'chevron', true);
+      chevron.__onlyuSlot = chevron.__onlyuSlot || { x: chevronX, y: chevronY, w: 40, h: 40 };
+      left = chevronX + 40 + 6;
+    }
+    if (pip) {
+      placePortalChild(pip, pip.__onlyuSlot || { x: pipX, y: pipY, w: 40, h: 40 }, 'PiP', true);
+      pip.__onlyuSlot = pip.__onlyuSlot || { x: pipX, y: pipY, w: 40, h: 40 };
+      right = pipX - 6;
+    }
+    // YouTube controls: keep their measured x/y/size, but clamp into [left, right] and push
+    // them apart so none overlap (the app's row: autoplay, CC, settings).
+    var row = [];
+    try {
+      for (var k = 0; k < layer.children.length; k++) {
+        var kd = layer.children[k];
+        if (!kd || kd === pip || kd === chevron) { continue; }
+        if (!(kd.getAttribute && kd.getAttribute('data-onlyu-top-kind'))) { continue; }
+        var kind = kd.getAttribute('data-onlyu-top-kind');
+        if (kind === 'PiP' || kind === 'chevron') { continue; }
+        var sx = parseInt(kd.getAttribute('data-onlyu-top-x'), 10);
+        var sy = parseInt(kd.getAttribute('data-onlyu-top-y'), 10);
+        var sw = parseInt(kd.getAttribute('data-onlyu-top-w'), 10);
+        var sh = parseInt(kd.getAttribute('data-onlyu-top-h'), 10);
+        if (isNaN(sx) || isNaN(sy) || isNaN(sw) || isNaN(sh)) { continue; }
+        row.push({ el: kd, x: sx, y: sy, w: sw, h: sh });
+      }
+    } catch (eRow) {}
+    row.sort(function (a, b) { return a.x - b.x; });
+    // Right-align the group between the chevron and the PiP: start from the right edge and
+    // walk left so the measured order (autoplay, CC, settings) is kept and nothing overlaps.
+    // If the group does not fit, pack from the left edge instead.
+    var gap = 4;
+    var total = 0;
+    for (var t = 0; t < row.length; t++) { total += row[t].w; if (t) { total += gap; } }
+    var xPos = [];
+    if (left + total <= right) {
+      var cursor = Math.max(left, Math.round(right - total));
+      for (var r = 0; r < row.length; r++) { xPos[r] = cursor; cursor += row[r].w + gap; }
+    } else {
+      // Too wide: squeeze each control's x to its measured value clamped into the space.
+      var cur = left;
+      var avail = right - left;
+      for (var q = 0; q < row.length; q++) {
+        var want = Math.max(cur, Math.min(row[q].x, right - row[q].w));
+        xPos[q] = want;
+        cur = want + row[q].w + 2;
+      }
+    }
+    for (var i2 = 0; i2 < row.length; i2++) {
+      var it2 = row[i2];
+      placePortalChild(it2.el, { x: xPos[i2], y: it2.y, w: it2.w, h: it2.h }, it2.el.getAttribute('data-onlyu-top-kind'), false);
+    }
   }
 
   function setRowVisible(show) {
@@ -1308,6 +1549,11 @@
     topCtl.shown = !!show;
   }
 
+  function ensurePortalStyles() {
+    // The CSS sheet (html.onlyu-controls [data-onlyu-top-controls] …) is in ensureStyle().
+    try { ensureStyle(); } catch (e) {}
+  }
+
   function placeTopControls(forceScan) {
     if (window.__onlyuTopPlacing) { return; }
     var player = findPlayerContainer();
@@ -1315,51 +1561,68 @@
     var pr = playerRectOf(player);
     if (!pr) { return; }
     armLayer();
-    var layer = ensureTopLayer(player);
-    if (!layer) { return; }
+    ensurePortalStyles();
     try { window.__onlyuTopPlacing = true; } catch (e) {}
     try {
-      var items = rowItems(player, !!forceScan);
-      // The YouTube buttons are never moved out of their bar (the bar stays in YouTube's
-      // own DOM and stacking context): they are pinned in place over the bar with inline
-      // !important left/top and a z-index inside the layer's stacking context. Onlyu's own
-      // buttons (PiP, chevron) are children of the layer.
-      for (var i = 0; i < items.length; i++) {
-        var it = items[i];
-        var el = it.el;
-        if (!el || !it.slot) { continue; }
-        try {
-          if (!it.onlyu) {
-            el.style.setProperty('position', 'absolute', 'important');
-            el.style.setProperty('left', Math.round(it.slot.x) + 'px', 'important');
-            el.style.setProperty('top', Math.round(it.slot.y) + 'px', 'important');
-            el.style.setProperty('width', Math.round(it.slot.w) + 'px', 'important');
-            el.style.setProperty('height', Math.round(it.slot.h) + 'px', 'important');
-            el.style.setProperty('margin', '0', 'important');
-            el.style.setProperty('right', 'auto', 'important');
-            el.style.setProperty('bottom', 'auto', 'important');
-            el.style.setProperty('translate', 'none', 'important');
-            el.style.setProperty('transform', 'none', 'important');
-            el.style.setProperty('z-index', TOP_LAYER_Z, 'important');
-            el.style.setProperty('pointer-events', 'auto', 'important');
-          } else {
-            if (el.parentNode !== layer) { layer.appendChild(el); }
-            el.style.setProperty('position', 'absolute', 'important');
-            el.style.setProperty('left', Math.round(it.slot.x) + 'px', 'important');
-            el.style.setProperty('top', Math.round(it.slot.y) + 'px', 'important');
-            el.style.setProperty('right', 'auto', 'important');
-            el.style.setProperty('bottom', 'auto', 'important');
-            el.style.setProperty('width', '40px', 'important');
-            el.style.setProperty('height', '40px', 'important');
-            el.style.setProperty('margin', '0', 'important');
-            el.style.setProperty('flex', '0 0 auto', 'important');
-            el.style.setProperty('z-index', TOP_LAYER_Z, 'important');
-            el.style.setProperty('pointer-events', 'auto', 'important');
+      var layer = ensureTopLayer();
+      if (!layer) { return; }
+      var now = Date.now();
+      var scan = !!forceScan || !topCtl.scanned || (now - lastRowScanAt >= ROW_SCAN_MS);
+      var found = [];
+      if (scan) {
+        lastRowScanAt = now;
+        topCtl.scanned = true;
+        found = scanYoutubeRow();
+        if (found.length) {
+          for (var f = 0; f < found.length; f++) {
+            var it = found[f];
+            rememberSlot(it.el, it.kind, it.slot);
           }
-        } catch (e) {}
+          if (!topCtl.scanFoundLogged || topCtl.scanFoundKey !== found.map(function (x) { return x.kind + ':' + x.slot.x + ',' + x.slot.y + ' ' + x.slot.w + 'x' + x.slot.h; }).join('|')) {
+            topCtl.scanFoundLogged = true;
+            topCtl.scanFoundKey = found.map(function (x) { return x.kind + ':' + x.slot.x + ',' + x.slot.y + ' ' + x.slot.w + 'x' + x.slot.h; }).join('|');
+            log('info', 'portal scanned top controls: ' + found.map(function (x) { return x.kind + '@' + x.slot.x + ',' + x.slot.y + ' ' + x.slot.w + 'x' + x.slot.h; }).join(' | '));
+          }
+        } else if (now - (topCtl.lastScanLogAt || 0) > 5000) {
+          topCtl.lastScanLogAt = now;
+          var hostNow = findOverlayHost();
+          log('info', 'portal scan found no autoplay/CC/settings; overlay subtree: ' + describeSubtree(hostNow && hostNow.el ? hostNow.el : player));
+        }
       }
+      // Adopt any Onlyu-owned button (chevron from miniplayer.js, PiP) that landed as a child
+      // of the overlay host instead of the portal (e.g. a script appended it before the portal
+      // existed): move it into the portal so it paints above the touch surface too.
+      try {
+        var hostEl = findOverlayHost();
+        if (hostEl && hostEl.el) {
+          var strayChevron = hostEl.el.querySelector('[data-onlyu-miniplayer-chevron="1"]');
+          if (strayChevron && strayChevron.parentNode !== layer) { layer.appendChild(strayChevron); }
+          var strayPip = hostEl.el.querySelector('[' + PIP_BUTTON_ATTR + '="1"]');
+          if (strayPip && strayPip.parentNode !== layer) { layer.appendChild(strayPip); }
+        }
+      } catch (eAdopt) {}
+      // Place every control that was found (moved into the portal, handlers stay attached).
+      var placed = [];
+      for (var i = 0; i < found.length; i++) {
+        var it2 = found[i];
+        placePortalChild(it2.el, it2.slot, it2.kind, false);
+        placed.push(it2);
+      }
+      // Controls already in the portal that the scan did not re-report (e.g. re-rendered
+      // hidden bar with the same node): re-place from their stored slot.
+      try {
+        var existing = layer.querySelectorAll('[data-onlyu-top-kind]');
+        for (var e = 0; e < existing.length; e++) {
+          var el = existing[e];
+          if (isOnlyuNode(el)) { continue; }
+          var slot = parseSlot(el);
+          if (!slot) { continue; }
+          placePortalChild(el, slot, el.getAttribute('data-onlyu-top-kind'), false);
+        }
+      } catch (e2) {}
+      placeOnlyuSlots(layer, pr);
       topCtl.placedAt = Date.now();
-      try { hitTestTopRow('placed'); } catch (e) {}
+      try { hitTestTopRow(forceScan ? 'placed' : 'sweep'); } catch (e3) {}
     } catch (e) {
       if (Date.now() - (topCtl.lastWarnAt || 0) > 5000) {
         topCtl.lastWarnAt = Date.now();
@@ -1377,11 +1640,13 @@
     var layer = findTopLayer();
     if (!layer || !layer.children) { return; }
     var nodes = [];
-    try {
-      var slotted = document.querySelectorAll('[data-onlyu-top-kind]');
-      for (var s = 0; s < slotted.length; s++) { nodes.push(slotted[s]); }
-    } catch (e) {}
-    if (!nodes.length) { for (var c = 0; c < layer.children.length; c++) { nodes.push(layer.children[c]); } }
+    for (var c = 0; c < layer.children.length; c++) {
+      var ch = layer.children[c];
+      if (ch && ch.nodeType && ch.getAttribute && ch.getAttribute('data-onlyu-top-kind')) { nodes.push(ch); }
+    }
+    if (!nodes.length) {
+      try { for (var c2 = 0; c2 < layer.children.length; c2++) { nodes.push(layer.children[c2]); } } catch (e) {}
+    }
     var lines = [];
     for (var i = 0; i < nodes.length; i++) {
       var child = nodes[i];
@@ -1404,8 +1669,8 @@
     log('info', 'hit test (' + reason + '): ' + lines.join(' | '));
   }
 
-  // Put html.onlyu-controls on the document while the watch player exists (the layer's CSS
-  // and the press handling hang off it). Removed when the player is gone.
+  // Put html.onlyu-controls on the document while the watch player exists (the portal's CSS
+  // and the press handling hang off it).
   function armLayer() {
     try {
       var player = findPlayerContainer();
@@ -1420,14 +1685,14 @@
     // Capture the first instance only (fullscreen.js loads before miniplayer.js).
     try { if (window.__onlyuTopControls && window.__onlyuTopControls.__onlyu) { return; } } catch (e) {}
     try {
-      window.__onlyuTopControls = { __onlyu: true, version: 1, place: function () { try { placeTopControls(false); } catch (e) {} }, hitTest: function () { try { hitTestTopRow('manual'); } catch (e) {} } };
+      window.__onlyuTopControls = { __onlyu: true, version: 2, place: function () { try { placeTopControls(false); } catch (e) {} }, hitTest: function () { try { hitTestTopRow('manual'); } catch (e) {} } };
     } catch (e) {}
     topCtl.installedAt = Date.now();
 
     // Press handling (capture, before any YouTube handler):
     //   - press on the video surface  → hide the row for this touch: YouTube's own tap
     //     (scrub bar / pause / skip) is untouched, and the row shows again on the next tap;
-    //   - press anywhere else in the player (a control, a menu, an overlay) → show the row.
+    //   - press anywhere else in the player (a portal control, a menu, an overlay) → show it.
     var pressTypes = ['pointerdown', 'mousedown', 'touchstart'];
     for (var p = 0; p < pressTypes.length; p++) {
       try {
@@ -1439,12 +1704,12 @@
             return;
           }
           setRowVisible(true);
-          if (!event.__onlyuPoked) { try { event.__onlyuPoked = true; } catch (e) {} }
         }, true);
       } catch (e) {}
     }
     // Actual press diagnostics (throttled): the element the finger hit, and whether it is
-    // one of the top controls. `press target=<video/overlay>` means the layer is not on top.
+    // one of the top controls. `press target=… kind=…` on a portal control confirms the
+    // portal is on top; `hit=div.player-controls-background` in the hit test means it is not.
     try {
       document.addEventListener('pointerdown', function (event) {
         var now = Date.now();
@@ -1452,19 +1717,32 @@
         var t = event && (event.target || event.srcElement);
         if (!isInPlayer(t)) { return; }
         topCtl.lastPressLogAt = now;
+        var inPortal = !!(t && t.closest && t.closest('[' + TOP_LAYER_ATTR + '="1"]'));
         log('debug', 'press target=' + describeNode(t) + ' video=' + String(isVideoSurface(t)) +
-          ' kind=' + String(classifyTopControl(t) || '-') +
+          ' kind=' + String(classifyTopControl(t) || (isOnlyuNode(t) ? 'onlyu' : '-')) +
+          ' portal=' + String(inPortal) +
           ' xy=' + Math.round(event.clientX || 0) + ',' + Math.round(event.clientY || 0) +
           ' shown=' + String(topCtl.shown));
       }, true);
     } catch (e) {}
-    try { document.addEventListener('yt-navigate-finish', function () { armLayer(); placeTopControls(true); }, true); } catch (e) {}
+    try { document.addEventListener('yt-navigate-finish', function () { armLayer(); topCtl.scanned = false; placeTopControls(true); }, true); } catch (e) {}
     try { window.addEventListener('resize', function () { placeTopControls(false); }, true); } catch (e) {}
     try { document.addEventListener('play', function () { setTimeout(function () { placeTopControls(false); }, 50); }, true); } catch (e) {}
     try {
       setTimeout(armLayer, 0);
       setTimeout(armLayer, 500);
       setInterval(armLayer, 2000);
+    } catch (e) {}
+    // Re-home after YouTube re-renders the overlay (new .player-controls-content / controls).
+    try {
+      var pendingPortal = 0;
+      var portalObserver = new MutationObserver(function () {
+        var now = Date.now();
+        if (now - (pendingPortal || 0) < 400) { return; }
+        pendingPortal = now;
+        setTimeout(function () { pendingPortal = 0; try { placeTopControls(false); } catch (e) {} }, 120);
+      });
+      portalObserver.observe(document.documentElement || document, { childList: true, subtree: true });
     } catch (e) {}
   }
 

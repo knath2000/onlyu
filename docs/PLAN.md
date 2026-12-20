@@ -202,7 +202,7 @@ Device verification still required:
 
 **Lesson learned (recorded so it is not repeated):** the app-process `VTIsHardwareDecodeSupported` result is not evidence about what WebKit can decode. WebKit decodes in its GPU process, and since iOS 26.2 any app can call the public `VTRegisterSupplementalVideoDecoderIfAvailable`, which WebKit already does. Always probe inside the WKWebView (`navigator.mediaCapabilities.decodingInfo`, `MediaSource.isTypeSupported`) on the actual device before changing codec policy. Hiding a codec is never a safe fallback: YouTube has no H.264 above 1080p, so hiding VP9 silently caps quality.
 
-### Miniplayer (chevron card) — v0.9.3 (build 26) 🟡
+### Miniplayer (chevron card) — v0.9.4 (build 27) 🟡
 
 Goal: the YouTube-app behaviour of swiping down from the top-left of a playing video to shrink it
 into a floating card at the bottom-right while the rest of YouTube stays usable — without touching
@@ -218,7 +218,7 @@ How the reference apps do it:
   player a body-level `#player-container-id.sticky-player`.
 
 Implemented (single web view, chrome-only entry point as of v0.9.2):
-- [x] `miniplayer.js` v0.4.0 (document end, top frame only): `window.__onlyuMini` `enter()/exit()/expand()/isActive()/state()` (swipe API removed); `html.onlyu-miniplayer` pins `#player-container-id` bottom-right; observers + 700 ms sweep keep the card alive across SPA navigation and close it if YouTube tears the player down
+- [x] `miniplayer.js` v0.4.1 (document end, top frame only): `window.__onlyuMini` `enter()/exit()/expand()/isActive()/state()` (swipe API removed); `html.onlyu-miniplayer` pins `#player-container-id` bottom-right; observers + 700 ms sweep keep the card alive across SPA navigation and close it if YouTube tears the player down
 - [x] Top-left chevron button (`[data-onlyu-miniplayer-chevron]`): inserted as the first control of the player's top row (overlapping YouTube control shifted right via `translate`; overlay fallback when no row exists); `z-index: 2147483100` above YouTube overlays and the PiP button; all press events swallowed in capture so YouTube never shows the scrub bar/pause/skip controls; hidden while the card is active; re-applied after navigation and player re-renders
 - [x] App-style card controls when YouTube renders no `ytp-miniplayer-ui` (mobile web has no `setMinimized`): round pause/play (glyph follows `play`/`pause`/`ended`), round close (stops playback), tap the card body to expand; YouTube watch overlays hidden inside the card
 - [x] `fullscreen.js` v0.2.5: `isOnlyuControl()` guard in `layoutPipButton` / `shiftControlLeft` / CC scan so the PiP spacing pass never moves the chevron or card controls; `.onlyu-pip-overlay` moved to top-right; harness covers the chevron not being shifted
@@ -226,6 +226,7 @@ Implemented (single web view, chrome-only entry point as of v0.9.2):
 - [x] Debug builds set `WKWebView.isInspectable`; no private KVC outside the guarded media-policy keys
 - [x] `scripts/tests/miniplayer.test.mjs` (chevron tap → card, no swipe API, pause/play/close/tap, player followed, off-host silence) and `fullscreen.test.mjs` (chevron untouched); all seven harnesses and unsigned build green
 - [x] `scripts/run-device.sh` honours `ONLYU_LAUNCH=0` (install only; `devicectl launch` starts a stopped-at-debugger instance)
+- [x] v0.9.4 (build 27): top-controls PORTAL (`fullscreen.js` v0.2.6) as the last child of `.player-controls-content` inside `#player-control-overlay`, painted above `div.player-controls-background`; the real autoplay/CC/settings buttons are moved into it (capture-phase press isolation), PiP + chevron are portal children; re-homes on re-renders; overlay-subtree + `hit=self` diagnostics; `miniplayer.js` v0.4.1 finds the portal under the player container too.
 - [x] v0.9.3 (build 26): shared top-controls layer (`fullscreen.js` v0.2.5) — autoplay, CC, settings, PiP and the chevron pinned over the video inside `[data-onlyu-top-controls]` (z 2147483000) with YouTube's own top bar hidden; a press on the video hides the row for that touch; hit-test + press diagnostics; chevron joins the layer and activates on click or touchend (`miniplayer.js` v0.4.0). Embedded player only; native fullscreen unchanged.
 - [ ] Device check `TESTING.md` §8: chevron stays visible at top-left; tapping chevron / CC / settings / autoplay / PiP shows no scrub bar and runs its own action; card controls work; Home/Search/Subscriptions keep the card playing; rotation / PiP / background
 

@@ -117,7 +117,7 @@ Sleep timer rows 5.14–5.16 are implemented in the Phase 5 follow-up; the queue
 | 6.11 | 10-bit/HDR 4K video on the A16 | If it plays, watch for stutter: 10-bit VP9 is software unless the native policy is active. If it stutters, the JS fallback should be hiding it (`codec guard: hid 10-bit VP9 …`) — check diagnostics |
 | 6.12 | Measure smoothness objectively if 2K/4K looks janky | `video.getVideoPlaybackQuality()` dropped frames staying near 0 while `requestVideoFrameCallback` intervals > 20 ms means main-thread jank (injected scripts), not decode |
 
-## 8. Miniplayer & top-controls layer (v0.9.3, build 26)
+## 8. Miniplayer & top-controls portal (v0.9.4, build 27)
 
 Use a normal long-form video (not a Short, not made-for-kids).
 
@@ -133,7 +133,7 @@ Use a normal long-form video (not a Short, not made-for-kids).
 | 8.7 | Open another video from the feed while the card is up | Card closes and the normal watch page opens |
 | 8.8 | Swipe down on the video, on comments, and on the feed | Nothing minimises; scrolling and double-tap seek behave as before |
 | 8.9 | With the card open: rotate, background the app for 30 s, enter PiP if possible | Card re-anchors; audio continues; no crash |
-| 8.10 | Diagnostics | `miniplayer v0.4.0` and `fullscreen v0.2.5` installed; logs include `hit test (placed): … hit=self`, `chevron tapped (…)`, `entered miniplayer`, `card active/closed`; a press on the controls shows `press target=… kind=CC|settings|autoplay|chevron|PiP` (never `press target=video` for a control) |
+| 8.10 | Diagnostics | `miniplayer v0.4.1` and `fullscreen v0.2.6` installed; logs include `portal inside player-controls-content`, `portal scanned top controls: …`, `hit test (…)` with `hit=self` for CC/settings/autoplay/chevron/PiP and no `hit=div.player-controls-background`; logs include `hit test (placed): … hit=self`, `chevron tapped (…)`, `entered miniplayer`, `card active/closed`; a press on the controls shows `press target=… kind=CC|settings|autoplay|chevron|PiP` (never `press target=video` for a control) |
 
 ## 7. Smoke test for the weekly re-sign
 

@@ -20,6 +20,7 @@ function addListener(map, type, fn, capture) {
 
 class FakeNode {
   constructor(tag) {
+    this.nodeType = 1;
     this.tagName = String(tag).toUpperCase();
     this.parentNode = null;
     this.children = [];
@@ -46,6 +47,16 @@ class FakeNode {
   }
   getClientRects() { return this.visible ? [{}] : []; }
   getBoundingClientRect() {
+    // A child of the portal is laid out at its inline left/top/width/height (set by
+    // fullscreen.js) relative to the portal (== the overlay box, origin 0,0).
+    if (this.parentNode && this.parentNode.getAttribute && this.parentNode.getAttribute('data-onlyu-top-controls') === '1' &&
+        this.style.props.left && this.style.props.top) {
+      const l = parseFloat(this.style.props.left.value);
+      const t = parseFloat(this.style.props.top.value);
+      const w = parseFloat((this.style.props.width || {}).value || '40');
+      const h = parseFloat((this.style.props.height || {}).value || '40');
+      return { left: l, top: t, width: w, height: h, right: l + w, bottom: t + h };
+    }
     const r = this.rect;
     return { left: r.left, top: r.top, width: r.width, height: r.height, right: r.left + r.width, bottom: r.top + r.height };
   }
@@ -57,26 +68,41 @@ class FakeNode {
   get parentElement() { return this.parentNode; }
   closest(selector) {
     const parts = selector.split(',').map((x) => x.trim()).filter(Boolean);
-    const matchAtomList = (list) => {
-      const atoms = list.split(/\s+/).filter(Boolean);
-      let n = this;
-      for (let i = atoms.length - 1; i >= 0; i--) {
-        if (!n || !matchAtom(n, atoms[i])) return false;
-        if (i > 0) n = n.parentNode;
-      }
-      return true;
-    };
     const matchAtom = (node, atom) => {
       if (atom.startsWith('.')) return classHas(node, atom.slice(1));
+      if (atom.includes('.') && !atom.startsWith('.')) {
+        // tag.cls
+        const [tag, cls] = atom.split('.');
+        return String(node.tagName || '').toUpperCase() === tag.toUpperCase() && classHas(node, cls);
+      }
+      if (atom.includes('[') && !atom.startsWith('[')) {
+        // tag[attr="v"] / tag.cls[attr]
+        const cls = atom.match(/\.([A-Za-z0-9_-]+)/);
+        const attr = atom.match(/\[([^=\]]+)(?:="([^"]*)")?\]/);
+        const tag = atom.split(/[.\[]/)[0];
+        if (tag && String(node.tagName || '').toUpperCase() !== tag.toUpperCase()) return false;
+        if (cls && !classHas(node, cls[1])) return false;
+        if (attr) return node.hasAttribute(attr[1]) && (attr[2] === undefined || String(node.getAttribute(attr[1])) === attr[2]);
+        return true;
+      }
       if (atom.startsWith('[')) {
         const m = atom.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
         return !!m && node.hasAttribute(m[1]) && (m[2] === undefined || String(node.getAttribute(m[1])) === m[2]);
       }
       return String(node.tagName || '').toUpperCase() === atom.toUpperCase();
     };
+    const matchAtomList = (list, start) => {
+      const atoms = list.split(/\s+/).filter(Boolean);
+      let n = start;
+      for (let i = atoms.length - 1; i >= 0; i--) {
+        if (!n || !matchAtom(n, atoms[i])) return false;
+        if (i > 0) n = n.parentNode;
+      }
+      return true;
+    };
     for (let n = this; n; n = n.parentNode) {
       for (const part of parts) {
-        if (matchAtomList(part)) return n;
+        if (matchAtomList(part, n)) return n;
       }
     }
     return null;
@@ -112,8 +138,35 @@ class FakeNode {
   hasAttribute(name) { return name in this.attrs; }
   removeAttribute(name) { delete this.attrs[name]; }
   addEventListener(type, fn, capture) { addListener(this.listeners, type, fn, capture); }
-  querySelector(selector) { return queryOne(selector, this); }
-  querySelectorAll(selector) { return queryAll(selector, this); }
+  querySelector(selector) {
+    // Descendant lookup on a node: walk our own subtree for simple attribute selectors the
+    // global stub doesn't index (e.g. '[data-onlyu-miniplayer-chevron="1"]' inside the portal).
+    const m = selector.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+    if (m) {
+      const walk = (node) => {
+        for (const ch of node.children || []) {
+          if (ch.hasAttribute(m[1]) && (m[2] === undefined || String(ch.getAttribute(m[1])) === m[2])) return ch;
+          const nested = walk(ch);
+          if (nested) return nested;
+        }
+        return null;
+      };
+      const local = walk(this);
+      if (local) return local;
+    }
+    return queryAll(selector, this).find((n) => n === this || this.contains(n)) || null;
+  }
+  querySelectorAll(selector) {
+    const out = [];
+    const walk = (node) => {
+      for (const ch of node.children || []) {
+        if (queryAll(selector, ch).includes(ch)) out.push(ch);
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
 }
 
 class FakeElement extends FakeNode {}
@@ -146,12 +199,22 @@ FakeVideoElement.prototype.webkitSetPresentationMode = function (mode) {
 
 const mainVideo = new FakeVideo();
 
-// Player control bar: [autoplay toggle] [our PiP button] [CC button] [settings]
+// Mobile watch page structure (from YouTube's JS, confirmed by build 26 diagnostics):
+//   #movie_player
+//   #player-container-id
+//     #player-control-overlay
+//       .player-controls-content           (overlay content — the portal's host)
+//         .player-controls-background-container
+//           .player-controls-background    (YouTube's full-width player-tap surface)
+//         .player-controls-top
+//           .player-controls-top-right
+//             [autoplay toggle] [CC button] [settings button]
+//         ... portal appended here as the LAST child
 const playerNode = new FakeNode('div');
 playerNode.id = 'movie_player';
 playerNode.rect = { left: 0, top: 0, width: 393, height: 300 };
 const container = new FakeNode('div');
-container.className = 'mobile-top-controls';
+container.className = 'player-controls-top';
 container.rect = { left: 180, top: 10, width: 200, height: 44 };
 container.parentNode = playerNode;
 const autoplayToggle = new FakeNode('button');
@@ -170,25 +233,51 @@ settingsButton.parentNode = container;
 container.children.push(autoplayToggle, ccButton, settingsButton);
 playerNode.children.push(container, mainVideo);
 mainVideo.parentNode = playerNode;
+
+const playerContainerNode = new FakeNode('div');
+playerContainerNode.id = 'player-container-id';
+playerContainerNode.parentNode = playerNode;
+const overlayNode = new FakeNode('div');
+overlayNode.id = 'player-control-overlay';
+overlayNode.rect = { left: 0, top: 0, width: 393, height: 300 };
+overlayNode.parentNode = playerNode;
+const controlsContentNode = new FakeNode('div');
+controlsContentNode.className = 'player-controls-content';
+controlsContentNode.rect = { left: 0, top: 0, width: 393, height: 300 };
+controlsContentNode.parentNode = overlayNode;
+overlayNode.children.push(controlsContentNode);
+const backgroundNode = new FakeNode('div');
+backgroundNode.className = 'player-controls-background contrast-audit-fixes';
+backgroundNode.rect = { left: 0, top: 0, width: 393, height: 300 };
+backgroundNode.parentNode = controlsContentNode;
+controlsContentNode.children.push(backgroundNode);
+// The top bar lives inside the overlay content, after the background.
+controlsContentNode.children.push(container);
+container.parentNode = controlsContentNode;
+
 const chevronButton = new FakeNode('button');
 chevronButton.className = 'onlyu-miniplayer-chevron';
 chevronButton.attrs['data-onlyu-miniplayer-chevron'] = '1';
 chevronButton.attrs['aria-label'] = 'Minimize player';
 chevronButton.rect = { left: 3, top: 14, width: 40, height: 40 };
-chevronButton.parentNode = container;
-const layerNode = new FakeNode('div');
-layerNode.attrs['data-onlyu-top-controls'] = '1';
-layerNode.parentNode = playerNode; playerNode.children.push(layerNode);
-const allNodes = [layerNode, playerNode, container, autoplayToggle, ccButton, settingsButton, mainVideo, chevronButton];
+chevronButton.parentNode = controlsContentNode;
+controlsContentNode.children.push(chevronButton);
+
+// The portal is created by the script under test; these are the nodes the stub returns.
+const allNodes = [playerNode, playerContainerNode, overlayNode, controlsContentNode, container, autoplayToggle, ccButton, settingsButton, mainVideo, chevronButton];
 
 const styles = [];
 const root = new FakeNode('html');
 const head = new FakeNode('head');
 
+const curContent = () => globalThis.__controlsContent || controlsContentNode;
+const portalNode = () => curContent().children.find((c) => c.getAttribute && c.getAttribute('data-onlyu-top-controls') === '1') || null;
 function allButtons() {
-  // Wherever the button lives (CC row, top-controls layer, or overlay fallback).
+  // Wherever the button lives (CC row, the top-controls portal, or overlay fallback).
   const found = [];
-  for (const c of [container, layerNode, playerNode]) {
+  const portal = portalNode();
+  for (const c of [portal, curContent(), container, playerNode, overlayNode]) {
+    if (!c) continue;
     for (const ch of c.children) if (ch.hasAttribute('data-onlyu-pip-button') && !found.includes(ch)) found.push(ch);
   }
   return found;
@@ -202,9 +291,14 @@ function queryAll(selector, scope) {
   if (selector === 'video') return [mainVideo];
   if (selector === '[data-onlyu-pip-button="1"]') return allButtons();
   if (selector === '*' || selector === '#movie_player *') return allNodes;
-  if (selector === '[data-onlyu-top-controls="1"]') return [layerNode];
+  if (selector === '[data-onlyu-top-controls="1"]') return portalNode() ? [portalNode()] : [];
+  if (selector === '[data-onlyu-top-kind]') return portalNode() ? portalNode().children.filter((n) => n.getAttribute('data-onlyu-top-kind')) : [];
+  if (selector === '[data-onlyu-pip-button="1"]') return allButtons();
   if (selector === '[data-onlyu-top-slot="1"]') return [autoplayToggle, ccButton, settingsButton].filter((n) => n.getAttribute('data-onlyu-top-slot') === '1');
   if (selector === '#movie_player' || selector === '.html5-video-player') return [playerNode];
+  if (selector === '#player-control-overlay') return [overlayNode];
+  if (selector === '.player-controls-content') return [curContent()];
+  if (selector === '#player-container-id') return [playerContainerNode];
   if (selector === '.mobile-top-controls' || selector === '.ytp-right-controls' || selector === '#movie_player .ytp-right-controls') return [];
   if (selector === '.ytp-subtitles-button' || selector === '#movie_player .ytp-subtitles-button' ||
       selector === '.html5-video-player .ytp-subtitles-button') {
@@ -222,10 +316,16 @@ function queryAll(selector, scope) {
   if (selector.includes('autonav') || selector.includes('autoplay')) {
     return globalThis.__spacingSpecific === false ? [] : [autoplayToggle, ccButton, settingsButton];
   }
+  if (selector.startsWith('button, [role="button"], yt-closed-captions-toggle-button') ||
+      selector.includes('yt-closed-captions-toggle-button')) {
+    // Scan selectors used on the overlay / player container / player.
+    return [...new Set([autoplayToggle, ccButton, settingsButton, chevronButton, ...portalChildren()])];
+  }
   if (selector === '#movie_player video.html5-main-video' || selector === '#movie_player video' ||
       selector === 'video.html5-main-video' || selector === 'video') return [mainVideo];
   return [];
 }
+function portalChildren() { const p = portalNode(); return p ? p.children : []; }
 function queryOne(selector, scope) {
   if (selector === 'video.html5-main-video' || selector === 'video') { return mainVideo; }
   return queryAll(selector, scope)[0] || null;
@@ -237,7 +337,26 @@ globalThis.location = { hostname: 'm.youtube.com' };
 globalThis.Element = FakeElement;
 globalThis.HTMLVideoElement = FakeVideoElement;
 globalThis.document = {
-  elementFromPoint() { return null; },
+  elementFromPoint(x, y) {
+    // The portal (last child of .player-controls-content) paints above the background.
+    // A portal child is laid out at its inline left/top/width/height (set by fullscreen.js).
+    const p = portalNode();
+    if (p) {
+      // Only children with a real box are hit; children without inline geometry are not laid
+      // out over the overlay yet (the script always sets left/top/width/height inline).
+      const hits = [];
+      for (const ch of p.children) {
+        if (!(ch.style.props.left && ch.style.props.top)) continue;
+        const l = parseFloat(ch.style.props.left.value);
+        const t = parseFloat(ch.style.props.top.value);
+        const w = parseFloat((ch.style.props.width || {}).value || '40');
+        const h = parseFloat((ch.style.props.height || {}).value || '40');
+        if (x >= l && x < l + w && y >= t && y < t + h) hits.push(ch);
+      }
+      if (hits.length) return hits[hits.length - 1]; // last in DOM = painted on top
+    }
+    return backgroundNode;
+  },
   readyState: 'complete',
   documentElement: root,
   head,
@@ -287,10 +406,13 @@ function fire(map, type, target, extra = {}) {
 vm.runInThisContext(code, { filename: 'fullscreen.js' });
 
 const logs = () => messages.filter((m) => m.type === 'log').map((m) => m.message);
+// Uncomment for debugging: dump the log lines.
+// Uncomment for debugging:
+// process.on('exit', () => console.log('LOGS:\n' + logs().join('\n')));
 
 // --- install -------------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.2.5'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.2.6'),
   'scriptInstalled posted'
 );
 
@@ -316,25 +438,78 @@ let endFullscreenEvent = fire(winListeners, 'webkitendfullscreen', mainVideo);
 assert.equal(endFullscreenEvent.stopped, false, 'normal fullscreen exit event propagates');
 assert.equal(document.fullscreenElement, null, 'fullscreenElement cleared after exit');
 
-// --- PiP button inserted immediately before the CC button -----------------------
+// --- The portal: last child of .player-controls-content, above the background --------
+// The portal is created by installTopControls() at document start; the PiP button is inserted
+// on the sweep. The stub's setTimeout never runs, so fire a real event the script sweeps on
+// (yt-page-data-updated → sweep()) — and again if setup deferred the insertion with a timer.
+fire(docListeners, 'yt-page-data-updated', mainVideo);   // sweep(): places the PiP button in the portal
+fire(docListeners, 'yt-navigate-finish', mainVideo);      // re-scan + position every portal child (logged)
+const portal = portalNode();
+assert.ok(portal, 'portal created inside the overlay');
+assert.equal(portal.parentNode, controlsContentNode, 'portal sits in .player-controls-content (the overlay stack of .player-controls-background)');
+assert.equal(controlsContentNode.children[controlsContentNode.children.length - 1], portal, 'portal is the LAST child (paints above the background)');
+assert.equal(portal.getAttribute('data-onlyu-top-shown'), '1', 'portal shown by default');
+// The portal's geometry (position:absolute; inset:0; pointer-events:none; z-index:2147483647)
+// lives in the shared <style> sheet, checked in the portal-CSS block below.
+assert.ok(logs().some((m) => /portal inside player-controls-content/.test(m)), 'portal parent logged');
+assert.ok(logs().some((m) => /portal scanned top controls:.*autoplay@.*CC@.*settings@/.test(m)), 'scan found autoplay, CC, settings inside the overlay');
+
+// --- PiP button + real YouTube buttons all live in the portal -----------------------
 let buttons = allButtons();
 assert.equal(buttons.length, 1, 'exactly one PiP button inserted');
-// In the Node fixture the CC button has no element parent (container is a bare object), so
-// the top-controls layer becomes the PiP button's home; the browser path keeps it before the
-// CC button in YouTube's row (covered by the placement code + harness's anchor path).
-assert.equal(buttons[0].parentNode, layerNode, 'PiP button lives in the top-controls layer');
+assert.equal(buttons[0].parentNode, portal, 'PiP button lives in the portal');
 assert.equal(buttons[0].getAttribute('data-onlyu-pip-button'), '1', 'PiP button marked');
+assert.equal(buttons[0].getAttribute('data-onlyu-top-kind'), 'PiP', 'PiP tagged as a portal kind');
 assert.ok(buttons[0].children.some((c) => c.tagName === 'SVG'), 'button has the PiP icon (built with createElementNS)');
 assert.equal(buttons[0].textContent, '', 'icon does not rely on innerHTML text');
 assert.equal(buttons[0].getAttribute('aria-label'), 'Picture in picture', 'accessible label');
-// The autoplay toggle, CC and settings buttons are pinned as top-row slots.
-for (const [name, node] of [['autoplay', autoplayToggle], ['CC', ccButton], ['settings', settingsButton]]) {
-  assert.equal(node.style.props['z-index'].value, '2147483000', name + ' pinned above player overlays');
-  assert.equal(node.style.props['pointer-events'].value, 'auto', name + ' forced interactive');
+assert.ok(logs().some((m) => /PiP button added to the top-controls portal/.test(m)), 'portal insertion logged');
+// The real YouTube buttons are MOVED (not cloned) into the portal, tagged by kind and
+// positioned over the top strip of the video. Earliest-first: chevron left, autoplay, CC,
+// settings, PiP right.
+assert.equal(autoplayToggle.parentNode, portal, 'autoplay toggle moved into the portal');
+assert.equal(ccButton.parentNode, portal, 'CC button moved into the portal');
+assert.equal(settingsButton.parentNode, portal, 'settings button moved into the portal');
+assert.equal(autoplayToggle.getAttribute('data-onlyu-top-kind'), 'autoplay');
+assert.equal(ccButton.getAttribute('data-onlyu-top-kind'), 'CC');
+assert.equal(settingsButton.getAttribute('data-onlyu-top-kind'), 'settings');
+// The row is right-aligned between the chevron (8..48) and the PiP (345..385):
+// autoplay 211..259, CC 263..299, settings 303..339 — no overlaps.
+for (const [name, node, x] of [['autoplay', autoplayToggle, 211], ['CC', ccButton, 263], ['settings', settingsButton, 303], ['PiP', buttons[0], 345]]) {
+  assert.equal(node.style.props.position.value, 'absolute', name + ' absolutely positioned in the portal');
+  assert.equal(node.style.props.left.value, x + 'px', name + ' placed at its measured x');
+  assert.equal(node.style.props.top.value, (name === 'autoplay' ? 12 : name === 'PiP' ? 8 : 14) + 'px', name + ' placed over the top strip of the video');
+  assert.equal(node.style.props.width.value, (name === 'autoplay' ? '48px' : name === 'PiP' ? '40px' : '36px'), name + ' keeps its own width');
+  assert.equal(node.style.props['pointer-events'].value, 'auto', name + ' is interactive');
+  assert.equal(node.style.props['z-index'].value, '2', name + ' paints above the portal baseline');
 }
-assert.equal(buttons[0].style.props['z-index'].value, '2147483000', 'PiP button pinned above player overlays');
+// The chevron (created by miniplayer.js) joins the portal at the top-left.
+const portalChevron = chevronButton;
+assert.equal(portalChevron.parentNode, portal, 'chevron joins the portal');
+assert.equal(portalChevron.style.props.left.value, '8px', 'chevron placed top-left');
+assert.equal(portalChevron.style.props.top.value, '8px', 'chevron placed top-left');
 assert.equal(document.documentElement.classList.contains('onlyu-controls'), true, 'html.onlyu-controls set once the player exists');
-assert.ok(logs().some((m) => /PiP button added before CC button/.test(m)), 'insertion logged');
+
+// --- Hit test: a tap at the centre of each control lands ON the control, never on the background
+{
+  let hit = null;
+  for (const node of [portalChevron, autoplayToggle, ccButton, settingsButton, buttons[0]]) {
+    // A portal child is laid out at its inline left/top/width/height, not its fixture rect.
+    const l = parseFloat(node.style.props.left.value);
+    const t = parseFloat(node.style.props.top.value);
+    const w = parseFloat(node.style.props.width.value);
+    const h = parseFloat(node.style.props.height.value);
+    hit = document.elementFromPoint(Math.round(l + w / 2), Math.round(t + h / 2));
+    assert.equal(hit, node, 'elementFromPoint at ' + node.getAttribute('data-onlyu-top-kind') + ' returns the control itself');
+  }
+  // The player background is still reachable outside the controls (the video tap surface).
+  assert.equal(document.elementFromPoint(200, 200), backgroundNode, 'the rest of the video is still YouTube\'s background surface');
+  const hitLines = logs().filter((m) => /hit test \(/.test(m)).join('\n');
+  for (const kind of ['autoplay', 'CC', 'settings', 'chevron', 'PiP']) {
+    assert.ok(new RegExp(kind + ' rect=.*hit=self').test(hitLines), kind + ' hit test reports hit=self');
+  }
+  assert.ok(!/hit=div\.player-controls-background/.test(hitLines), 'no control is hit-tested to the background');
+}
 
 // --- Tapping the PiP button enters PiP and arms the guard -----------------------
 const clickEvent = { preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} };
@@ -399,17 +574,45 @@ fire(winListeners, 'leavepictureinpicture', mainVideo);
 assert.equal(window.__onlyuFs.isPiPWanted(), false, 'leavepictureinpicture clears the guard and propagates');
 
 // --- CC found by a broad scan of visible "CC" text (custom mobile markup) ------------
-// Simulate a YouTube re-render: the old button is gone, the CC control has a custom class
-// that none of the fast selectors match (only its text is "CC"), and a hidden duplicate with
-// the legacy class exists.
-container.removeChild(buttons[0]);
+// Simulate a YouTube re-render: remove the PiP button and the CC/settings from the portal,
+// reset their classes so only the visible "CC" text identifies CC, and drop a fresh overlay
+// content node (new .player-controls-content). A hidden duplicate with the legacy class
+// exists and must be ignored.
+const oldContent = controlsContentNode;
+const newContent = new FakeNode('div');
+newContent.className = 'player-controls-content';
+newContent.rect = { left: 0, top: 0, width: 393, height: 300 };
+newContent.parentNode = overlayNode;
+overlayNode.insertBefore(newContent, oldContent);
+overlayNode.removeChild(oldContent);
+// The fresh content also has its own background tap surface (the old one was detached with
+// the old content node).
+backgroundNode.parentNode = newContent;
+newContent.children.push(backgroundNode);
+const newTopBar = new FakeNode('div');
+newTopBar.className = 'player-controls-top';
+newTopBar.parentNode = newContent;
+newContent.appendChild(newTopBar);
 ccButton.className = 'mobile-cc-button';
+ccButton.parentNode = newTopBar;
+autoplayToggle.parentNode = newTopBar;
+settingsButton.parentNode = newTopBar;
+newTopBar.children.push(autoplayToggle, ccButton, settingsButton);
+// Re-point the stub's .player-controls-content to the fresh node.
+Object.defineProperty(globalThis, '__controlsContent', { value: newContent, configurable: true });
+const oldButtons = buttons.slice();
+for (const b of oldButtons) if (b.parentNode) b.parentNode.removeChild(b);
 assert.equal(queryAll('.ytp-subtitles-button').length, 0, 'precondition: no legacy CC class');
 fire(docListeners, 'yt-navigate-finish', mainVideo);
 buttons = allButtons();
 assert.equal(buttons.length, 1, 'single PiP button after player re-render');
-assert.equal(buttons[0].parentNode, layerNode, 'PiP button re-placed in the top-controls layer');
-assert.equal(ccButton.getAttribute('data-onlyu-top-kind'), 'CC', 'CC found by its text and pinned as a top-row slot');
+const portal2 = newContent.children.find((c) => c.getAttribute('data-onlyu-top-controls') === '1');
+assert.ok(portal2, 'portal re-homed into the fresh .player-controls-content');
+assert.equal(newContent.children[newContent.children.length - 1], portal2, 're-homed portal is the last child');
+assert.equal(buttons[0].parentNode, portal2, 'PiP button placed in the re-homed portal');
+assert.equal(ccButton.parentNode, portal2, 'CC button moved into the re-homed portal');
+assert.equal(ccButton.getAttribute('data-onlyu-top-kind'), 'CC', 'CC found by its text and slotted');
+assert.equal(autoplayToggle.parentNode, portal2, 'autoplay toggle re-slotted');
 assert.equal(autoplayToggle.getAttribute('data-onlyu-top-kind'), 'autoplay', 'autoplay toggle untouched on re-insert');
 
 // A hidden duplicate with the legacy class is ignored in favour of the visible CC control.
@@ -418,19 +621,52 @@ hiddenCC.className = 'ytp-subtitles-button';
 hiddenCC.textContent = 'CC';
 hiddenCC.visible = false;
 assert.equal(hiddenCC.getClientRects().length, 0, 'precondition: hidden duplicate has no client rects');
-assert.equal(hiddenCC.getAttribute('data-onlyu-top-kind'), null, 'hidden duplicate is not pinned');
+assert.equal(hiddenCC.getAttribute('data-onlyu-top-kind'), null, 'hidden duplicate is not slotted');
 
-// --- a press on the video hides the row; the next press anywhere else shows it again -----
+// --- a press on the video hides the row; a press on a portal control shows it again ------
+//    and is stopped at capture so it never reaches YouTube's overlay touch surface.
 {
   function press(type, target) {
-    const ev = { type, target, stopped: false, stopPropagation() {}, preventDefault() {} };
+    const ev = { type, target, stopped: false, stopPropagation() { this.stopped = true; }, preventDefault() {} };
     for (const fn of [...(docListeners[type] || [])]) fn(ev);
     return ev;
   }
+  const portal3 = newContent.children.find((c) => c.getAttribute('data-onlyu-top-controls') === '1');
   press('pointerdown', mainVideo);
-  assert.equal(layerNode.getAttribute('data-onlyu-top-shown'), '0', 'a tap on the video hides the row (YouTube scrub bar / play / skip stays untouched)');
+  assert.equal(portal3.getAttribute('data-onlyu-top-shown'), '0', 'a tap on the video hides the row (YouTube scrub bar / play / skip stays untouched)');
+  // A press on the background surface is a video tap too.
+  press('pointerdown', backgroundNode);
+  assert.equal(portal3.getAttribute('data-onlyu-top-shown'), '0', 'a tap on the player background hides the row');
+  // The YouTube buttons carry capture-phase swallow handlers (installed by the script):
+  // a press on them stops at the button itself.
+  // The script installs a capture-phase swallow handler on each YouTube button it moves into
+  // the portal (pointer/touch/mouse down+up); the harness can't see native capture dispatch, so
+  // check the listeners were attached and calling them stops the press.
+  const ccHandlers = (ccButton.listeners.pointerdown || []).concat(ccButton.listeners.touchstart || []);
+  assert.ok(ccHandlers.length >= 1, 'slotted CC button has capture-phase press handlers attached');
+  const ccPressEvent = { type: 'pointerdown', target: ccButton, stopped: false, stopPropagation() { this.stopped = true; }, preventDefault() {} };
+  ccHandlers.forEach((fn) => fn(ccPressEvent));
+  assert.equal(ccPressEvent.stopped, true, 'press on the slotted CC button is isolated (capture stopPropagation)');
   press('pointerdown', ccButton);
-  assert.equal(layerNode.getAttribute('data-onlyu-top-shown'), '1', 'a press on a control shows the row again');
+  assert.equal(portal3.getAttribute('data-onlyu-top-shown'), '1', 'a press on a control shows the row again');
+  const pipPressEvent = { type: 'pointerdown', target: buttons[0], stopped: false, stopPropagation() { this.stopped = true; }, preventDefault() {} };
+  (buttons[0].listeners.pointerdown || []).forEach((fn) => fn(pipPressEvent));
+  assert.equal(pipPressEvent.stopped, true, 'press on the PiP button is isolated');
+}
+// --- Video taps via the YouTube touch surface: a non-control element inside the content
+//     background is the video surface, a portal control is not.
+{
+  const bgChild = new FakeNode('div');
+  bgChild.parentNode = backgroundNode;
+  backgroundNode.children.push(bgChild);
+  // isVideoSurface(bgChild) is true → the row hides for this touch. The listener stops the
+  // event object (fire() only runs capture listeners registered on document); the row hide
+  // happens in the same listener.
+  fire(docListeners, 'pointerdown', bgChild);
+  const portal4 = newContent.children.find((c) => c.getAttribute('data-onlyu-top-controls') === '1');
+  assert.equal(portal4.getAttribute('data-onlyu-top-shown'), '0', 'a tap inside the player-background surface is a video tap');
+  fire(docListeners, 'pointerdown', settingsButton);
+  assert.equal(portal4.getAttribute('data-onlyu-top-shown'), '1', 'a tap on a portal control shows the row');
 }
 
 // --- Onlyu's own controls are never shifted by the PiP spacing pass ---------------------
@@ -440,26 +676,26 @@ assert.equal(hiddenCC.getAttribute('data-onlyu-top-kind'), null, 'hidden duplica
   chevronButton.rect = { left: 3, top: 14, width: 40, height: 40 };
   autoplayToggle.rect = { left: 168, top: 12, width: 72, height: 40 };
   fire(docListeners, 'yt-navigate-finish', mainVideo);
-  assert.equal(chevronButton.style.props.translate, undefined, 'chevron is not shifted by the PiP spacing pass');
+  // The portal sets `translate: none !important` (it positions the chevron with left/top);
+  // the spacing pass must not add a horizontal translate to it.
+  assert.ok(!chevronButton.style.props.translate || chevronButton.style.props.translate.value === 'none', 'chevron is not shifted by the PiP spacing pass');
   assert.ok(!logs().some((m) => /onlyu-miniplayer-chevron/.test(m) && /shifted control/.test(m)), 'no shift logged for the chevron');
+  // Controls inside the portal are skipped by the spacing pass (portal sets translate none).
+  assert.ok(!ccButton.style.props.translate || ccButton.style.props.translate.value === 'none', 'portal controls are not shifted by the PiP spacing pass');
 }
 
-// --- shared top-controls layer: CSS + markup ------------------------------------------
+// --- portal CSS ---------------------------------------------------------------------
 {
-  assert.equal(layerNode.parentNode, playerNode, 'top-controls layer lives inside the player');
   assert.ok(document.documentElement.classList.contains('onlyu-controls'), 'html.onlyu-controls set once the player exists');
-  for (const [name, node] of [['autoplay', autoplayToggle], ['CC', ccButton], ['settings', settingsButton]]) {
-    assert.equal(node.parentNode, container, name + " stays in YouTube's own bar (not moved out of its DOM)");
-    assert.equal(node.style.props['z-index'].value, '2147483000', name + ' pinned above player overlays');
-    assert.equal(node.style.props['pointer-events'].value, 'auto', name + ' forced interactive in the slot');
-  }
   for (const id of Object.keys(styleNodes)) {
     const text = styleNodes[id].textContent || '';
     if (/onlyu-top-controls/.test(text)) {
-      assert.ok(/\[data-onlyu-top-controls="1"\] > \[data-onlyu-top-kind\]/.test(text), 'slotted buttons are forced visible/interactive');
-      assert.ok(/pointer-events: auto !important/.test(text), 'slotted buttons keep pointer-events auto');
-      assert.ok(/z-index: 2147483000 !important/.test(text), 'the layer sits above player overlays');
-      assert.ok(/player-top-controls[\s\S]*visibility: hidden/.test(text), "YouTube's own top bar is hidden while the layer owns the row");
+      assert.ok(/\[data-onlyu-top-controls="1"\] \{[^}]*position: absolute !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important/.test(text), 'the portal covers the overlay box');
+      assert.ok(/\[data-onlyu-top-controls="1"\] \{[^}]*pointer-events: none !important/.test(text), 'the portal does not intercept the video surface');
+      assert.ok(/\[data-onlyu-top-controls="1"\] \{[^}]*z-index: 2147483647 !important/.test(text), 'the portal tops the overlay stacking context');
+      assert.ok(/\[data-onlyu-top-controls="1"\] > \[data-onlyu-top-kind\][^}]*pointer-events: auto !important/.test(text), 'portal controls are interactive');
+      assert.ok(/player-top-controls[\s\S]*visibility: hidden/.test(text), "YouTube's own top bar is hidden while the portal owns the row");
+      assert.ok(/\.player-controls-top,[\s\S]*visibility: hidden/.test(text), "YouTube's overlay top bar is hidden while the portal owns the row");
       assert.ok(/\[data-onlyu-top-shown="0"\][\s\S]*display: none/.test(text), 'the row hides for a video tap');
     }
   }

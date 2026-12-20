@@ -30,6 +30,14 @@
 //     `ytp-miniplayer-ui`; the card therefore carries its own app-style controls: large round
 //     pause/play and close buttons over the video (as in the YouTube app) and tap-to-expand.
 //     Playback state is tracked so the button glyph flips.
+// v0.4.1 (app v0.9.4):
+//   - The chevron joins Onlyu's top-controls PORTAL (`[data-onlyu-top-controls]`, installed
+//     by fullscreen.js v0.2.6 as the last child of `.player-controls-content` inside
+//     `#player-control-overlay`). The real autoplay / CC / settings buttons are moved into
+//     the same portal, over the top of the video and above YouTube's touch surface
+//     (`div.player-controls-background`), so a press on any of them is a control tap and
+//     never reaches the video. The portal lookup accepts it under the player container too
+//     (the overlay is not always a descendant of #movie_player).
 // v0.4.0 (app v0.9.3):
 //   - The chevron joins Onlyu's shared top-controls layer (`[data-onlyu-top-controls]`,
 //     installed by fullscreen.js v0.2.5 at document start). That layer pins the real
@@ -40,7 +48,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.0';
+  var VERSION = '0.4.1';
   var SCRIPT = 'miniplayer';
 
   function post(payload) {
@@ -288,9 +296,10 @@
       '  z-index: 2147483100 !important; background: rgba(0, 0, 0, 0.38) !important;',
       '  border-radius: 50% !important; margin: 0 !important; pointer-events: auto !important;',
       '}',
-      // Inside Onlyu's top-controls layer the layer owns the position (inline left/top).
+      // Inside Onlyu's top-controls portal the portal owns the position (inline left/top).
       'html.onlyu-controls [data-onlyu-top-controls="1"] .onlyu-miniplayer-chevron {',
-      '  margin: 0 !important; background: rgba(0, 0, 0, 0.38) !important;',
+      '  position: absolute !important; margin: 0 !important; background: rgba(0, 0, 0, 0.38) !important;',
+      '  z-index: 2 !important; pointer-events: auto !important;',
       '}',
       '.onlyu-miniplayer-chevron[aria-pressed="true"] { opacity: 0.85 !important; }',
       'html.' + HTML_CLASS + ' .onlyu-miniplayer-chevron,',
@@ -506,17 +515,17 @@
     var button = chevronButton(player);
     var layer = topLayer(player);
     if (layer) {
-      // Onlyu's shared top-controls layer (fullscreen.js) pins autoplay / CC / settings /
-      // PiP over the video; the chevron is one of its slots. placeTopControls reads the
-      // chevron's rect and moves it into the layer — the first call places it, the second
-      // (two frames later, after CSS/layout) pins it.
+      // Onlyu's top-controls portal (fullscreen.js): autoplay / CC / settings are moved into
+      // it and the chevron is one of its children, positioned over the top-left of the
+      // video by fullscreen.js. Append it once, then nudge the portal to place it.
       if (!button) {
         button = createChevron(false);
-        if (button.parentNode !== layer) {
-          try { layer.appendChild(button); } catch (e) {}
-        }
+        button.className = 'onlyu-miniplayer-chevron';
+        try { layer.appendChild(button); } catch (e) {}
+      } else if (button.parentNode !== layer) {
+        try { layer.appendChild(button); button.className = 'onlyu-miniplayer-chevron'; } catch (e) {}
       }
-      reportChevron(button, 'layer');
+      reportChevron(button, 'portal');
       var top = window.__onlyuTopControls;
       if (top && typeof top.place === 'function') {
         try { top.place(); } catch (e) {}
@@ -549,11 +558,17 @@
     reportChevron(button, 'row');
   }
 
-  // Onlyu's shared top-controls layer, if fullscreen.js has installed it.
+  // Onlyu's top-controls portal, if fullscreen.js has installed it. It lives in the player's
+  // overlay (`.player-controls-content` → `#player-container-id`), which is not always a
+  // descendant of #movie_player, so accept it under the player container as well.
   function topLayer(player) {
     try {
       var layer = document.querySelector('[data-onlyu-top-controls="1"]');
-      if (layer && player.contains && player.contains(layer)) { return layer; }
+      if (!layer) { return null; }
+      var container = playerContainer();
+      if (player && player.contains && player.contains(layer)) { return layer; }
+      if (container && container.contains && container.contains(layer)) { return layer; }
+      if (layer.closest && layer.closest('#player-control-overlay')) { return layer; }
     } catch (e) {}
     return null;
   }
