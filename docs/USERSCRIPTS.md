@@ -77,6 +77,15 @@ brandVideoSingletonRenderer statementBannerRenderer
 feedAdViewModel             searchPyvRenderer
 ```
 
+The watch-page related list ("up next") on the iOS web client is a `next` response like any other, but its in-feed promoted rows were not covered by the v0.8.0 key list (device screenshot, 2026-12-20: a "Sponsored" row appeared under a playing video). Verified InnerTube renderer names to add:
+
+```
+inFeedAdLayoutRenderer       adSlotAndLayoutMetadata
+videoMastheadAdV3Renderer    adsEngagementPanelContentRenderer
+```
+
+`inFeedAdLayoutRenderer` is the wrapper for "Sponsored" cards in related/feed lists; it carries a nested `adSlotAndLayoutMetadata` object. Prune both. If a Sponsored row survives after that, inspect the live `next` JSON with Web Inspector before adding more keys — do not add broad text-based matching, which would also hide creator-marketed content.
+
 Lists whose items become empty can be left empty (YouTube's web client handles an empty `contents` array). Do not remove `itemSectionRenderer.contents` wrappers themselves.
 
 ### 1.4 DOM cleanup (paired with `ui-cleanup.js`)

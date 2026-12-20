@@ -1,7 +1,7 @@
 # Onlyu — Implementation Plan
 
-Status: **Phases 0–2 done on device** (Phase 1 v0.2.0; Phase 2 v0.3.1 ad blocking, header fix, confirmed working by the user). **Phase 3 implemented (v0.4.0; v0.4.1–v0.4.3 fixes after device tests)** — header "Open App" pill hidden (v0.4.1, confirmed fixed). Background auto-resume: v0.4.2 logs showed the lock sequence on device — the system pause event fires ~41 ms BEFORE `willResignActive` reaches JS, and a stale cycle opened earlier by a swallowed `blur` had already expired, so `leaveForeground()` opened a fresh cycle and snapshotted "not playing" (the 150 ms tolerance only ran in the other branch). v0.4.3 (`background.js` v0.4.1): `leaveForeground()` always opens a fresh cycle at `willResignActive`, with a 1 s pre-pause tolerance (a pause up to 1 s before leaving counts as the system transition pause). Harnesses green, v0.4.3 (8) fixed auto-resume (user-confirmed); v0.4.4 (9) fixes pause-on-return auto-resuming. Verification pending. Next: verify Phase 3 on device, then Phase 4. **v0.7.0 (build 21): high-resolution playback stutter fix** — native hardware-decode requirement for VP9/AV1 plus `codec-guard.js` fallback, and injected-script hot-path throttling; harnesses green, installed on the iPhone, device verification pending.
-Last updated: 2026-12-19.
+Status: **Phases 0–2 done on device** (Phase 1 v0.2.0; Phase 2 v0.3.1 ad blocking, header fix, confirmed working by the user). **Phase 3 implemented (v0.4.0; v0.4.1–v0.4.3 fixes after device tests)** — header "Open App" pill hidden (v0.4.1, confirmed fixed). Background auto-resume: v0.4.2 logs showed the lock sequence on device — the system pause event fires ~41 ms BEFORE `willResignActive` reaches JS, and a stale cycle opened earlier by a swallowed `blur` had already expired, so `leaveForeground()` opened a fresh cycle and snapshotted "not playing" (the 150 ms tolerance only ran in the other branch). v0.4.3 (`background.js` v0.4.1): `leaveForeground()` always opens a fresh cycle at `willResignActive`, with a 1 s pre-pause tolerance (a pause up to 1 s before leaving counts as the system transition pause). Harnesses green, v0.4.3 (8) fixed auto-resume (user-confirmed); v0.4.4 (9) fixes pause-on-return auto-resuming. Verification pending. Next: verify Phase 3 on device, then Phase 4. **v0.7.0 (build 21): high-resolution playback stutter fix** — native hardware-decode requirement for VP9/AV1 plus `codec-guard.js` fallback, and injected-script hot-path throttling; harnesses green, installed on the iPhone, device verification pending. **v0.8.0 (build 22): >1080p restored and confirmed smooth on device** — the v0.7.0 VP9 requirement was reverted (WebKit hardware-decodes VP9 on iOS since iOS 26.2's public supplemental-decoder opt-in), `codec-guard.js` v0.2.0 only keeps software 10-bit VP9 out, and AV1 stays hardware-only. See "Playback smoothness & scripting overhead" below and ARCHITECTURE §3.
+Last updated: 2026-12-20.
 
 ## 1. Goal
 
@@ -189,7 +189,7 @@ Device verification still required:
 
 **Exit criteria:** `TESTING.md` §5 passes (rows 5.14–5.16 included once the sleep timer lands).
 
-### Playback smoothness & scripting overhead (v0.7.0 → v0.8.0, build 22) 🟡
+### Playback smoothness & scripting overhead (v0.7.0 → v0.8.0, build 22) ✅
 
 - [x] v0.7.0 scripting-overhead pass kept: `fullscreen.js` v0.2.4 (200 ms mutation debounce, throttled `allowPiPAll`, sweep 2 s), `ui-cleanup.js` v0.6.2 (header-scoped "Open App" scan, 750 ms debounce, 5 s `currentSrc` throttle), `queue-bridge.js` v0.2.1 (200 ms mutation debounce, 1 s sweep, skip sheet queries without a menu) — harnesses green
 - [x] v0.7.0's codec policy was **wrong on current iOS** and is reverted in v0.8.0: `WebViewConfigurationBuilder` now requires hardware decode only for `av01`/`av1` (HEVC defaults preserved), never for VP9; `codec-guard.js` v0.2.0 no longer hides VP9 or AV1 and only refuses 10-bit VP9 where WebKit reports it and the native policy is inactive (also covers `navigator.mediaCapabilities.decodingInfo`)
@@ -197,6 +197,10 @@ Device verification still required:
 - [x] Build 22 installed on device: Stats for nerds shows `vp09` again in Onlyu (was `avc1` in build 21)
 - [ ] Confirm on device (`TESTING.md` §6.7–6.11): quality menu offers 2160p; `vp09` 2160p plays without frame jank for 60+ s; 1440p/2160p SDR and HDR both checked; PiP button and queue menu still work
 - [ ] If 2K/4K still stutters: measure `getVideoPlaybackQuality()` + `requestVideoFrameCallback` first. Zero dropped frames with jank points at main-thread work (injected scripts); dropped frames at `vp09` would point at WebKit's decoder and reopen the codec question
+- [x] Quality menu offers 2160p and **2K/4K playback is smooth on the iPhone 14 Pro** (user-confirmed 2026-12-20, build 22). `codec-guard.js` no longer hides VP9 and the native policy no longer requires hardware decode for it; VP9 is hardware-decoded by WebKit at 2160p60. Remaining, optional: HDR/10-bit 4K pass and PiP/queue re-check on a 4K video
+- [ ] HDR/10-bit 4K: 10-bit VP9 is software on Apple silicon. Record whether it is hidden by the guard (`codec guard: hid 10-bit VP9 …`) or offered; if offered and janky, keep the guard active
+
+**Lesson learned (recorded so it is not repeated):** the app-process `VTIsHardwareDecodeSupported` result is not evidence about what WebKit can decode. WebKit decodes in its GPU process, and since iOS 26.2 any app can call the public `VTRegisterSupplementalVideoDecoderIfAvailable`, which WebKit already does. Always probe inside the WKWebView (`navigator.mediaCapabilities.decodingInfo`, `MediaSource.isTypeSupported`) on the actual device before changing codec policy. Hiding a codec is never a safe fallback: YouTube has no H.264 above 1080p, so hiding VP9 silently caps quality.
 
 ### Phase 6 — Hardening, diagnostics & polish
 
@@ -206,6 +210,7 @@ Device verification still required:
 - [ ] Performance pass: launch time, scroll smoothness, memory after 20 minutes of playback, battery drain in background audio
 - [ ] Rotation, Dynamic Island/notch layout, and status-bar/background colour checks
 - [ ] Decide "Hide Shorts" default and expose it in a small settings section (queue sheet); any other toggles from `ui-cleanup.js`
+- [ ] Watch-page "Sponsored" row: add `inFeedAdLayoutRenderer` / `adSlotAndLayoutMetadata` to `adblock.js`'s `FEED_AD_RENDERER_KEYS` (documented in USERSCRIPTS §1.3) and verify it disappears from the related list on a video with promoted rows
 - [ ] Write the 7-day re-sign reminder/workflow (see `SETUP.md`) and do one full re-sign cycle to prove it
 
 **Exit criteria:** full `TESTING.md` run passes on the physical iPhone; diagnostics screen explains the state of every module.
@@ -247,4 +252,4 @@ All sections of [TESTING.md](TESTING.md) pass on the physical iPhone in one cont
 
 | Date | Symptom | Cause | Fix |
 | --- | --- | --- | --- |
-| — | — | — | — |
+| 2026-12-20 | After v0.7.0 no quality above 1080p anywhere | The hardware-decode policy required hardware for VP9 and `codec-guard.js` hid VP9. On iOS 26.2+ WebKit already hardware-decodes VP9 (public `VTRegisterSupplementalVideoDecoderIfAvailable` called in the GPU process; `mediaCapabilities` reports 2160p60 VP9 `powerEfficient`). The old app-process `VTIsHardwareDecodeSupported` check was misleading | v0.8.0: `hardwareOnlyCodecs` = `av01/av1` only; `codec-guard.js` v0.2.0 stops hiding VP9/AV1 and only gates software 10-bit VP9. 2K/4K confirmed smooth on the iPhone 14 Pro |
