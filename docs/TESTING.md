@@ -117,13 +117,16 @@ Sleep timer rows 5.14–5.16 are implemented in the Phase 5 follow-up; the queue
 | 6.11 | 10-bit/HDR 4K video on the A16 | If it plays, watch for stutter: 10-bit VP9 is software unless the native policy is active. If it stutters, the JS fallback should be hiding it (`codec guard: hid 10-bit VP9 …`) — check diagnostics |
 | 6.12 | Measure smoothness objectively if 2K/4K looks janky | `video.getVideoPlaybackQuality()` dropped frames staying near 0 while `requestVideoFrameCallback` intervals > 20 ms means main-thread jank (injected scripts), not decode |
 
-## 8. Miniplayer (v0.9.0)
+## 8. Miniplayer (v0.9.1)
 
 Use a normal long-form video (not a Short, not made-for-kids).
 
 | # | Step | Expected |
 | --- | --- | --- |
-| 8.1 | Play a video; swipe down starting in the top-left of the video, ~90 pt | The video shrinks into a rounded card bottom-right above the tab bar without jumping; playback continues; light haptic; diagnostics shows `miniplayer: entered miniplayer` and `card active` |
+| 8.1 | Play a video; swipe down starting in the **top-left** of the video (~50–70 pt, angled swipe fine) | The video shrinks into a rounded card bottom-right above the tab bar without jumping; playback continues; light haptic; diagnostics shows `pan began (… onVideo=true)`, `scroll frozen`, `swipe down → miniplayer`, `card active` |
+| 8.1b | With the video playing, look at the top-left of the player | A small round chevron-down button sits there without covering YouTube's autoplay/CC controls; tapping it enters the card (`chevron → miniplayer`) and it disappears while the card is open; it returns when the card is closed |
+| 8.1c | Swipe down starting over the comments/description below the video | The page scrolls normally; diagnostics logs `canStartAt failed (outside-video)`; no card |
+| 8.1d | On the card, tap pause then play; tap the X; open the card again and tap the video body | Pause/play flips the glyph and controls playback; X closes the card and stops playback; tapping the body expands to the watch page |
 | 8.2 | Tap Home, Search, a channel, Subscriptions | Card stays put and keeps playing; feed scrolling is smooth |
 | 8.3 | Open another video from the feed | Card closes and the normal watch page opens |
 | 8.4 | Tap the card's expand control | Returns to the watch page of the playing video (or reopens it if you had left the watch page) |

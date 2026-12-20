@@ -91,7 +91,7 @@ Scripts are plain `.js` files in `Onlyu/Scripts/`, copied into the bundle as res
 | 4 | `fullscreen.js` | document start | all | Make `requestFullscreen` route to `video.webkitEnterFullscreen()`; expose PiP helpers |
 | 5 | `ui-cleanup.js` | document end | all | CSS/JS cleanup: banners, feed ads, optional Shorts hiding, dark theme |
 | 6 | `queue-bridge.js` | document end | all | Inject "Play next/last in queue" into YouTube's three-dot video menu, report watch-player events/navigation, expose `window.__onlyuQueue` (top YouTube frame only) |
-| 7 | `miniplayer.js` | document end | top frame only | Swipe-down miniplayer card: minimize WebKit's own player, pin `#player-container-id` bottom-right, expose `window.__onlyuMini` (enter/exit/expand/cancel), bridge `miniplayer` state events |
+| 7 | `miniplayer.js` | document end | top frame only | Swipe-down miniplayer card: pin `#player-container-id` bottom-right, in-player top-left chevron button, app-style card controls (pause/play, close, tap-to-expand), expose `window.__onlyuMini`, bridge `miniplayer` state events |
 
 `WebViewConfigurationBuilder` adds one tiny bootstrap `WKUserScript` before the modules (`window.__onlyuMediaPolicy = { version: 1, hardwareDecodeRequired: bool }`). It is not a separate module: it only tells `codec-guard.js` whether WebKit is already enforcing hardware decode.
 
@@ -201,18 +201,29 @@ The page-side counterpart is `background.js` (docs/USERSCRIPTS.md §2): visibili
 Owned by `BrowserController`. The visual miniplayer is entirely in the page; this class only
 decides when a swipe happened.
 
-- It does not add a competing `UIPanGestureRecognizer`. It installs a non-beginning
-  `TrackingPanGestureRecognizer` (delegate returns false from `gestureRecognizerShouldBegin`)
-  that only reports touch travel, so WebKit's scrolling keeps working exactly as before.
-- The first touch on a watch page asks `window.__onlyuMini.canStartAt(x, y)`. A downward drag
-  past 24 pt calls `prepare()` (freezes the page scroll offset); 90 pt with ≤10 pt horizontal
-  drift calls `commit()` (minimize the player + pin the card) and takes one light haptic.
-  A commit takes a short (~0.6 s) scroll hold, implemented by wrapping the delegates WebKit
-  installed on its internal recognizers in `SimultaneousPanForwarder` so that fresh
-  one-finger downward drags are not recognized simultaneously while the card settles.
-- Shorts and the bottom 80 pt (the floating tab bar) never start a miniplayer.
-- Debug builds make the web view inspectable (`inspectable` KVC + `developerExtrasEnabled`),
-  which is how the page-side API can be driven from Safari's Web Inspector on the phone.
+- It adds one real `UIPanGestureRecognizer` to `webView.scrollView` with
+  `cancelsTouchesInView`/`delaysTouchesBegan`/`delaysTouchesEnded` off and simultaneous
+  recognition allowed (so WebKit's scrolling, double-tap seek and carousels keep working).
+  `gestureRecognizerShouldBegin` accepts any downward drag that is not essentially horizontal
+  (a left-thumb swipe angles right) and rejects the bottom 80 pt (floating tab bar) and Shorts
+  before anything is frozen.
+- `.began` asks `window.__onlyuMini.canStartAt(x, y)` **in viewport coordinates:** pointer
+  location is in the scroll view's content space, so the scroll offset is subtracted first;
+  otherwise `onVideo` is wrong on any scrolled page. The swipe must start **on the video**
+  (`outside-video` is refused, so swiping the comments/description scrolls normally). The
+  refusal reason is logged (`not-playing`, `no-player`, `already-active`, `outside-video`).
+- `.changed` calls `prepare()` at 16 pt (freezes the page scroll offset) and `commit()` at
+  48 pt with ≤ max(24 pt, dy × 0.8) horizontal drift (minimize the player + pin the card) plus a
+  light haptic. `.ended`/`.cancelled` scrolls back if the gesture was abandoned after
+  `prepare`. Every decision is a diagnostics log line (debug lines are at most 0.3 s apart; a
+  `pan ended short` line now explains too-small swipes).
+- A first attempt used a custom `TrackingPanGestureRecognizer` whose `gestureRecognizerShouldBegin`
+  returned false to observe touches without competing; returning false there ends the recognizer
+  for that touch sequence, so it never saw the swipe and nothing happened (diagnostics showed the
+  script installed with no native lines). Do not go back to that design.
+- Debug builds set the public `WKWebView.isInspectable` (iOS 16.4+) so the page-side API can
+  be driven from Safari's Web Inspector on the phone. Never set inspection keys on
+  `WKWebViewConfiguration`; see PLAN.md build 23 launch-crash note.
 
 ### `DiagnosticsStore` + hidden diagnostics sheet (Phase 1, grows in Phase 6)
 

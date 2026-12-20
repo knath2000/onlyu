@@ -30,10 +30,27 @@ class FakeElement {
     this.children = [];
     this.parentNode = null;
     this.attrs = {};
-    this.style = { cssText: '', overflow: '' };
     this.textContent = '';
     this.listeners = {};
     this.rect = { left: 0, top: 60, width: 393, height: 221 };
+    this._customRect = null;
+    this.style = { cssText: '', overflow: '', _props: {}, setProperty(n, v) { this._props[n] = v; }, getPropertyValue(n) { return this._props[n] || ''; } };
+    this.closest = (selector) => {
+      const parts = selector.split(',').map((s) => s.trim());
+      for (let node = this; node; node = node.parentNode) {
+        const hit = parts.some((sel) => {
+          if (sel.startsWith('[')) {
+            const attr = sel.slice(1, -2).split('=')[0];
+            const val = sel.slice(1, -2).split('=')[1];
+            return node.getAttribute && node.getAttribute(attr) === (val || '').replace(/"/g, '');
+          }
+          if (sel.startsWith('.')) return String(node.className || '').split(/\s+/).includes(sel.slice(1));
+          return String(node.tagName || '').toUpperCase() === sel.toUpperCase();
+        });
+        if (hit) return node;
+      }
+      return null;
+    };
   }
   get classList() { return classList(this); }
   get parentElement() { return this.parentNode; }
@@ -56,12 +73,24 @@ class FakeElement {
     for (const fn of this.listeners[event.type] || []) fn(event);
     return true;
   }
+  get firstChild() { return this.children[0] || null; }
+  insertBefore(child, ref) {
+    if (!ref) return this.appendChild(child);
+    if (child.parentNode) child.parentNode.removeChild(child);
+    const i = this.children.indexOf(ref);
+    child.parentNode = this;
+    this.children.splice(i < 0 ? this.children.length : i, 0, child);
+    return child;
+  }
   querySelector(selector) { return queryOne(selector, this); }
   querySelectorAll(selector) { return queryAll(selector, this); }
-  getBoundingClientRect() { return { ...this.rect, right: this.rect.left + this.rect.width, bottom: this.rect.top + this.rect.height }; }
+  getBoundingClientRect() {
+    const r = this._customRect || this.rect;
+    return { ...r, right: r.left + r.width, bottom: r.top + r.height };
+  }
   getClientRects() { return [{}]; }
-  get offsetWidth() { return this.rect.width; }
-  get offsetHeight() { return this.rect.height; }
+  get offsetWidth() { return (this._customRect || this.rect).width; }
+  get offsetHeight() { return (this._customRect || this.rect).height; }
   getRootNode() { return this.root || this; }
 }
 
@@ -79,10 +108,18 @@ function matches(el, selector) {
 }
 
 function selectors(selector) {
-  // Comma-separated lists with simple `#id.class`, `.class` and `tag.class` parts.
+  // Comma-separated lists with simple `#id.class`, `.class`, `tag.class`, attribute and
+  // `[class*="x"]` parts.
   return selector.split(',').map((s) => s.trim()).filter(Boolean).map((part) => {
     const tokens = part.split(/(?=[.#])/);
-    return { id: tokens.filter((t) => t.startsWith('#')).map((t) => t.slice(1)), classes: tokens.filter((t) => t.startsWith('.')).map((t) => t.slice(1)) };
+    return {
+      id: tokens.filter((t) => t.startsWith('#')).map((t) => t.slice(1)),
+      classes: tokens.filter((t) => t.startsWith('.')).map((t) => t.slice(1)),
+      attrContains: (() => {
+        const m = part.match(/^\[class\*="([^"]+)"\]$/);
+        return m ? m[1] : null;
+      })(),
+    };
   });
 }
 
@@ -93,10 +130,25 @@ function walk(root, visit) {
   }
 }
 
+function find(root, pred) {
+  let hit = null;
+  walk(root, (el) => { if (!hit && pred(el)) hit = el; });
+  return hit;
+}
+
 function queryAll(selector, root) {
   const out = [];
   walk(root, (el) => {
-    if (selectors(selector).some((s) => (!s.id.length || s.id.includes(el.id)) && s.classes.every((c) => el.classList.contains(c)) && (s.id.length || s.classes.length))) out.push(el);
+    if (selectors(selector).some((s) => {
+      if (s.attrContains) return String(el.className || '').includes(s.attrContains) || String(el.getAttribute('class') || '').includes(s.attrContains);
+      if (s.id.length) {
+        return (!s.id.length || s.id.includes(el.id)) && s.classes.every((c) => el.classList.contains(c));
+      }
+      if (s.classes.length) return s.classes.every((c) => el.classList.contains(c));
+      const attr = selector.match(/^\[([a-zA-Z0-9_-]+)=""?([^"\]]*)"?\]$/);
+      if (attr) return String(el.getAttribute(attr[1]) || '') === attr[2];
+      return false;
+    })) out.push(el);
   });
   return out;
 }
@@ -143,6 +195,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
     querySelector: (selector) => queryOne(selector, documentElement),
     querySelectorAll: (selector) => queryAll(selector, documentElement),
     createElement: (tag) => new FakeElement(tag),
+    createElementNS: (ns, tag) => new FakeElement(tag),
     addEventListener() {},
   };
 
@@ -165,7 +218,9 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
     document,
     player,
     playerContainer,
+    video,
     messages,
+    logs() { return messages.filter((m) => m.type === 'log').map((m) => m.message); },
     run() { vm.runInNewContext(code, win, { filename: 'miniplayer.js' }); return win.__onlyuMini; },
   };
 }
@@ -174,7 +229,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
 {
   const page = makePage({ scrollY: 480 });
   const mini = page.run();
-  assert.equal(mini.version, '0.1.0');
+  assert.equal(mini.version, '0.2.0');
   const check = mini.canStartAt(40, 100);
   assert.equal(check.ok, true, 'swipe can start on a playing watch page');
   assert.equal(check.onVideo, true, 'touch inside the player rect is on the video');
@@ -305,6 +360,100 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
   // The observer/sweep is exercised through applyCard via a fresh commit-less exit path.
   mini.exit();
   assert.equal(mini.isActive(), false);
+}
+
+// --- 9. The swipe must start on the video, not on the page below it -------------------
+{
+  const page = makePage({ scrollY: 0 });
+  const mini = page.run();
+  // Fixture: the player sits at viewport y 60..281; 320 is below the video (comments/description).
+  const onPage = mini.canStartAt(200, 320);
+  assert.equal(onPage.ok, false, 'a swipe starting below the video is refused');
+  assert.equal(onPage.reason, 'outside-video');
+  assert.equal(mini.canStartAt(20, 70).ok, true, 'top-left corner of the video is inside');
+  assert.equal(mini.canStartAt(370, 270).ok, true, 'bottom-right corner of the video is inside');
+  assert.equal(mini.prepare(200, 320).ok, false, 'prepare refuses below the video too');
+}
+
+// --- 10. Top-left chevron button enters the miniplayer ---------------------------------
+{
+  const page = makePage();
+  const mini = page.run();
+  const chevron = find(page.document.documentElement, (el) => el.getAttribute('data-onlyu-miniplayer-chevron') === '1');
+  assert.ok(chevron, 'chevron button injected');
+  assert.equal(chevron.tagName, 'BUTTON');
+  assert.equal(chevron.getAttribute('aria-label'), 'Minimize player');
+  assert.ok(find(chevron, (el) => el.tagName === 'SVG'), 'down chevron icon present');
+  assert.equal(chevron.parentNode, page.player, 'inside the player (no top-left row control in fixture)');
+
+  let stopped = false;
+  chevron.addEventListener('click', () => { stopped = true; });
+  chevron.dispatchEvent({ type: 'click', currentTarget: chevron, stopPropagation() { this.stopped = true; }, preventDefault() {} });
+  assert.equal(mini.isActive(), true, 'tapping the chevron enters the miniplayer');
+  assert.equal(stopped, true, 'click did not reach the player');
+  assert.equal(find(page.document.documentElement, (el) => el.getAttribute('data-onlyu-miniplayer-chevron') === '1'), null, 'chevron hidden while card is active');
+  assert.equal(page.messages.some((m) => m.type === 'log' && /chevron → miniplayer/.test(m.message)), true, 'chevron logged');
+
+  mini.exit();
+  const back = find(page.document.documentElement, (el) => el.getAttribute('data-onlyu-miniplayer-chevron') === '1');
+  assert.ok(back, 'chevron returns after closing the card');
+}
+
+// --- 11. Chevron is placed in the top row, clear of YouTube's autoplay toggle ----------
+{
+  const page = makePage();
+  const row = new FakeElement('div');
+  // Move the player under a wrapper after the row exists: attach the row after `run()` is
+  // not possible, so makePage builds the tree and this test appends the control row first.
+  page.player._customRect = { left: 0, top: 60, width: 393, height: 221 };
+  row.parentNode = page.player;
+  page.player.appendChild(row);
+  const autoplay = new FakeElement('button');
+  autoplay.setAttribute('class', 'autoplay-toggle');
+  autoplay._customRect = { left: 8, top: 66, width: 40, height: 40 };
+  row.appendChild(autoplay);
+  const chevronPlacement = page.run();
+  const chevron = find(page.document.documentElement, (el) => el.getAttribute('data-onlyu-miniplayer-chevron') === '1');
+  assert.ok(chevron, 'chevron exists');
+  assert.equal(chevron.parentNode, row, 'inserted as a sibling before the first top-row control');
+  assert.equal(row.children[0], chevron);
+  assert.equal(chevronPlacement.isActive(), false);
+}
+
+// --- 12. Card controls: pause/play flips, close stops, tap expands ---------------------
+{
+  const page = makePage();
+  page.player.playVideo = () => { page.video.paused = false; };
+  page.player.pauseVideo = () => { page.video.paused = true; };
+  const mini = page.run();
+  mini.enter(40, 100);
+  const wrap = find(page.document.documentElement, (el) => String(el.className || '').split(/\s+/).includes('onlyu-miniplayer-controls'));
+  assert.ok(wrap, 'card controls added when YouTube renders no miniplayer UI');
+  const pause = find(wrap, (el) => String(el.className).includes('onlyu-mini-pause'));
+  const close = find(wrap, (el) => String(el.className).includes('onlyu-mini-close'));
+  assert.ok(pause && close);
+  assert.equal(pause.getAttribute('aria-label'), 'Pause');
+  pause.dispatchEvent({ type: 'click', stopPropagation() {}, preventDefault() {} });
+  assert.equal(page.video.paused, true, 'pause button pauses the video');
+  assert.equal(pause.getAttribute('aria-label'), 'Play', 'glyph flipped to play');
+  pause.dispatchEvent({ type: 'click', stopPropagation() {}, preventDefault() {} });
+  assert.equal(page.video.paused, false, 'play button resumes');
+  assert.equal(pause.getAttribute('aria-label'), 'Pause');
+  close.dispatchEvent({ type: 'click', stopPropagation() {}, preventDefault() {} });
+  assert.equal(mini.isActive(), false, 'close stops the card');
+  assert.equal(page.player.stopped, true, 'close stops playback');
+  assert.equal(find(page.document.documentElement, (el) => String(el.className || '').split(/\s+/).includes('onlyu-miniplayer-controls')), null, 'controls removed on close');
+}
+
+// --- 13. Tap on the card body expands ------------------------------------------------
+{
+  const page = makePage();
+  const mini = page.run();
+  mini.enter(40, 100);
+  const touch = find(page.document.documentElement, (el) => String(el.className || '').includes('onlyu-miniplayer-tap'));
+  assert.ok(touch, 'tap layer added');
+  touch.dispatchEvent({ type: 'click', stopPropagation() {}, preventDefault() {} });
+  assert.equal(mini.isActive(), false, 'tapping the card expands back to the watch page');
 }
 
 console.log('miniplayer.js harness: all checks passed');

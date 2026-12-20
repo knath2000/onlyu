@@ -429,8 +429,31 @@ The mobile web client does **not** mount `ytd-miniplayer`, but it does give the 
 body-level container (`#player-container-id.sticky-player`), so Onlyu builds the card itself on
 top of WebKit's minimized player.
 
-**Status (v0.1.0, app v0.9.0):** implemented as specified below; verified by
-`scripts/tests/miniplayer.test.mjs` (`scripts/test-scripts.sh`); device verification pending.
+**Status (v0.2.0, app v0.9.1):** implemented as specified below; verified by
+`scripts/tests/miniplayer.test.mjs` (`scripts/test-scripts.sh`) and on the device (swipe to
+card works; the app-style card controls and top-left chevron are build-23 additions).
+
+### 6.0 Changes in v0.2.0
+
+- **Swipe must start on the video.** `canStartAt(x, y)` returns `{ok:false, reason:'outside-video'}`
+  for a point that is not over the playing video (±8 pt), so a downward swipe over the comments or
+  description scrolls the page as before. The native pan passes **viewport** coordinates
+  (scroll offset subtracted) and allows a natural diagonal (left-thumb) swipe: `prepare` at 16 pt,
+  `commit` at 48 pt, horizontal drift up to max(24 pt, dy × 0.8). Earlier thresholds
+  (70 pt / 14 pt / 90 pt) and starting anywhere on the watch page are gone.
+- **Top-left chevron button.** A small translucent circular button with a white down chevron is
+  inserted as the first control of the player's top row (`[data-onlyu-miniplayer-chevron]`), so
+  YouTube's controls reflow; any overlapping control is shifted right with `translate` (an
+  overlay at top-left is used only when no top-row control exists). Tapping it enters the card
+  without a swipe (`chevron → miniplayer` log); it is hidden while the card is active and
+  re-applied after SPA navigation / player re-renders. Shorts and non-watch pages never show it.
+- **Card controls.** The mobile web player has no `setMinimized`, so YouTube renders no
+  `ytp-miniplayer-ui` and the card carries its own controls, matching the YouTube app: a large
+  round pause/play button at the card's top-left, a round close (X) at top-right, tap the rest
+  of the card to expand. The pause/play glyph follows the video's `play`/`pause`/`ended` events.
+  YouTube's own watch-page overlays (chrome, progress, gradients, title) are hidden inside the
+  card while it is active. YouTube's real `ytp-miniplayer-ui` is preferred if a future build
+  renders it.
 
 ### 6.1 Public API (`window.__onlyuMini`)
 

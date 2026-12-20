@@ -44,14 +44,6 @@ enum WebViewConfigurationBuilder {
         let hardwareDecodeRequired = requireHardwareDecode(for: configuration)
         addMediaPolicyScript(to: configuration, hardwareDecodeRequired: hardwareDecodeRequired)
 
-        // The swipe-down miniplayer reads touch positions and translates them to page calls;
-        // an inspectable web view (Debug builds only) lets the same API be driven from Safari's
-        // Web Inspector when testing on the phone.
-        #if DEBUG
-        configuration.preferences.setValue(true, forKey: "developerExtrasEnabled")
-        configuration.setValue(true, forKey: "inspectable")
-        #endif
-
         // Deliberately no `applicationNameForUserAgent`: Google refuses sign-in from
         // web views that identify themselves as embedded apps.
 

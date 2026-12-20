@@ -20,10 +20,20 @@
 //   - Keeps the watch page alive across SPA navigation where YouTube allows it, re-applies
 //     `setMinimized`/`setActiveMiniplayer` if YouTube re-renders the player container, and
 //     restores the watch layout on SPA navigation to a watch page.
+// v0.2.0 (app v0.9.1):
+//   - The swipe must start on the video itself (not the comments/description below it): the
+//     native pan no longer starts the card from anywhere on the watch page.
+//   - Top-left chevron-down control inside the player: tapping it enters the miniplayer, same
+//     as the swipe. It is placed in the player's top control row and shifted clear of
+//     YouTube's autoplay toggle; an overlay fallback puts it top-left when no row exists.
+//   - On the mobile web player `setMinimized` is absent, so YouTube renders no
+//     `ytp-miniplayer-ui`; the card therefore carries its own app-style controls: large round
+//     pause/play and close buttons over the video (as in the YouTube app) and tap-to-expand.
+//     Playback state is tracked so the button glyph flips.
 (function () {
   'use strict';
 
-  var VERSION = '0.1.0';
+  var VERSION = '0.2.0';
   var SCRIPT = 'miniplayer';
 
   function post(payload) {
@@ -61,6 +71,12 @@
   var CLOSE_SELECTOR = '.ytp-miniplayer-close-button, .ytp-gated-actions-overlay-miniplayer-close-button';
   var EXPAND_SELECTOR = '.ytp-miniplayer-expand-watch-page-button';
   var MINI_UI_SELECTOR = '.ytp-miniplayer-ui';
+  // Onlyu's own in-player controls.
+  var CHEVRON_ATTR = 'data-onlyu-miniplayer-chevron';
+  var CARD_CONTROLS_CLASS = 'onlyu-miniplayer-controls';
+  var CARD_TOUCH_CLASS = 'onlyu-miniplayer-tap';
+  // How far outside the player rect a swipe may start and still count (points).
+  var VIDEO_INSET = 8;
 
   var state = {
     active: false,
@@ -225,17 +241,245 @@
       '  opacity: 1 !important;',
       '  pointer-events: auto !important;',
       '}',
-      // Fallback controls injected only when YouTube renders no miniplayer UI at all.
-      'html.' + HTML_CLASS + ' .onlyu-miniplayer-fallback {',
-      '  position: absolute; top: 6px; right: 6px; display: flex; gap: 6px; z-index: 6;',
+      // App-style card controls (used when YouTube's own ytp-miniplayer-ui is absent).
+      'html.' + HTML_CLASS + ' .' + CARD_CONTROLS_CLASS + ' {',
+      '  position: absolute; inset: 0; z-index: 8; pointer-events: none;',
       '}',
-      'html.' + HTML_CLASS + ' .onlyu-miniplayer-fallback button {',
-      '  width: 32px; height: 32px; border-radius: 50%; border: 0; cursor: pointer;',
-      '  background: rgba(0, 0, 0, 0.62); color: #fff; font: 600 15px/32px -apple-system;',
-      '  text-align: center; padding: 0;',
+      'html.' + HTML_CLASS + ' .' + CARD_CONTROLS_CLASS + ' button {',
+      '  position: absolute; top: 6px; width: 40px; height: 40px; border-radius: 50%;',
+      '  border: 0; padding: 0; cursor: pointer; pointer-events: auto; color: #fff;',
+      '  background: rgba(0, 0, 0, 0.55); display: flex; align-items: center;',
+      '  justify-content: center; -webkit-tap-highlight-color: transparent;',
+      '}',
+      'html.' + HTML_CLASS + ' .' + CARD_CONTROLS_CLASS + ' button.onlyu-mini-pause { left: 6px; }',
+      'html.' + HTML_CLASS + ' .' + CARD_CONTROLS_CLASS + ' button.onlyu-mini-close { right: 6px; }',
+      'html.' + HTML_CLASS + ' .' + CARD_CONTROLS_CLASS + ' svg { width: 22px; height: 22px; display: block; pointer-events: none; }',
+      // Tap anywhere else on the card to expand.
+      'html.' + HTML_CLASS + ' .' + CARD_TOUCH_CLASS + ' { position: absolute; inset: 0; z-index: 7; }',
+      // Keep YouTube's own player overlays out of the card while it is active.
+      'html.' + HTML_CLASS + ' #movie_player .ytp-chrome-top,',
+      'html.' + HTML_CLASS + ' #movie_player .ytp-chrome-bottom,',
+      'html.' + HTML_CLASS + ' #movie_player .ytp-gradient-top,',
+      'html.' + HTML_CLASS + ' #movie_player .ytp-gradient-bottom,',
+      'html.' + HTML_CLASS + ' #movie_player .ytp-progress-bar-container,',
+      'html.' + HTML_CLASS + ' #movie_player .ytp-pause-overlay,',
+      'html.' + HTML_CLASS + ' #movie_player .ytp-title,',
+      'html.' + HTML_CLASS + ' #movie_player .ytp-chapter-container {',
+      '  display: none !important;',
+      '}',
+      // The in-player chevron button (enter the miniplayer from the top-left of the video).
+      '.onlyu-miniplayer-chevron {',
+      '  display: inline-flex !important; align-items: center !important; justify-content: center !important;',
+      '  width: 40px !important; height: 40px !important; min-width: 40px !important; padding: 0 !important;',
+      '  margin: 0 3px !important; background: transparent !important; border: 0 !important;',
+      '  color: #fff !important; vertical-align: middle !important; position: relative !important;',
+      '  flex: 0 0 auto !important; box-sizing: border-box !important; cursor: pointer !important;',
+      '  -webkit-tap-highlight-color: transparent !important; z-index: 2147482900 !important;',
+      '}',
+      '.onlyu-miniplayer-chevron svg { width: 24px !important; height: 24px !important; display: block !important;',
+      '  pointer-events: none !important; }',
+      '.onlyu-miniplayer-chevron.onlyu-miniplayer-chevron-overlay {',
+      '  position: absolute !important; top: 8px !important; left: 8px !important; right: auto !important;',
+      '  z-index: 2147482900 !important; background: rgba(0, 0, 0, 0.38) !important;',
+      '  border-radius: 50% !important; margin: 0 !important;',
+      '}',
+      '.onlyu-miniplayer-chevron[aria-pressed="true"] { opacity: 0.85 !important; }',
+      'html.' + HTML_CLASS + ' .onlyu-miniplayer-chevron,',
+      'html.' + HTML_CLASS + ' .' + CARD_CONTROLS_CLASS + ' {',
+      '  display: none !important;',
       '}',
     ].join('\n');
     (document.head || document.documentElement).appendChild(style);
+  }
+
+  // ===========================================================================
+  // In-player chevron (top-left of the video) — enter the miniplayer with a tap
+  // ===========================================================================
+
+  function createChevronIcon() {
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', '24');
+    svg.setAttribute('height', '24');
+    svg.setAttribute('aria-hidden', 'true');
+    var path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', 'M5 8.5l7 7 7-7');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', '#fff');
+    path.setAttribute('stroke-width', '2.4');
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function chevronButton(player) {
+    return document.querySelector('[' + CHEVRON_ATTR + '="1"]');
+  }
+
+  function onChevronClick(event) {
+    event.stopPropagation();
+    event.preventDefault();
+    if (state.active) { return; }
+    if (typeof event.currentTarget.blur === 'function') { try { event.currentTarget.blur(); } catch (e) {} }
+    var answer = enterTouch();
+    log('info', 'chevron → miniplayer' + (answer && answer.ok ? '' : ' failed (' + String(answer && answer.reason || 'unknown') + ')'));
+  }
+
+  function createChevron(overlay) {
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'onlyu-miniplayer-chevron' + (overlay ? ' onlyu-miniplayer-chevron-overlay' : '');
+    button.setAttribute(CHEVRON_ATTR, '1');
+    button.setAttribute('aria-label', 'Minimize player');
+    button.setAttribute('title', 'Minimize player');
+    button.setAttribute('aria-pressed', 'false');
+    button.appendChild(createChevronIcon());
+    button.addEventListener('click', onChevronClick, true);
+    return button;
+  }
+
+  // Shift an overlapping control along X using the independent `translate` property (the same
+  // trick fullscreen.js uses for the PiP button; the X translates add up without fighting).
+  var shiftMemo = typeof WeakMap === 'function' ? new WeakMap() : null;
+  function shiftControl(el, dx) {
+    if (!el || dx <= 0) { return false; }
+    try {
+      var entry = shiftMemo ? shiftMemo.get(el) : null;
+      if (!entry) {
+        entry = { x: 0 };
+        if (shiftMemo) { shiftMemo.set(el, entry); }
+      }
+      entry.x += dx;
+      if (el.style && typeof el.style.setProperty === 'function') {
+        var existing = el.style.getPropertyValue ? el.style.getPropertyValue('translate') : '';
+        // Keep any vertical part (none today) and only adjust the horizontal one.
+        el.style.setProperty('translate', entry.x + 'px 0', 'important');
+        return true;
+      }
+    } catch (e) { /* ignore */ }
+    return false;
+  }
+
+  function chevronRect(el) {
+    try {
+      var rect = el.getBoundingClientRect();
+      if (rect && rect.width > 0 && rect.height > 0) { return rect; }
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+
+  // Hollow a spot at the top-left of the player for the chevron: any visible control sharing
+  // its row and overlapping it is shifted right by the overlap + a gap.
+  function layoutChevron(button) {
+    if (!button) { return; }
+    var rect = chevronRect(button);
+    if (!rect) { return; }
+    var player = getMainPlayer();
+    if (!player) { return; }
+    var scope = player;
+    var all;
+    try { all = scope.querySelectorAll('button, [role="button"], [class*="autonav"], [class*="autoplay"], yt-button-shape, label'); } catch (e) { all = []; }
+    var candidates = [];
+    var gap = 8;
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
+      if (!el || el === button || button.contains && button.contains(el) || (el.contains && el.contains(button))) { continue; }
+      var tag = String(el.tagName || '').toUpperCase();
+      if (tag === 'VIDEO' || tag === 'CANVAS' || tag === 'IMG') { continue; }
+      if (!isVisible(el)) { continue; }
+      var r = chevronRect(el);
+      if (!r || r.width > 160 || r.height > 90) { continue; }
+      if (!(r.bottom > rect.top && r.top < rect.bottom)) { continue; }
+      if (r.right <= rect.right + gap) { continue; } // only controls at or left of us would collide
+      if (r.left >= rect.right + gap - 0.5) { continue; } // already clear
+      candidates.push({ el: el, rect: r });
+    }
+    var outer = candidates.filter(function (c) {
+      for (var k = 0; k < candidates.length; k++) {
+        if (candidates[k].el !== c.el && candidates[k].el.contains && candidates[k].el.contains(c.el)) { return false; }
+      }
+      return true;
+    });
+    outer.sort(function (a, b) { return a.rect.left - b.rect.left; });
+    for (var m = 0; m < outer.length; m++) {
+      var c = outer[m];
+      var currentLeft = c.rect.left + (shiftMemo && shiftMemo.get(c.el) ? shiftMemo.get(c.el).x : 0);
+      var overlap = rect.right + gap - currentLeft;
+      if (overlap <= 0.5) { continue; }
+      shiftControl(c.el, overlap);
+    }
+  }
+
+  function removeChevron() {
+    var existing = document.querySelectorAll('[' + CHEVRON_ATTR + '="1"]');
+    for (var i = 0; i < existing.length; i++) {
+      try { existing[i].parentNode.removeChild(existing[i]); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function ensureChevron() {
+    if (state.active) {
+      removeChevron();
+      return;
+    }
+    if (!onWatchPage()) {
+      removeChevron();
+      return;
+    }
+    var player = getMainPlayer();
+    if (!player) { return; }
+    ensureStyle();
+
+    var button = chevronButton(player);
+    var anchor = findTopLeftAnchor(player);
+    if (!button) {
+      button = createChevron(!anchor);
+      if (anchor && anchor.parentNode && typeof anchor.parentNode.insertBefore === 'function') {
+        try {
+          anchor.parentNode.insertBefore(button, anchor);
+        } catch (e) {
+          button.className += ' onlyu-miniplayer-chevron-overlay';
+          player.appendChild(button);
+        }
+      } else if (anchor && anchor.parentNode) {
+        // Fixture / exotic DOM without insertBefore: append to the row, which is still in the
+        // top row rather than the player root.
+        button.className += ' onlyu-miniplayer-chevron-overlay';
+        anchor.parentNode.appendChild(button);
+      } else {
+        button.className += ' onlyu-miniplayer-chevron-overlay';
+        try { player.appendChild(button); } catch (e) { return; }
+      }
+    }
+    try { layoutChevron(button); } catch (e) { /* ignore */ }
+    schedule(function () { try { layoutChevron(button); } catch (e) { /* ignore */ } }, 250);
+  }
+
+  // The first control in the player's top bar. YouTube's mobile watch page draws its top
+  // controls (autoplay toggle, CC, gear) as custom elements in a row; the chevron goes before
+  // the first of them, so the row reflows and nothing sits on top of anything else.
+  function findTopLeftAnchor(player) {
+    var scope = player;
+    var all;
+    try { all = scope.querySelectorAll('button, [role="button"], [class*="autonav"], [class*="autoplay"], yt-button-shape, label'); } catch (e) { all = []; }
+    var best = null;
+    var pr = playerRect(player);
+    if (!pr) { return null; }
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
+      if (!el || el.hasAttribute && el.hasAttribute(CHEVRON_ATTR)) { continue; }
+      if (el.closest && el.closest('[' + CHEVRON_ATTR + '="1"], .onlyu-miniplayer-controls')) { continue; }
+      if (!isVisible(el)) { continue; }
+      var r = chevronRect(el);
+      if (!r || r.width > 160 || r.height > 90) { continue; }
+      // Top band of the player only (top ~40% of the video), and anything that is left of centre.
+      if (r.top > pr.top + Math.min(pr.height * 0.4, 120)) { continue; }
+      if (r.left > pr.left + pr.width * 0.45) { continue; }
+      if (!best || r.left < best.rect.left) { best = { el: el, rect: r }; }
+    }
+    return best ? best.el : null;
   }
 
   function scrollToSaved() {
@@ -244,47 +488,156 @@
   }
 
   // ===========================================================================
-  // Fallback controls (only when YouTube's own miniplayer UI is missing)
+  // In-card controls (app style: big round play/pause and close over the video)
   // ===========================================================================
 
-  function removeFallback() {
-    var existing = document.querySelectorAll('.onlyu-miniplayer-fallback');
+  function createPlayIcon(playing) {
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', '22');
+    svg.setAttribute('height', '22');
+    svg.setAttribute('aria-hidden', 'true');
+    if (playing) {
+      var a = document.createElementNS(ns, 'rect');
+      a.setAttribute('x', '6.5'); a.setAttribute('y', '5'); a.setAttribute('width', '3.6'); a.setAttribute('height', '14');
+      a.setAttribute('rx', '1'); a.setAttribute('fill', '#fff');
+      var b = document.createElementNS(ns, 'rect');
+      b.setAttribute('x', '13.9'); b.setAttribute('y', '5'); b.setAttribute('width', '3.6'); b.setAttribute('height', '14');
+      b.setAttribute('rx', '1'); b.setAttribute('fill', '#fff');
+      svg.appendChild(a); svg.appendChild(b);
+    } else {
+      var tri = document.createElementNS(ns, 'path');
+      tri.setAttribute('d', 'M8 5.2v13.6L19 12z');
+      tri.setAttribute('fill', '#fff');
+      svg.appendChild(tri);
+    }
+    return svg;
+  }
+
+  function createCloseIcon() {
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', '22');
+    svg.setAttribute('height', '22');
+    svg.setAttribute('aria-hidden', 'true');
+    var path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', 'M6.5 6.5l11 11M17.5 6.5l-11 11');
+    path.setAttribute('stroke', '#fff');
+    path.setAttribute('stroke-width', '2.2');
+    path.setAttribute('stroke-linecap', 'round');
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function cardPlaying() {
+    var video = getMainVideo(getMainPlayer());
+    return !!(video && !video.paused && !video.ended);
+  }
+
+  function toggleCardPlayback(event) {
+    if (event) { event.stopPropagation(); event.preventDefault(); }
+    var player = getMainPlayer();
+    var video = getMainVideo(player);
+    if (!video && !player) { return; }
+    if (cardPlaying()) {
+      try { if (player && typeof player.pauseVideo === 'function') { player.pauseVideo(); } } catch (e) {}
+      try { if (video && video.pause) { video.pause(); } } catch (e) {}
+    } else {
+      try { if (player && typeof player.playVideo === 'function') { player.playVideo(); } } catch (e) {}
+      try { if (video && video.play) { video.play(); } } catch (e) {}
+    }
+    schedule(function () { updateCardControls(); }, 80);
+    schedule(function () { updateCardControls(); }, 400);
+  }
+
+  // Last rendered glyph state: 'true' = showing the pause icon (video playing), 'false' = play icon.
+  var pauseGlyphState = null;
+
+  function updateCardControls() {
+    var wrap = document.querySelector('.' + CARD_CONTROLS_CLASS);
+    if (!wrap) { return; }
+    var button = wrap.querySelector('button.onlyu-mini-pause');
+    if (!button) { return; }
+    var playing = cardPlaying();
+    var want = playing ? 'true' : 'false';
+    // data-playing tracks the last rendered glyph: 'true' means the pause glyph is showing.
+    if (pauseGlyphState === want) { return; }
+    pauseGlyphState = want;
+    button.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    button.setAttribute('title', playing ? 'Pause' : 'Play');
+    try {
+      while (button.firstChild) { button.removeChild(button.firstChild); }
+      button.appendChild(createPlayIcon(playing));
+    } catch (e) { /* ignore */ }
+  }
+
+  function removeCardControls() {
+    var existing = document.querySelectorAll('.' + CARD_CONTROLS_CLASS + ', .' + CARD_TOUCH_CLASS);
     for (var i = 0; i < existing.length; i++) {
       try { existing[i].parentNode.removeChild(existing[i]); } catch (e) { /* ignore */ }
     }
   }
 
-  function ensureFallback(player) {
+  // Only used when YouTube renders no `ytp-miniplayer-ui` (the mobile web player has no
+  // `setMinimized`, so that is the case today). The card keeps app-style controls: pause/play
+  // and close over the video, tap anywhere else to expand.
+  function ensureCardControls(player) {
     if (!state.active || !player || !document.documentElement.classList.contains(HTML_CLASS)) { return; }
     if (player.querySelector(MINI_UI_SELECTOR)) {
-      removeFallback();
+      removeCardControls();
       return;
     }
-    if (!player.querySelector('.onlyu-miniplayer-fallback')) {
+    if (player.querySelector('.' + CARD_CONTROLS_CLASS)) {
+      updateCardControls();
+      return;
+    }
+    try {
+      var touch = document.createElement('div');
+      touch.className = CARD_TOUCH_CLASS;
+      touch.setAttribute('aria-hidden', 'true');
+      touch.addEventListener('click', function (event) {
+        event.stopPropagation();
+        expand('card-tap');
+      }, true);
+      player.appendChild(touch);
+
       var wrap = document.createElement('div');
-      wrap.className = 'onlyu-miniplayer-fallback';
+      wrap.className = CARD_CONTROLS_CLASS;
+      var pause = document.createElement('button');
+      pause.type = 'button';
+      pause.className = 'onlyu-mini-pause';
+      pause.setAttribute('aria-label', 'Pause');
+      pause.appendChild(createPlayIcon(true));
+      pauseGlyphState = 'true';
+      pause.addEventListener('click', toggleCardPlayback, true);
       var close = document.createElement('button');
       close.type = 'button';
+      close.className = 'onlyu-mini-close';
       close.setAttribute('aria-label', 'Close');
-      close.textContent = '\u2715';
+      close.appendChild(createCloseIcon());
       close.addEventListener('click', function (event) {
         event.stopPropagation();
         event.preventDefault();
-        closeMiniplayer('fallback-close');
+        closeMiniplayer('card-close');
       }, true);
-      var expand = document.createElement('button');
-      expand.type = 'button';
-      expand.setAttribute('aria-label', 'Expand');
-      expand.textContent = '\u2921';
-      expand.addEventListener('click', function (event) {
-        event.stopPropagation();
-        event.preventDefault();
-        expand('fallback-expand');
-      }, true);
+      wrap.appendChild(pause);
       wrap.appendChild(close);
-      wrap.appendChild(expand);
+      // Also keep the card's play/pause glyph in sync with taps on the video itself.
+      var video = getMainVideo(player);
+      if (video && !player.__onlyuMiniVideoBound) {
+        player.__onlyuMiniVideoBound = true;
+        var sync = function () { if (state.active) { schedule(updateCardControls, 60); } };
+        try {
+          video.addEventListener('play', sync);
+          video.addEventListener('pause', sync);
+          video.addEventListener('ended', sync);
+        } catch (e) { /* ignore */ }
+      }
       player.appendChild(wrap);
-    }
+      updateCardControls();
+    } catch (e) { /* ignore */ }
   }
 
   // ===========================================================================
@@ -319,7 +672,8 @@
   /**
    * The native gesture asks whether a swipe starting at a point can become a miniplayer.
    * Read-only: reports whether this is a watch page with a playing, on-screen main video and
-   * whether the touch landed on it (used as a hint, never a hard requirement).
+   * whether the touch landed on that video. A swipe must start on the video: swiping down over
+   * the comments or description keeps scrolling the page.
    */
   function canStartAt(x, y) {
     if (state.active) { return { ok: false, reason: 'already-active' }; }
@@ -331,17 +685,25 @@
     if (!rect) { return { ok: false, reason: 'player-hidden' }; }
     var inside = false;
     if (typeof x === 'number' && typeof y === 'number') {
-      inside = x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+      inside = x >= rect.left - VIDEO_INSET && x <= rect.right + VIDEO_INSET &&
+        y >= rect.top - VIDEO_INSET && y <= rect.bottom + VIDEO_INSET;
     }
-    return {
-      ok: true,
-      onVideo: inside,
+    var base = {
       playing: true,
+      onVideo: inside,
       videoId: currentVideoId(),
       top: Math.round(rect.top),
+      bottom: Math.round(rect.bottom),
       height: Math.round(rect.height),
       pageY: rect.top + (window.scrollY || 0)
     };
+    if (!inside) {
+      base.ok = false;
+      base.reason = 'outside-video';
+      return base;
+    }
+    base.ok = true;
+    return base;
   }
 
   /**
@@ -387,11 +749,13 @@
     state.videoId = currentVideoId();
     state.watchHref = currentSearch();
     ensureStyle();
+    removeChevron();
     document.documentElement.classList.add(HTML_CLASS);
     var minimized = setMinimized(player, true);
     setActiveMiniplayer(player, true);
-    schedule(function () { scrollToSaved(); ensureFallback(player); }, 16);
-    schedule(function () { scrollToSaved(); ensureFallback(getMainPlayer()); }, 120);
+    schedule(function () { scrollToSaved(); ensureCardControls(player); }, 16);
+    schedule(function () { scrollToSaved(); ensureCardControls(getMainPlayer()); }, 120);
+    bindPlayerControls(player);
     post({ type: 'miniplayer', state: 'active' });
     log('info', 'entered miniplayer' + (minimized ? '' : ' (setMinimized unavailable)') +
       ' video=' + String(state.videoId || '-'));
@@ -402,6 +766,22 @@
   function enter(x, y) {
     var prepared = prepare(x, y);
     if (!prepared.ok) { return prepared; }
+    return commit();
+  }
+
+  /**
+   * Enter without a touch point: used by the in-player chevron, which sits on the player by
+   * construction. Same checks as `canStartAt` except the "on the video" position test.
+   */
+  function enterTouch() {
+    if (state.active) { return { ok: false, reason: 'already-active' }; }
+    var player = getMainPlayer();
+    var video = getMainVideo(player);
+    if (!player) { return { ok: false, reason: 'no-player' }; }
+    if (!isPlaying(player, video)) { return { ok: false, reason: 'not-playing' }; }
+    state.preparedAt = Date.now();
+    state.scrollY = window.scrollY || 0;
+    try { document.body.style.overflow = 'hidden'; } catch (e) { /* ignore */ }
     return commit();
   }
 
@@ -421,7 +801,7 @@
     state.enterTimer = null;
     if (state.kickTimer) { clearTimeout(state.kickTimer); state.kickTimer = null; }
     try { document.documentElement.classList.remove(HTML_CLASS); } catch (e) { /* ignore */ }
-    removeFallback();
+    removeCardControls();
     try { document.body.style.overflow = ''; } catch (e) { /* ignore */ }
     if (player) {
       setMinimized(player, false);
@@ -433,6 +813,7 @@
     if (wasActive) {
       post({ type: 'miniplayer', state: 'closed' });
       log('info', 'closed miniplayer video=' + String(state.videoId || '-'));
+      schedule(ensureChevron, 60);
     }
     return true;
   }
@@ -526,7 +907,7 @@
             if (state.active && !isMinimized(getMainPlayer())) {
               state.active = false;
               document.documentElement.classList.remove(HTML_CLASS);
-              removeFallback();
+              removeCardControls();
               post({ type: 'miniplayer', state: 'closed' });
               log('info', 'player left minimized state; closing card');
             }
@@ -561,10 +942,14 @@
     if (href === lastWatchHref) { return; }
     var previous = lastWatchHref;
     lastWatchHref = href;
-    if (!state.active) { return; }
+    if (!state.active) {
+      schedule(ensureChevron, 60);
+      return;
+    }
     if (onWatchPage() && previous) {
       // The user opened another watch page: the card no longer makes sense there, restore it.
       exit({ focus: true });
+      schedule(ensureChevron, 60);
       return;
     }
     // Moving between non-watch pages: re-apply the fixed card after YouTube re-renders.
@@ -594,34 +979,56 @@
     }
     bindPlayerControls(player);
     bindPlayerApiHooks(player);
-    ensureFallback(player);
+    ensureCardControls(player);
+    updateCardControls();
   }
+
+  var lastChevronPass = 0;
 
   function installObservers() {
     try {
-      document.addEventListener('yt-navigate-finish', checkNavigation, true);
+      document.addEventListener('yt-navigate-finish', function () {
+        checkNavigation();
+        ensureChevron();
+      }, true);
       document.addEventListener('yt-navigate-start', function () {
         if (state.active) { schedule(checkNavigation, 0); }
+        schedule(ensureChevron, 200);
       }, true);
-      window.addEventListener('popstate', function () { schedule(checkNavigation, 0); }, true);
+      window.addEventListener('popstate', function () {
+        schedule(checkNavigation, 0);
+        schedule(ensureChevron, 200);
+      }, true);
     } catch (e) { /* ignore */ }
     try {
       var observer = new MutationObserver(function () {
-        if (!state.active) { return; }
-        if (!document.getElementById(PLAYER_CONTAINER_ID)) {
-          exit();
+        if (state.active) {
+          if (!document.getElementById(PLAYER_CONTAINER_ID)) {
+            exit();
+            return;
+          }
+          applyCard();
           return;
         }
-        applyCard();
+        // Watch pages: put the chevron back after YouTube re-renders the player (new video,
+        // controls redrawn, SPA navigation). Debounced so scrolling playback is not disturbed.
+        var now = Date.now();
+        if (now - lastChevronPass < 600) { return; }
+        lastChevronPass = now;
+        schedule(ensureChevron, 250);
       });
       observer.observe(document.documentElement, { childList: true, subtree: true });
     } catch (e) { /* ignore */ }
     // A slow sweep catches layout writes (inline styles, class changes) the observer misses.
     try {
       setInterval(function () {
-        if (!state.active) { return; }
+        if (!state.active) {
+          ensureChevron();
+          return;
+        }
         checkNavigation();
         applyCard();
+        updateCardControls();
       }, 700);
     } catch (e) { /* ignore */ }
   }
@@ -657,6 +1064,7 @@
     installObservers();
     bindPlayerApiHooks(getMainPlayer());
     bindPlayerControls(getMainPlayer());
+    ensureChevron();
   } catch (e) {
     log('warn', 'miniplayer setup failed: ' + e);
   }
