@@ -444,13 +444,167 @@ The mobile web client does **not** mount `ytd-miniplayer`, but it does give the 
 body-level container (`#player-container-id.sticky-player`), so Onlyu builds the card itself on
 top of WebKit's minimized player.
 
-**Status (v0.4.1, app v0.9.4):** the **chevron button is the only entry point** (the swipe
+**Status (v0.6.0, app v0.9.9, Stage 2 dual-webview shell — ✅ confirmed on device 2026-12-20, build 32):** the **chevron button is the only entry point** (the swipe
 and its native recognizer are removed). The chevron joins the top-controls portal from
 fullscreen.js v0.2.6 (`user scripts §3.9`); the portal lookup accepts it under the player
-container / overlay too. Verified by `scripts/tests/miniplayer.test.mjs`
-(`scripts/test-scripts.sh`) and **confirmed on device (build 27, 2026-12-20)**: tapping the chevron
-opens the card without showing the scrub bar; CC / settings / autoplay / PiP each run their own
-action.
+container / overlay too. Confirmed on device for v0.4.1 (build 27, 2026-12-20): tapping the
+chevron opens the card without showing the scrub bar; CC / settings / autoplay / PiP each run
+their own action. v0.5.3 (build 31) is harness-verified and awaits device confirmation.
+
+### 6.0 Changes in v0.6.0 (build 32) — Stage 2 dual-webview miniplayer ✅ confirmed on device
+
+**Confirmed on device (build 32, 2026-12-20):** the user reported the full flow works perfectly — home stays intact behind the video, chevron shrinks the watch web view into the card, tapping the card expands the same player in place, close/back returns to home unchanged. Observed log path: `browse tap → openWatch <id>`, `open <id> (browse-tap)`, `card active`, `miniplayer card frame WxH`, `card closed (expand)`, `expanded watch view (miniplayer-expand)`.
+
+Build 31 logs proved single-webview return-to-home destroys the player: on `history.back()` to
+home YouTube removes the watch `#movie_player` (`card player node replaced and tracked player
+gone`) and the adopted home player is a 0-height preview box that later plays another video.
+Stage 2 therefore stops navigating the watch page at all:
+
+- **Browse web view** stays on home/browse. `watch-router.js` (new, top frame) intercepts taps on
+  `/watch` anchors in capture phase and posts `openWatch`; native opens the **watch web view**
+  full-screen over it. Browse DOM/scroll never change.
+- **Watch web view** is created on demand with `/watch?v=<id>` (role bootstrap
+  `window.__onlyuRole = "watch"`). Same scripts/configuration, shared cookies.
+- **Miniplayer = native frame resize.** `miniplayer.js` v0.6.0 `enter()` only adds
+  `html.onlyu-miniplayer` and posts `{type:"miniplayer", state:"active"}`. Native animates the
+  watch web view frame from full-screen to the card frame (bottom-right, `min(58vw,300px)` at
+  16:9, landscape `min(34vw,280px)`, right max(12,safe), bottom 64+safe, corner radius 12).
+  Card CSS now fills the card-sized viewport: container fixed inset 0 at `100vw x 100vh`, player
+  absolute 0 0 at 100% x 100%; visibility forced as in v0.5.3. The watch page and `<video>` are
+  the same DOM — playback never stops and the home page underneath was never touched.
+- **Tap card → in-place expand.** `expand()` exits card mode and posts closed with
+  `action:"expand"`; native grows the same watch web view back to full-screen (no navigation,
+  no re-buffer; watch page scroll/layout intact). Close posts `action:"close"`; native stops
+  playback and removes the watch web view, revealing the untouched browse page (same scroll).
+- **Watch back/home links:** watch-router.js swallows the watch page's Back control and Home/logo
+  link and posts `watchExit`; native dismisses the watch web view. Native left-edge pan also
+  dismisses, and a history back/forward leaving `/watch` is cancelled and dismissed.
+- **Route changes inside the watch view** (auto-advance/next/related) keep the card active and
+  update `state.videoId`; the previous "watch navigation closes the card" rule is gone.
+- Stage 1 return helpers (`returnToBrowse`, in-app Home click, scroll restore, route expansion)
+  are no longer called and can be removed in the Phase 6 cleanup; `card home:` diagnostics only
+  apply if the card is ever active off-watch.
+- Harness: `miniplayer.test.mjs` updated for Stage 2 (no navigation on enter/expand, native
+  expand/close actions, auto-advance keeps card, viewport-filling CSS); new
+  `watch-router.test.mjs` (browse openWatch interception, watch back/home → watchExit, off-host).
+
+### 6.0 Changes in v0.5.3 (build 31) — card visible on home, tracked player, home diagnostics
+
+Build 30 device logs: `history.back()` returned home in-app (`returned to browse /`, card active,
+no reload), then `card video changed uRXy… → DiV…` one second later and the card was not visible
+on home. The card CSS never forced `display`/`visibility`/`opacity`, so YouTube hiding the sticky
+player container on browse pages made it invisible. The video-id change suggests the home feed's
+inline preview player was being picked up by `getMainPlayer()`.
+
+- **Forced visibility.** Card CSS adds `display: block !important; visibility: visible !important;
+  opacity: 1 !important; pointer-events: auto !important` to the container; `display: block /
+  visibility: visible / opacity: 1` to `#movie_player` and to its `<video>`. `applyCard()` also
+  re-asserts the same inline `!important` properties on the container, player and tracked video
+  (`forceCardVisible`) on every sweep/mutation so YouTube re-renders cannot hide them.
+- **Tracked card nodes.** `enter()` snapshots `state.cardContainer` / `state.cardPlayer` /
+  `state.cardVideo`. `applyCard()` keeps using those nodes while they are still in the document
+  and logs `card player node replaced in DOM; keeping the tracked player (current=<el> video=…)`
+  (same for the container) once; if the tracked node is gone it adopts the current one with a
+  warning. `exit()` un-minimizes the tracked player. Video-id changes are read from the tracked
+  player and log `src=<currentSrc>`, so a feed preview player cannot hijack the card's video.
+- **Home diagnostics.** While active on a browse page, once per 2 s: `card home: display=… vis=…
+  op=… rect=x,y wxh player=SAME|REPLACED mainPlayer=tracked|other containerInDoc=… sticky=1
+  htmlClass=1 minimized=1 video=<id> id=<expanded id> paused=0|1 hit=<elementFromPoint>`. Logged
+  immediately on landing (throttle reset).
+- Harness: §33–35 added (forced CSS, inline visibility + home log on landing, preview player
+  cannot hijack tracked player/video id). Fixture selector support for tag-only and `[attr]`
+  queries; pure-tag matches fixed.
+
+### 6.0 Changes in v0.5.2 (build 30) — stale route tracking & Home control fallback
+
+Build 29 device logs: `no in-app home link found, staying on watch (enter)` (no navigation) then
+`nav / → /watch?v=… (watch depth 1) active=1 expanding=0` → `card closed` one second later.
+Cause: route changes were only checked while the card was active (the inactive 700 ms sweep
+skipped `checkNavigation`), so the home→watch transition was first seen after entering and
+mistaken for "opened another video"; also `yt-navigate-finish` didn't reach the document listener.
+
+- **Route tracking always on:** the 700 ms sweep calls `checkNavigation()` on every tick
+  (inactive too), and `yt-navigate-finish`/`yt-navigate-start` listeners are registered on
+  **window and document**, so `lastWatchHref`, `watchDepth` and `browseMemo` are current before
+  minimizing. `nav …` debug logs now also appear while browsing.
+- **No false close:** in the watch branch, when active and not expanding, a transition for the
+  same watch page the card was entered on (`state.returnTo` pending and `href ===
+  state.watchHref`) re-applies the card (`schedule(applyCard, 60)`) instead of `exit()`.
+- **History first, including home:** `returnToBrowse()` uses `history.back()` whenever
+  `fromHistory` is true (build 29's log proves `watch depth 1` for home→watch); after 500 ms
+  without leaving watch it falls back to the matching in-app link or the in-app Home link.
+  Deep links (no history target) go straight to the in-app link.
+- **Finds the real mobile Home control:** `clickInAppLink('/')` now also scans
+  `ytm-pivot-bar-item-renderer`, `ytm-pivot-bar-renderer [role="tab"]`, `[title="Home"]`,
+  `[aria-label="Home"]`, header/logo links and `[role="tab"]`, resolves a label/icon to its
+  enclosing control (`a, [role=tab], button, ytm-pivot-bar-item-renderer`), and clicks with
+  `el.click()` or a dispatched `MouseEvent`. When nothing matches it logs diagnostics:
+  `no in-app home link: anchors=N homeAnchors=N pivot=yes|no pivotVisible=yes|no hrefs=…`.
+  Successful clicks log `in-app link clicked: <tag.class[title]> → /`.
+- Harness: §19/21/22 updated to `history.back` for home (one step back), §29–32 added (delayed
+  home→watch discovery keeps card, window-only nav event tracked before minimize, pivot-bar Home
+  element clicked for deep links, no-match diagnostics detail).
+
+### 6.0 Changes in v0.5.1 (build 29) — fix hard reload on minimize
+
+Build 28 device logs showed `returning to browse / scroll=0 via spa-nav (enter)` followed by
+`Page loads finished: 1` → a new document load: the synthetic body-level anchor to `/` is **not**
+handled by YouTube's router as an SPA link from a watch page, so WebKit hard-loaded home and the
+player/card died. Also `watchDepth` was not 1 (extra URL changes on the watch page), so the home
+path took `spa-nav` rather than history.
+
+- **Home `/` now clicks YouTube's own in-app Home link** (`a[href="/"]`, preferring
+  `ytm-pivot-bar-renderer` / `ytm-pivot-bar-item-renderer` / header logo, visible, inside
+  `ytm-app`, excluding Onlyu controls) via `clickInAppLink('/')`. The element lives inside the
+  app, so YouTube's router runs the same SPA path as a user tap — the body-level player
+  survives and the card stays. This is the path confirmed alive in v0.9.4 by tapping the Home
+  tab with the card up. Log: `returning to browse / scroll=<y> via in-app home link (<source>)`.
+- **Other browse targets** (`/results?…`, channel): if the watch page was one step from them
+  (`fromHistory`), `history.back()` (popstate → YouTube router), with a 500 ms fallback to the
+  in-app Home link if the URL did not change. With no reliable history step: matching in-app
+  link if one exists, else the in-app Home link, else **stay on watch** (never a body anchor).
+- **No synthetic anchor for browse returns.** `navigateSpa()` remains only for `expand()`
+  (`/watch` anchors are handled as SPA by YouTube's router).
+- **Reload detection:** `sessionStorage['onlyu-mini-active']` is written when the card opens
+  and cleared on landing/exit. If the script installs again while the marker is fresh (<60 s),
+  it logs `page reloaded while miniplayer was active (card lost); <url> video=<id>` — visible in
+  Diagnostics immediately.
+- **Navigation diagnostics:** `checkNavigation` logs every URL transition at debug:
+  `nav <prev> → <href> (watch depth N|browse) active=… expanding=…`.
+- Harness: §19/20 updated (Home link clicked, no anchors, no history.back for home), §25–28
+  added (non-home history.back, fallback to Home link, no-link stays on watch, reload marker).
+
+### 6.0 Changes in v0.5.0 (build 28) — Stage 1: return to browse, wider card, smooth expand
+
+- **Wider card:** `width: min(58vw, 300px)`, `max-width: 58vw` (landscape `min(34vw, 280px)`),
+  still 16:9, bottom-right above the tab bar.
+- **Minimize returns to the browse page.** While a non-watch page is showing, `miniplayer.js`
+  remembers `browseMemo = { href, scrollY }` (updated on `yt-navigate-finish` and passive
+  `scroll`) and counts consecutive watch pages since the last browse page (`watchDepth`). On
+  `enter()` / the chevron, `returnToBrowse()` sends the user back behind the card:
+  - `watchDepth === 1` (video opened from that browse page) → `history.back()`, which keeps the
+    history stack clean; if the URL has not changed after 500 ms it falls back to an SPA anchor
+    navigation to the remembered href.
+  - Otherwise (deep link, watch chain, no memo) → SPA anchor navigation to the remembered
+    browse href, or `/` (home) when there is none.
+  The body-level `#player-container-id` survives the SPA navigation, so playback is untouched
+  and the card class keeps the player pinned. Logs: `returning to browse <href> scroll=<y> via
+  history.back|spa-nav`, then `returned to browse <href> (restoring scroll <y>)`.
+- **Scroll restore.** When the browse page lands with the card up, `scheduleScrollRestore`
+  calls `window.scrollTo(0, y)` up to five times over ~1.2 s (YouTube re-renders the feed after
+  navigation); any touch/wheel cancels it immediately so it never fights the user.
+- **Smooth expand.** Tapping the card from a browse page no longer exits before navigating.
+  `expand()` sets `state.expanding`, keeps the card and playback going, and SPA-navigates to
+  `/watch?v=<id>`; `checkNavigation()` calls `finishExpand()` on `yt-navigate-finish` for that
+  video, dropping the card class so the same player simply expands into the watch layout (no
+  re-buffer, no unpin flicker). A 1.8 s fallback closes the card if navigation never lands.
+  Same-watch-page expand still exits in place.
+- **Expanding the right video.** `applyCard()` refreshes `state.videoId` whenever the video in
+  the card changes (auto-advance / next), and `expand()` prefers `currentVideoId()`.
+- `state()` diagnostics add `returnTo`, `expanding`, `watchDepth`, `browse`, `restoredScroll`.
+- Harness (`miniplayer.test.mjs` §18–24): wider CSS, home-opened minimize → `history.back` +
+  scroll restore, deep-link minimize → `/`, expand keeps the card until landing, 1.8 s
+  fallback, auto-advanced video is expanded, opening another video still closes the card.
 
 ### 6.0 Changes in v0.4.1 (build 27)
 
@@ -503,7 +657,7 @@ action.
 | `cancel()` | Unfreezes scrolling and restores the offset (a swipe that turned out not to be a miniplayer) |
 | `enter(x, y)` | `prepare` + `commit` in one call (diagnostics, tests, shortcuts) |
 | `exit({focus})` | Removes the card class and fallback controls, `setMinimized(false)`, unfreezes scrolling, posts `{ state: "closed" }` |
-| `expand()` | Restores the watch layout in place when the page still shows the playing video, otherwise closes the card and SPA-navigates to `/watch?v=<videoId>` |
+| `expand(source)` | Restores the watch layout in place when the page still shows the playing video; otherwise keeps the card up while SPA-navigating to `/watch?v=<currentVideoId>` and exits on `yt-navigate-finish` (1.8 s fallback closes the card) |
 | `isActive()` / `state()` | Diagnostics |
 
 ### 6.2 Card layout (CSS, `!important` on every positioning property)
@@ -514,10 +668,11 @@ scrolls, so the card rules must win:
 ```css
 html.onlyu-miniplayer #player-container-id {
   position: fixed; right: max(12px, env(safe-area-inset-right));
-  bottom: calc(64px + env(safe-area-inset-bottom)); top: auto; width: min(46vw, 260px);
+  bottom: calc(64px + env(safe-area-inset-bottom)); top: auto; width: min(58vw, 300px);
   height: auto; transform: none; z-index: 2147482000; border-radius: 12px;
   overflow: hidden; box-shadow: 0 8px 28px rgba(0,0,0,.65); background: #000;
 }
+/* landscape: width min(34vw, 280px) */
 html.onlyu-miniplayer #player-container-id #movie_player {
   width: 100%; height: auto; aspect-ratio: 16 / 9; position: relative;
 }
@@ -533,8 +688,15 @@ card is dismissible even when the player's controls are hidden.
   on the document, and a 700 ms sweep re-apply the card after YouTube re-renders. If YouTube
   leaves the minimized state on its own (its `onCloseMiniplayer` path), the card closes with it.
   If the player container disappears entirely, the card closes and logs it.
+- **Minimize returns to browse (v0.5.1):** entering the card from a watch page navigates back
+  to the browse page the video was opened from (home, search, channel, …), or `/` when there
+  is none — home through YouTube's own in-app Home link, other pages through `history.back()`
+  when one step back. The player container survives the SPA navigation and playback continues.
+  Scroll is restored after the browse page renders; if no SPA-safe route exists the card stays
+  on the watch page and a warning is logged.
 - **Opening another video:** a SPA navigation to a watch page while the card is up closes the
-  card and restores the normal watch layout.
+  card and restores the normal watch layout (except the card's own expand navigation, which
+  keeps the card until the watch page lands).
 - **Close control:** `.ytp-miniplayer-close-button` / `.ytp-gated-actions-overlay-miniplayer-close-button`
   stops playback and closes the card (as in the YouTube app).
 - **Expand control:** `.ytp-miniplayer-expand-watch-page-button` calls `expand()`.
@@ -572,3 +734,24 @@ the card following YouTube's own minimized state, and expand navigating back to 
 ## 7. Version tracking
 
 Each module keeps `var VERSION = "x.y.z"` and posts `scriptInstalled`. Bump the version whenever behaviour changes, and record the matching app build in the diagnostics screen. When YouTube changes something, the diagnostics screen should make it obvious which module is stale (e.g. `adblock` installed but `pruned` counter not rising).
+
+
+---
+
+## 8. `watch-router.js` — injected at document end, top YouTube frame only ✅ confirmed on device (build 32)
+
+Stage 2 router between the two web views. Reads `window.__onlyuRole` (injected at document
+start by `WebViewConfigurationBuilder`, "browse" or "watch"; falls back to URL path if absent).
+
+- **Browse role:** capture-phase `click` on any `a[href]` whose resolved URL is same-host
+  `/watch` with a `v` id → `preventDefault` + `stopPropagation` + `stopImmediatePropagation`
+  and post `{ type: "openWatch", videoId, href }`. Browse never navigates; log
+  `browse tap → openWatch <id>`. Non-watch links pass through untouched.
+- **Watch role:** walks the click target ancestors for a back control (any element whose
+  `aria-label`/`title` is exactly Back / Go back / Navigate back, or a button/anchor/yt-button-
+  shape/role=button whose class matches `back[-_](button|icon|arrow)`), and for a Home/logo
+  anchor whose pathname is `/` (no `v` param). Either is swallowed and posts
+  `{ type: "watchExit" }` (`watch back → watchExit` / `watch home link → watchExit`). `/watch`
+  links inside the watch view are left to YouTube's SPA.
+- Off-host and sub-frames post only `scriptInstalled` (`watch-router v0.1.0`).
+- Harness: `node scripts/tests/watch-router.test.mjs Onlyu/Scripts/watch-router.js`.

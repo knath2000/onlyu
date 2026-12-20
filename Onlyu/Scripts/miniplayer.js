@@ -30,6 +30,66 @@
 //     `ytp-miniplayer-ui`; the card therefore carries its own app-style controls: large round
 //     pause/play and close buttons over the video (as in the YouTube app) and tap-to-expand.
 //     Playback state is tracked so the button glyph flips.
+// v0.6.0 (app v0.9.9, Stage 2 dual-webview shell):
+//   - The watch page lives in its own WKWebView; miniplayer = that web view resized by Swift
+//     to the card frame (no navigation at all). All Stage 1 route-return code (history.back,
+//     in-app Home link, scroll restore, expansion navigation) is no longer called.
+//   - CSS card mode fills the card-sized viewport edge to edge (the container is pinned to
+//     100vw x 100vh; Swift applies the corner radius / position).
+//   - enter() posts { type: "miniplayer", state: "active" } → native collapses the watch view.
+//   - expand() posts closed with action "expand" (native grows the watch view back to full
+//     screen; the watch page is still there underneath). closeMiniplayer() posts action "close".
+//   - checkNavigation never closes an active card on watch-page route changes (auto-advance /
+//     next inside the watch web view keeps the card alive and follows the video id).
+// v0.5.3 (app v0.9.8):
+//   - Build 30 logs: history.back returned home in-app and the card stayed active, then
+//     `card video changed uRXy… → DiV…` (home feed preview taking over the main player?) and
+//     the card was not visible on home. The card CSS never forced display/visibility/opacity;
+//     YouTube hides the sticky player container on browse pages.
+//   - Card CSS + applyCard now force display:block / visibility:visible / opacity:1 on the
+//     container, the player and the real video (sheet !important + inline !important fallback).
+//   - enter() snapshots the container / player / video nodes; applyCard keeps using those
+//     tracked nodes while they are still in the document and logs when YouTube replaces them,
+//     so a feed preview player cannot hijack the card. Video-id changes log currentSrc.
+//   - While the card is active on a browse page, a throttled `card home:` diagnostics line
+//     reports computed display/visibility/opacity, rect, tracked-vs-current player, sticky
+//     class, minimized state, video id/paused and elementFromPoint at the card centre.
+// v0.5.2 (app v0.9.7):
+//   - Build 29 logs: `no in-app home link found` (mobile Home control is a pivot-bar custom
+//     element, not a visible a[href="/"]) and then `nav / → /watch … active=1` → `card closed`.
+//     checkNavigation only ran while the card was active, so the home→watch route change was
+//     first noticed after entering and mistaken for "opened another video".
+//   - The 700 ms sweep now runs checkNavigation() on every tick (inactive too), and the
+//     yt-navigate-finish/start listeners are registered on window as well as document, so
+//     lastWatchHref / watchDepth / browseMemo are fresh before the user minimizes.
+//   - A delayed "browse → watch" observation for the same watch page the card was entered on
+//     (state.returnTo pending, href === state.watchHref) re-applies the card instead of exit().
+//   - returnToBrowse prefers history.back() whenever fromHistory is true (including home `/`),
+//     falling back to the in-app link after 500 ms; deep links use the in-app link directly.
+//   - clickInAppLink also scans pivot-bar items / [title="Home"] / [aria-label="Home"] / header
+//     logo controls (not only anchors), dispatches MouseEvent when .click is absent, and logs
+//     why nothing matched (counts, pivot-present/visible, sample hrefs) in diagnostics.
+// v0.5.1 (app v0.9.6):
+//   - Returning to home no longer uses a synthetic body-level anchor to `/` (YouTube did not
+//     treat it as an SPA link, so WebKit hard-loaded the home page and destroyed the card).
+//     Home now clicks YouTube's own visible in-app Home link (pivot bar / header logo), which
+//     the router handles exactly like a user tap; non-home browse pages use history.back()
+//     when the watch page was one step from them, with the in-app Home link as fallback.
+//   - A sessionStorage marker detects and logs a document reload during an active card
+//     (`page reloaded while miniplayer was active`) so device diagnostics show it immediately.
+//   - Every checkNavigation URL transition is logged at debug level.
+// v0.5.0 (app v0.9.5):
+//   - Card widened to min(58vw, 300px) (landscape: min(34vw, 280px)).
+//   - Minimizing returns to the browse page the video was opened from (remembered href +
+//     scrollY), via history.back() when the watch page was pushed from it (single watch step)
+//     and an SPA anchor navigation otherwise; falls back to `/` (home) when there is no browse
+//     history. Playback continues in the body-level player container; scroll is re-applied
+//     after YouTube renders the browse page.
+//   - Expanding from the card on a browse page keeps the card until YouTube's SPA navigation
+//     to the watch page completes, then restores the watch layout in place (no early unpin
+//     flicker); a 1.8 s fallback closes the card if navigation never lands.
+//   - state.videoId follows video changes inside the card (auto-advance / next) so tapping the
+//     card opens the video actually playing.
 // v0.4.1 (app v0.9.4):
 //   - The chevron joins Onlyu's top-controls PORTAL (`[data-onlyu-top-controls]`, installed
 //     by fullscreen.js v0.2.6 as the last child of `.player-controls-content` inside
@@ -48,7 +108,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.1';
+  var VERSION = '0.6.0';
   var SCRIPT = 'miniplayer';
 
   function post(payload) {
@@ -95,9 +155,23 @@
     active: false,
     videoId: null,
     watchHref: null,
+    returnTo: null,     // { href, scrollY, fromHistory } browse page to return to on minimize
+    expanding: false,   // SPA navigation to the watch page is in flight for expand()
+    cardContainer: null, // the #player-container-id node the card owns (snapshotted at enter)
+    cardPlayer: null,    // the #movie_player node the card owns
+    cardVideo: null,     // the <video> playing in the card
     enterTimer: null,
     kickTimer: null,
   };
+  var lastHomeStateLog = 0;
+
+  // Last browse (non-watch) page the user was on and its scroll position. Updated while a
+  // browse page is on screen; survives the watch page being shown, so minimizing can go back.
+  var browseMemo = null;   // { href, scrollY }
+  // Consecutive watch pages visited since the last browse page: 1 means the watch entry was
+  // pushed directly from the remembered browse page, so history.back() returns to it.
+  var watchDepth = 0;
+  var restoreScroll = null; // { y, href, tries }
 
   // ===========================================================================
   // DOM helpers
@@ -209,39 +283,53 @@
     style.textContent = [
       // Keep the page from jumping underneath the pinned card.
       'html.' + HTML_CLASS + ' { scroll-padding-bottom: 0 !important; }',
-      // The card: YouTube's body-level player container, pinned bottom-right. YouTube sets
-      // inline position/top/height/transform on this element as the page scrolls, so every
-      // property that positions it needs !important.
+      // Stage 2 native card: the watch web view itself is resized by Swift to the card frame,
+      // so the page viewport is already card-sized. The player container simply fills it.
+      'html.' + HTML_CLASS + ', html.' + HTML_CLASS + ' body {',
+      '  margin: 0 !important; padding: 0 !important; overflow: hidden !important;',
+      '  width: 100% !important; height: 100% !important; background: #000 !important;',
+      '}',
       'html.' + HTML_CLASS + ' #' + PLAYER_CONTAINER_ID + ' {',
       '  position: fixed !important;',
-      '  left: auto !important;',
-      '  right: max(12px, env(safe-area-inset-right)) !important;',
-      '  bottom: calc(64px + env(safe-area-inset-bottom)) !important;',
-      '  top: auto !important;',
-      '  width: min(46vw, 260px) !important;',
-      '  height: auto !important;',
+      '  left: 0 !important;',
+      '  top: 0 !important;',
+      '  right: auto !important;',
+      '  bottom: auto !important;',
+      '  width: 100vw !important;',
+      '  height: 100vh !important;',
       '  min-width: 0 !important;',
-      '  max-width: 46vw !important;',
+      '  max-width: none !important;',
       '  margin: 0 !important;',
       '  padding: 0 !important;',
       '  transform: none !important;',
       '  z-index: 2147482000 !important;',
-      '  border-radius: 12px !important;',
+      '  border-radius: 0 !important;',
       '  overflow: hidden !important;',
-      '  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.65) !important;',
+      '  box-shadow: none !important;',
       '  background: #000 !important;',
+      '  display: block !important;',
+      '  visibility: visible !important;',
+      '  opacity: 1 !important;',
+      '  pointer-events: auto !important;',
       '  will-change: auto !important;',
-      '  transition: opacity 160ms ease-out, transform 160ms ease-out;',
       '}',
-      // The player fills the card at 16:9 (YouTube keeps sizing it for the watch page).
+      // The player fills the card viewport edge to edge.
       'html.' + HTML_CLASS + ' #' + PLAYER_CONTAINER_ID + ' #movie_player,',
       'html.' + HTML_CLASS + ' #' + PLAYER_CONTAINER_ID + ' .html5-video-player {',
       '  width: 100% !important;',
-      '  height: auto !important;',
-      '  aspect-ratio: 16 / 9 !important;',
-      '  position: relative !important;',
-      '  top: auto !important;',
-      '  left: auto !important;',
+      '  height: 100% !important;',
+      '  aspect-ratio: auto !important;',
+      '  position: absolute !important;',
+      '  top: 0 !important;',
+      '  left: 0 !important;',
+      '  display: block !important;',
+      '  visibility: visible !important;',
+      '  opacity: 1 !important;',
+      '}',
+      'html.' + HTML_CLASS + ' #' + PLAYER_CONTAINER_ID + ' video.html5-main-video,',
+      'html.' + HTML_CLASS + ' #' + PLAYER_CONTAINER_ID + ' video {',
+      '  visibility: visible !important;',
+      '  opacity: 1 !important;',
       '}',
       // YouTube's own miniplayer UI sits inside the card; keep its close/expand reachable.
       'html.' + HTML_CLASS + ' ' + MINI_UI_SELECTOR + ' { z-index: 5 !important; }',
@@ -788,6 +876,389 @@
   }
 
   // ===========================================================================
+  // SPA navigation helpers (return to browse on minimize, expand in place)
+  // ===========================================================================
+
+  function isWatchHref(href) {
+    return WATCH_RE.test(String(href || '').split('?')[0]);
+  }
+
+  // Navigate inside YouTube's SPA with a synthetic anchor (the same mechanism queue-bridge.js
+  // uses). Returns false when there is no anchor click (fixtures / exotic DOMs).
+  function navigateSpa(href, label) {
+    try {
+      var anchor = document.createElement('a');
+      anchor.setAttribute('href', href);
+      anchor.textContent = 'open';
+      anchor.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;';
+      document.body.appendChild(anchor);
+      schedule(function () { try { if (anchor.parentNode) { anchor.parentNode.removeChild(anchor); } } catch (e) { /* ignore */ } }, 1500);
+      if (typeof anchor.click === 'function') {
+        anchor.click();
+        return true;
+      }
+      log('debug', 'spa nav unavailable (' + String(label || '') + ')');
+      return false;
+    } catch (e) {
+      try { location.href = href; return true; } catch (e2) { return false; }
+    }
+  }
+
+  function rememberBrowse() {
+    if (onWatchPage()) { return; }
+    browseMemo = { href: currentSearch(), scrollY: window.scrollY || 0 };
+  }
+
+  // Where minimizing should land: the browse page the watch page was opened from, else home.
+  function chooseReturnTarget() {
+    if (browseMemo && browseMemo.href && !isWatchHref(browseMemo.href)) {
+      return {
+        href: browseMemo.href,
+        scrollY: browseMemo.scrollY || 0,
+        fromHistory: watchDepth === 1,
+      };
+    }
+    return { href: '/', scrollY: 0, fromHistory: false };
+  }
+
+  function scheduleScrollRestore(y, href) {
+    if (!y || y < 1) { restoreScroll = null; return; }
+    restoreScroll = { y: y, href: href, tries: 0 };
+    schedule(attemptScrollRestore, 80);
+  }
+
+  function attemptScrollRestore() {
+    var r = restoreScroll;
+    if (!r) { return; }
+    if (onWatchPage() || currentSearch() !== r.href) { restoreScroll = null; return; }
+    try { window.scrollTo(0, r.y); } catch (e) { /* ignore */ }
+    r.tries += 1;
+    if (r.tries < 5) {
+      schedule(attemptScrollRestore, r.tries === 1 ? 160 : 260);
+    } else {
+      restoreScroll = null;
+    }
+  }
+
+  function clearScrollRestore() {
+    restoreScroll = null;
+  }
+
+  // Normalize a link's href attribute to pathname+search for comparison with currentSearch().
+  function linkTarget(anchor) {
+    try {
+      var raw = String(anchor.getAttribute('href') || '').trim();
+      if (!raw || raw.charAt(0) === '#' || /^javascript:/i.test(raw)) { return null; }
+      var hash = raw.indexOf('#');
+      if (hash >= 0) { raw = raw.slice(0, hash); }
+      if (/^https?:\/\//i.test(raw)) {
+        var url = new URL(raw, location.href);
+        if (url.hostname !== location.hostname) { return null; }
+        return (String(url.pathname || '/') + String(url.search || '')) || '/';
+      }
+      if (raw.charAt(0) !== '/') { return null; }
+      return raw || '/';
+    } catch (e) { return null; }
+  }
+
+  function hrefMatches(target, href) {
+    if (target === href) { return true; }
+    if (href === '/' && target && target.split('?')[0] === '/') { return true; }
+    return false;
+  }
+
+  function describeEl(el) {
+    if (!el) { return '?'; }
+    try {
+      var tag = String(el.tagName || '?').toLowerCase();
+      var cls = String(el.className || '').split(/\s+/).filter(Boolean).slice(0, 2).join('.');
+      var title = el.getAttribute && (el.getAttribute('title') || el.getAttribute('aria-label'));
+      return tag + (cls ? '.' + cls : '') + (title ? '[' + title + ']' : '');
+    } catch (e) { return '?'; }
+  }
+
+  function clickElement(el) {
+    if (!el) { return false; }
+    try {
+      if (typeof el.click === 'function') { el.click(); return true; }
+    } catch (e) { /* fall through to a dispatched click */ }
+    try {
+      if (typeof document.createEvent === 'function') {
+        var ev = document.createEvent('MouseEvents');
+        ev.initEvent('click', true, true);
+        el.dispatchEvent(ev);
+        return true;
+      }
+    } catch (e) { /* ignore */ }
+    try {
+      if (typeof MouseEvent === 'function' && typeof el.dispatchEvent === 'function') {
+        el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+        return true;
+      }
+    } catch (e) { /* ignore */ }
+    return false;
+  }
+
+  function isOnlyuNode(el) {
+    try {
+      if (el.closest && el.closest('[data-onlyu-top-controls="1"], .onlyu-miniplayer-controls, [' + CHEVRON_ATTR + '="1"], .onlyu-pip-button')) { return true; }
+    } catch (e) { /* ignore */ }
+    return false;
+  }
+
+  // Score a candidate in-app control: prefer anchors labelled like tabs/links, inside the
+  // bottom pivot bar / header, inside the app.
+  function scoreInAppCandidate(el, href) {
+    var score = 0;
+    var prefers = href === '/'
+      ? ['ytm-pivot-bar-renderer', 'ytm-pivot-bar-item-renderer', 'ytm-mobile-topbar-renderer', 'ytm-topbar', 'masthead']
+      : [];
+    for (var p = 0; p < prefers.length; p++) {
+      try {
+        if (el.closest && el.closest(prefers[p])) { score += (prefers.length - p) * 2; break; }
+      } catch (e) { /* ignore */ }
+    }
+    try {
+      var cls = String(el.className || '');
+      if (cls.indexOf('yt-simple-endpoint') >= 0) { score += 2; }
+      if (/pivot|tab|logo|topbar|masthead/i.test(cls)) { score += 2; }
+      if (el.closest && el.closest('ytm-app, ytd-app, #app')) { score += 3; }
+      if (el.getAttribute && (el.getAttribute('title') === 'Home' || el.getAttribute('aria-label') === 'Home')) { score += 4; }
+    } catch (e) { /* ignore */ }
+    return score;
+  }
+
+  // Click YouTube's own visible in-app control for `href`. For home that is the bottom
+  // pivot-bar Home tab (often a custom element, not an <a>) or the header logo. The element
+  // lives inside the app, so YouTube's router handles it as an SPA navigation, exactly like a
+  // user tap — never a document load. Returns true if clicked; logs diagnostics if nothing
+  // matched (only for home, the common fallback).
+  function clickInAppLink(href) {
+    var anchors;
+    try { anchors = document.querySelectorAll('a[href]'); } catch (e) { anchors = []; }
+    var best = null;
+    var bestScore = -1;
+    for (var i = 0; i < anchors.length; i++) {
+      var a = anchors[i];
+      if (!a || isOnlyuNode(a)) { continue; }
+      if (!hrefMatches(linkTarget(a), href)) { continue; }
+      if (!isVisible(a)) { continue; }
+      var score = scoreInAppCandidate(a, href);
+      if (score > bestScore) { best = a; bestScore = score; }
+    }
+
+    // Non-anchor controls (home only): pivot-bar tab items, [title="Home"], [aria-label="Home"],
+    // header logo and generic tab controls.
+    if (href === '/') {
+      var controls;
+      try {
+        controls = document.querySelectorAll('ytm-pivot-bar-item-renderer, ytm-pivot-bar-renderer [role="tab"], [title="Home"], [aria-label="Home"], ytm-mobile-topbar-renderer a, #logo a, header a, [role="tab"]');
+      } catch (e) { controls = []; }
+      for (var c = 0; c < controls.length; c++) {
+        var el = controls[c];
+        if (!el || el === best || isOnlyuNode(el)) { continue; }
+        if (!isVisible(el)) { continue; }
+        // Generic [role="tab"] / header links only count when they clearly say Home.
+        var saysHome = false;
+        try {
+          if (linkTarget(el) && hrefMatches(linkTarget(el), '/')) { saysHome = true; }
+          if (el.getAttribute && (el.getAttribute('title') === 'Home' || el.getAttribute('aria-label') === 'Home')) { saysHome = true; }
+          if (el.closest && el.closest('ytm-pivot-bar-renderer, ytm-pivot-bar-item-renderer')) { saysHome = true; }
+        } catch (e) { /* ignore */ }
+        if (!saysHome) { continue; }
+        // Click the actual control (anchor / tab / pivot item), not a label or icon inside it.
+        var clickTarget = el;
+        try {
+          if (el.closest) {
+            clickTarget = el.closest('a, [role="tab"], button, ytm-pivot-bar-item-renderer') || el;
+          }
+        } catch (e4) { clickTarget = el; }
+        var s = scoreInAppCandidate(clickTarget, '/');
+        if (typeof clickTarget.click !== 'function' && typeof clickTarget.dispatchEvent !== 'function') { continue; }
+        if (s >= bestScore) { best = clickTarget; bestScore = s; }
+      }
+    }
+
+    if (best) {
+      if (clickElement(best)) {
+        log('debug', 'in-app link clicked: ' + describeEl(best) + ' → ' + href);
+        return true;
+      }
+      log('warn', 'in-app link found but not clickable: ' + describeEl(best));
+    }
+
+    if (href === '/') {
+      // Diagnostics for the next attempt: what does the page actually offer?
+      var homeHrefs = 0;
+      var sample = [];
+      for (var k = 0; k < anchors.length && sample.length < 6; k++) {
+        try {
+          var t = linkTarget(anchors[k]);
+          if (t) { if (hrefMatches(t, '/')) { homeHrefs += 1; } sample.push(t); }
+        } catch (e2) { /* ignore */ }
+      }
+      var pivot = null;
+      var pivotVisible = false;
+      try {
+        pivot = document.querySelector('ytm-pivot-bar-renderer, ytm-pivot-bar-item-renderer');
+        if (pivot) { pivotVisible = isVisible(pivot); }
+      } catch (e3) { /* ignore */ }
+      log('debug', 'no in-app home link: anchors=' + anchors.length + ' homeAnchors=' + homeHrefs +
+        ' pivot=' + (pivot ? 'yes' : 'no') + ' pivotVisible=' + (pivotVisible ? 'yes' : 'no') +
+        ' hrefs=' + sample.join(','));
+    }
+    return false;
+  }
+
+  function markCardPendingReload() {
+    try { window.sessionStorage.setItem('onlyu-mini-active', JSON.stringify({ at: Date.now(), videoId: state.videoId || null })); } catch (e) { /* ignore */ }
+  }
+
+  function clearCardPendingReload() {
+    try { window.sessionStorage.removeItem('onlyu-mini-active'); } catch (e) { /* ignore */ }
+  }
+
+  function checkCardPendingReload() {
+    try {
+      var raw = window.sessionStorage.getItem('onlyu-mini-active');
+      if (!raw) { return; }
+      window.sessionStorage.removeItem('onlyu-mini-active');
+      var data = JSON.parse(raw);
+      var age = Date.now() - (Number(data && data.at) || 0);
+      if (age >= 0 && age < 60000) {
+        log('warn', 'page reloaded while miniplayer was active (card lost); ' + currentSearch() + ' video=' + String(data && data.videoId || '-'));
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  // Minimizing from a watch page: send the user back to the browse page behind the card.
+  // Playback is untouched — the body-level player container survives the SPA navigation and
+  // the card class keeps it pinned. Navigation methods:
+  //   - any browse target one history step back (including home `/`): history.back(), whose
+  //     popstate YouTube's router handles in-app; falls back to an in-app link after 500 ms
+  //   - deep link / no reliable history step: YouTube's own in-app Home link (or matching link),
+  //     never a body anchor; if none exists, stay put (keep the card rather than hard-reload).
+  function returnToBrowse(source) {
+    if (!state.active || state.expanding) { return false; }
+    if (!onWatchPage()) { return false; }
+    var target = state.returnTo || chooseReturnTarget();
+    state.returnTo = target;
+    var startHref = currentSearch();
+    markCardPendingReload();
+
+    var toHome = function (why) {
+      if (!state.active || !onWatchPage()) { return false; }
+      if (currentSearch() !== startHref) { return true; } // already moving elsewhere
+      var homeScroll = target.href === '/' ? (target.scrollY || 0) : 0;
+      var upcoming = { href: '/', scrollY: homeScroll, fromHistory: false };
+      // Set the target before clicking: YouTube's router may run synchronously inside click().
+      state.returnTo = upcoming;
+      if (clickInAppLink('/')) {
+        log('info', 'returning to browse / scroll=' + homeScroll + ' via in-app home link (' + why + ')');
+        return true;
+      }
+      state.returnTo = target;
+      log('warn', 'returning to browse: no in-app home link found, staying on watch (' + why + ')');
+      return false;
+    };
+
+    var toMatchingOrHome = function (why) {
+      if (!state.active || !onWatchPage()) { return false; }
+      if (currentSearch() !== startHref) { return true; } // already moving elsewhere
+      if (target.href !== '/' && clickInAppLink(target.href)) {
+        log('info', 'returning to browse ' + target.href + ' via in-app link (' + why + ')');
+        return true;
+      }
+      return toHome(why);
+    };
+
+    if (target.fromHistory && typeof history !== 'undefined' && typeof history.back === 'function') {
+      log('info', 'returning to browse ' + target.href + ' scroll=' + target.scrollY + ' via history.back (' + String(source || '') + ')');
+      try { history.back(); } catch (e) { return toMatchingOrHome('history.back threw'); }
+      schedule(function () {
+        if (!state.active || !onWatchPage()) { return; }
+        if (currentSearch() !== startHref) { return; } // moved (or already landed)
+        log('info', 'history.back did not leave watch; trying in-app link');
+        toMatchingOrHome('history.back fallback');
+      }, 500);
+      return true;
+    }
+
+    // Deep link / no reliable single history step: try the matching in-app link, else home.
+    return toMatchingOrHome(String(source || 'enter'));
+  }
+
+  // ===========================================================================
+  // Card node tracking / visibility (keeps the card alive on browse pages)
+  // ===========================================================================
+
+  function isInDocument(el) {
+    if (!el) { return false; }
+    try {
+      var root = document.documentElement || document.body;
+      for (var n = el; n; n = n.parentNode) { if (n === root) { return true; } }
+    } catch (e) { /* ignore */ }
+    return false;
+  }
+
+  function playerVideoId(player) {
+    try {
+      if (player && typeof player.getVideoData === 'function') {
+        var data = player.getVideoData();
+        if (data && data.video_id) { return String(data.video_id); }
+      }
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+
+  function videoSrc(video) {
+    try { return String(video.currentSrc || video.src || ''); } catch (e) { return ''; }
+  }
+
+  function forceCardVisible(container, player, video) {
+    var targets = [container, player, video];
+    for (var i = 0; i < targets.length; i++) {
+      var el = targets[i];
+      if (!el || !el.style || typeof el.style.setProperty !== 'function') { continue; }
+      try {
+        if (i < 2 && (el === container || el === player)) { el.style.setProperty('display', 'block', 'important'); }
+        el.style.setProperty('visibility', 'visible', 'important');
+        el.style.setProperty('opacity', '1', 'important');
+        if (el === container) { el.style.setProperty('pointer-events', 'auto', 'important'); }
+      } catch (e) { /* ignore */ }
+    }
+  }
+
+  // Throttled diagnostics while the card is active on a browse page: is the card actually
+  // visible after YouTube's home render?
+  function logHomeCardState(container, player, video) {
+    try {
+      var cs = window.getComputedStyle(container) || {};
+      var rect = container.getBoundingClientRect ? container.getBoundingClientRect() : null;
+      var hitDesc = '-';
+      if (rect && rect.width && rect.height) {
+        try {
+          var hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+          if (hit) { hitDesc = describeEl(hit); }
+        } catch (e) { /* ignore */ }
+      }
+      var cls = String(container.className || '');
+      log('info', 'card home: display=' + String(cs.display) + ' vis=' + String(cs.visibility) +
+        ' op=' + String(cs.opacity) +
+        ' rect=' + Math.round(rect ? rect.left : 0) + ',' + Math.round(rect ? rect.top : 0) + ' ' +
+        Math.round(rect ? rect.width : 0) + 'x' + Math.round(rect ? rect.height : 0) +
+        ' player=' + (player === state.cardPlayer ? 'SAME' : 'REPLACED') +
+        ' mainPlayer=' + (getMainPlayer() === state.cardPlayer ? 'tracked' : 'other') +
+        ' containerInDoc=' + (isInDocument(state.cardContainer) ? '1' : '0') +
+        ' sticky=' + (cls.indexOf('sticky-player') >= 0 ? '1' : '0') +
+        ' htmlClass=' + (document.documentElement.classList.contains(HTML_CLASS) ? '1' : '0') +
+        ' minimized=' + (isMinimized(player) ? '1' : '0') +
+        ' video=' + String(playerVideoId(player) || '-') + ' id=' + String(state.videoId || '-') +
+        ' paused=' + (video && video.paused ? '1' : '0') + ' hit=' + hitDesc);
+    } catch (e) { /* ignore */ }
+  }
+
+  // ===========================================================================
   // Enter / exit
   // ===========================================================================
 
@@ -805,6 +1276,13 @@
     state.active = true;
     state.videoId = currentVideoId();
     state.watchHref = currentSearch();
+    // Snapshot the nodes the card owns, so a home feed preview player cannot hijack them.
+    state.cardContainer = playerContainer();
+    state.cardPlayer = player;
+    state.cardVideo = video;
+    state.containerReplacedLogged = false;
+    state.playerReplacedLogged = false;
+    lastHomeStateLog = 0;
     ensureStyle();
     removeChevron();
     document.documentElement.classList.add(HTML_CLASS);
@@ -826,9 +1304,12 @@
 
   function exit(options) {
     var focus = !!(options && options.focus);
-    var player = getMainPlayer();
+    var player = (state.cardPlayer && isInDocument(state.cardPlayer)) ? state.cardPlayer : getMainPlayer();
     var wasActive = state.active;
     state.active = false;
+    state.expanding = false;
+    state.returnTo = null;
+    clearCardPendingReload();
     state.enterTimer = null;
     if (state.kickTimer) { clearTimeout(state.kickTimer); state.kickTimer = null; }
     try { document.documentElement.classList.remove(HTML_CLASS); } catch (e) { /* ignore */ }
@@ -839,50 +1320,38 @@
       setActiveMiniplayer(player, false);
     }
     if (wasActive) {
-      post({ type: 'miniplayer', state: 'closed' });
-      log('info', 'closed miniplayer video=' + String(state.videoId || '-'));
+      var action = (options && options.action) || 'close';
+      post({ type: 'miniplayer', state: 'closed', action: action });
+      log('info', 'closed miniplayer (' + action + ') video=' + String(state.videoId || '-'));
       schedule(ensureChevron, 60);
     }
+    state.cardContainer = null;
+    state.cardPlayer = null;
+    state.cardVideo = null;
     return true;
   }
 
   /**
    * Expand: if the page has since moved to another (non-watch) page, go back to the video
-   * that is playing in the card; otherwise just restore the watch layout.
+   * that is playing in the card. On a browse page the card stays up (and playback keeps
+   * going) while YouTube's SPA navigation to the watch page runs; once the watch page for the
+   * playing video lands, the card class is dropped so the player simply expands in place —
+   * one player, no re-buffer, no white flash. A fallback closes the card if navigation never
+   * lands (e.g. the SPA refused the link).
    */
+  // Stage 2: the watch web view is still on the watch page, so expanding is purely local CSS
+  // exit + a native command to grow the web view frame back to full screen. No navigation.
   function expand(source) {
-    var videoId = state.videoId || currentVideoId();
-    var onWatch = onWatchPage();
-    var sameVideo = false;
-    try {
-      var match = String(location.href || '').match(/[?&]v=([A-Za-z0-9_-]{6,20})/);
-      sameVideo = !!(match && videoId && match[1] === videoId);
-    } catch (e) { sameVideo = false; }
-    var needsNavigation = !onWatch || !sameVideo;
-    exit({ focus: true });
-    if (needsNavigation && videoId) {
-      var href = '/watch?v=' + encodeURIComponent(videoId);
-      log('info', 'expanding miniplayer: navigating to ' + href + ' (' + String(source || '') + ')');
-      schedule(function () {
-        try {
-          var anchor = document.createElement('a');
-          anchor.setAttribute('href', href);
-          anchor.textContent = 'open';
-          anchor.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;';
-          document.body.appendChild(anchor);
-          anchor.click();
-          schedule(function () { try { if (anchor.parentNode) { anchor.parentNode.removeChild(anchor); } } catch (e) { /* ignore */ } }, 1500);
-        } catch (e) { location.href = href; }
-      }, 0);
-    } else {
-      log('info', 'expanded miniplayer in place (' + String(source || '') + ')');
-    }
+    if (!state.active) { return false; }
+    exit({ focus: true, action: 'expand' });
+    log('info', 'expanded miniplayer in place (' + String(source || '') + ', native expand)');
+    schedule(ensureChevron, 60);
     return true;
   }
 
   function closeMiniplayer(source) {
     var player = getMainPlayer();
-    exit();
+    exit({ action: 'close' });
     try {
       if (player && typeof player.stopVideo === 'function') { player.stopVideo(); }
     } catch (e) { /* ignore */ }
@@ -969,25 +1438,99 @@
     if (href === lastWatchHref) { return; }
     var previous = lastWatchHref;
     lastWatchHref = href;
+    var nowWatch = onWatchPage();
+    var wasWatch = !!previous && isWatchHref(previous);
+    log('debug', 'nav ' + String(previous || '-') + ' → ' + href +
+      (nowWatch ? ' (watch depth ' + (wasWatch ? watchDepth + 1 : 1) + ')' : ' (browse)') +
+      ' active=' + (state.active ? '1' : '0') + ' expanding=' + (state.expanding ? '1' : '0'));
+
+    if (!nowWatch) {
+      watchDepth = 0;
+      if (state.active) {
+        var target = state.returnTo;
+        if (target && href === target.href && state.expanding === false) {
+          // Landed back on the browse page we came from: restore where the user was.
+          clearCardPendingReload();
+          browseMemo = { href: href, scrollY: target.scrollY || 0 };
+          scheduleScrollRestore(target.scrollY || 0, href);
+          state.returnTo = null;
+          lastHomeStateLog = 0;
+          log('info', 'returned to browse ' + href + ' (restoring scroll ' + (target.scrollY || 0) + ')');
+        } else {
+          // The user navigated elsewhere with the card up: follow along.
+          browseMemo = { href: href, scrollY: window.scrollY || 0 };
+        }
+        // Moving between non-watch pages: re-apply the fixed card after YouTube re-renders.
+        schedule(applyCard, 60);
+        schedule(applyCard, 400);
+      } else {
+        // Normal browsing on a non-watch page: remember it for the next minimize.
+        browseMemo = { href: href, scrollY: window.scrollY || 0 };
+        schedule(ensureChevron, 60);
+      }
+      return;
+    }
+
+    // Now on a watch page, possibly a different video.
+    watchDepth = wasWatch ? watchDepth + 1 : 1;
     if (!state.active) {
       schedule(ensureChevron, 60);
       return;
     }
-    if (onWatchPage() && previous) {
-      // The user opened another watch page: the card no longer makes sense there, restore it.
-      exit({ focus: true });
-      schedule(ensureChevron, 60);
-      return;
+    // Stage 2: the card lives in the resized watch web view. Route changes inside that web
+    // view (auto-advance, next, related video) keep the card alive and just follow the video.
+    state.watchHref = href;
+    var vid = currentVideoId();
+    if (vid && vid !== state.videoId) {
+      log('info', 'card video changed ' + String(state.videoId || '-') + ' → ' + vid);
+      state.videoId = vid;
     }
-    // Moving between non-watch pages: re-apply the fixed card after YouTube re-renders.
     schedule(applyCard, 60);
-    schedule(applyCard, 400);
   }
 
   function applyCard() {
     if (!state.active) { return; }
-    var container = playerContainer();
-    var player = getMainPlayer();
+    var currentContainer = playerContainer();
+    var container = currentContainer;
+    if (state.cardContainer && state.cardContainer !== currentContainer) {
+      if (isInDocument(state.cardContainer)) {
+        container = state.cardContainer;
+        if (!state.containerReplacedLogged) {
+          state.containerReplacedLogged = true;
+          log('warn', 'card container node replaced in DOM; keeping the tracked container');
+        }
+      } else {
+        state.cardContainer = currentContainer;
+        if (!state.containerReplacedLogged) {
+          state.containerReplacedLogged = true;
+          log('warn', 'card container node replaced and tracked node gone; adopting current container');
+        }
+      }
+    } else if (!state.cardContainer && currentContainer) {
+      state.cardContainer = currentContainer;
+    }
+
+    var currentPlayer = getMainPlayer();
+    var player = currentPlayer;
+    if (state.cardPlayer && state.cardPlayer !== currentPlayer) {
+      if (isInDocument(state.cardPlayer)) {
+        player = state.cardPlayer;
+        if (!state.playerReplacedLogged) {
+          state.playerReplacedLogged = true;
+          log('warn', 'card player node replaced in DOM; keeping the tracked player (current=' +
+            describeEl(currentPlayer) + ' video=' + String(playerVideoId(currentPlayer) || '-') + ')');
+        }
+      } else {
+        state.cardPlayer = currentPlayer;
+        if (!state.playerReplacedLogged) {
+          state.playerReplacedLogged = true;
+          log('warn', 'card player node replaced and tracked player gone; adopting current player');
+        }
+      }
+    } else if (!state.cardPlayer && currentPlayer) {
+      state.cardPlayer = currentPlayer;
+    }
+
     if (!container || !player) {
       // YouTube tore the player down (mobile web sometimes unmounts it); close cleanly.
       if (!container) {
@@ -1004,28 +1547,68 @@
       setMinimized(player, true);
       setActiveMiniplayer(player, true);
     }
+    var video = state.cardVideo;
+    if (!video || !isInDocument(video)) {
+      video = getMainVideo(player);
+      state.cardVideo = video;
+    }
+    // Force the card visible on browse pages (YouTube hides the sticky player container there).
+    forceCardVisible(container, player, video);
+    // Follow the video playing in the card (auto-advance, next) so tapping expands the right one.
+    if (!state.expanding) {
+      var nowId = playerVideoId(player) || currentVideoId();
+      if (nowId && nowId !== state.videoId) {
+        log('info', 'card video changed ' + String(state.videoId || '-') + ' → ' + nowId +
+          ' src=' + videoSrc(video));
+        state.videoId = nowId;
+      }
+    }
     bindPlayerControls(player);
     bindPlayerApiHooks(player);
     ensureCardControls(player);
     updateCardControls();
+    if (!onWatchPage()) {
+      var now = Date.now();
+      if (now - lastHomeStateLog >= 2000) {
+        lastHomeStateLog = now;
+        logHomeCardState(container, player, video);
+      }
+    }
   }
 
   var lastChevronPass = 0;
 
   function installObservers() {
+    var onNavigateFinish = function () { checkNavigation(); ensureChevron(); };
+    var onNavigateStart = function () {
+      // During expand() wait for the watch page to finish rendering so the card does not
+      // unpin mid-transition.
+      if (state.active && !state.expanding) { schedule(checkNavigation, 0); }
+      schedule(ensureChevron, 200);
+    };
+    // YouTube's mobile client fires navigation events on document and/or window depending on
+    // the build; listen on both so route tracking does not depend on the 700 ms sweep alone.
+    var navTargets = [document, window];
+    for (var nt = 0; nt < navTargets.length; nt++) {
+      try {
+        navTargets[nt].addEventListener('yt-navigate-finish', onNavigateFinish, true);
+        navTargets[nt].addEventListener('yt-navigate-start', onNavigateStart, true);
+      } catch (e) { /* ignore */ }
+    }
     try {
-      document.addEventListener('yt-navigate-finish', function () {
-        checkNavigation();
-        ensureChevron();
-      }, true);
-      document.addEventListener('yt-navigate-start', function () {
-        if (state.active) { schedule(checkNavigation, 0); }
-        schedule(ensureChevron, 200);
-      }, true);
       window.addEventListener('popstate', function () {
         schedule(checkNavigation, 0);
         schedule(ensureChevron, 200);
       }, true);
+    } catch (e) { /* ignore */ }
+    // Track where the user is on browse pages so minimizing can return there with its scroll.
+    try {
+      window.addEventListener('scroll', function () {
+        if (onWatchPage() || restoreScroll) { return; }
+        browseMemo = { href: currentSearch(), scrollY: window.scrollY || 0 };
+      }, { passive: true });
+      window.addEventListener('touchstart', clearScrollRestore, { passive: true, capture: true });
+      window.addEventListener('wheel', clearScrollRestore, { passive: true, capture: true });
     } catch (e) { /* ignore */ }
     try {
       var observer = new MutationObserver(function () {
@@ -1049,11 +1632,13 @@
     // A slow sweep catches layout writes (inline styles, class changes) the observer misses.
     try {
       setInterval(function () {
+        // Route tracking runs on every tick, active or not, so lastWatchHref / watchDepth /
+        // browseMemo are up to date before the user minimizes.
+        checkNavigation();
         if (!state.active) {
           ensureChevron();
           return;
         }
-        checkNavigation();
         applyCard();
         updateCardControls();
       }, 700);
@@ -1076,6 +1661,11 @@
         active: !!state.active,
         videoId: state.videoId,
         watchHref: state.watchHref,
+        returnTo: state.returnTo,
+        expanding: !!state.expanding,
+        watchDepth: watchDepth,
+        browse: browseMemo,
+        restoredScroll: restoreScroll ? restoreScroll.y : null,
         minimized: isMinimized(getMainPlayer()),
         scrollY: window.scrollY || 0
       };
@@ -1083,6 +1673,9 @@
   };
 
   try {
+    lastWatchHref = currentSearch();
+    if (!onWatchPage()) { browseMemo = { href: lastWatchHref, scrollY: window.scrollY || 0 }; }
+    checkCardPendingReload();
     ensureStyle();
     installObservers();
     bindPlayerApiHooks(getMainPlayer());

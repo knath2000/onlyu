@@ -11,7 +11,9 @@ Onlyu is a **web-native wrapper**: YouTube's mobile website is the entire produc
 │  └─ ContentView ─ WebViewContainer ─ BrowserController                       │
 │                                                                               │
 │ BrowserController  (NSObject, @MainActor)                                     │
-│  ├─ owns one WKWebView                                                         │
+│  ├─ owns browse + watch WKWebViews (Stage 2 shell, rootView container)         │
+│  │   ├─ browse webView: m.youtube.com browsing; watch-router openWatch taps   │
+│  │   └─ watchWebView: /watch?v=<id>, full-screen or animated to card frame    │
 │  ├─ WKNavigationDelegate   keep http(s)/about/blob/data in-app, cancel others  │
 │  ├─ WKUIDelegate           window.open / target=_blank → load in same web view │
 │  ├─ WKScriptMessageHandler bridge name: "onlyu"  (via WeakScriptMessageHandler)│
@@ -50,7 +52,8 @@ Onlyu is a **web-native wrapper**: YouTube's mobile website is the entire produc
 | Fullscreen, PiP, AirPlay, lock-screen player controls | iOS system fullscreen player, reached through `video.webkitEnterFullscreen()` from `fullscreen.js` | Avoids owning an `AVPlayer`/stream extractor; the system player already supports PiP and background |
 | Queue | `QueueStore` (Swift) + `queue-bridge.js` | Not a YouTube web feature in the form we need; small native state advanced by page events |
 | Sleep timer | Swift timer → JS `video.pause()` | Trivial native capability |
-| Keep-in-app navigation | `WKNavigationDelegate` / `WKUIDelegate` | Prevent bounces to the native YouTube app and `youtube://` links |
+| Keep-in-app navigation | `WKNavigationDelegate` / `WKUIDelegate` | Prevent bounces to the native YouTube app and `youtube://` links; route browse `/watch` hard navigations/popups to the watch web view |
+| Miniplayer / home preserved | Two web views + Swift frame animation (`BrowserController`) + `watch-router.js` | Browse home is never navigated or reloaded; the watch web view owns the player and shrinks/grows in place over it (Stage 2, v0.9.9 — single-webview navigation destroys the watch player) |
 
 ## 3. Web view configuration (fixed decisions)
 
@@ -90,7 +93,8 @@ Scripts are plain `.js` files in `Onlyu/Scripts/`, copied into the bundle as res
 | 4 | `fullscreen.js` | document start | all | Make `requestFullscreen` route to `video.webkitEnterFullscreen()`; expose PiP helpers |
 | 5 | `ui-cleanup.js` | document end | all | CSS/JS cleanup: banners, feed ads, optional Shorts hiding, dark theme |
 | 6 | `queue-bridge.js` | document end | all | Inject "Play next/last in queue" into YouTube's three-dot video menu, report watch-player events/navigation, expose `window.__onlyuQueue` (top YouTube frame only) |
-| 7 | `miniplayer.js` | document end | top frame only | Swipe-down miniplayer card: pin `#player-container-id` bottom-right, in-player top-left chevron button, app-style card controls (pause/play, close, tap-to-expand), expose `window.__onlyuMini`, bridge `miniplayer` state events |
+| 7 | `miniplayer.js` | document end | top frame only | Miniplayer (Stage 2): enters card mode inside the watch web view (viewport-filling CSS, in-player chevron, pause/play/close/tap-to-expand controls), posts `miniplayer active` (native shrinks the watch web view to the card frame over the untouched browse web view), expand/close post `action:"expand"|"close"`; exposes `window.__onlyuMini` |
+| 8 | `watch-router.js` | document end | top frame only | Stage 2 router: browse `/watch` link taps → `openWatch`; watch back/home controls → `watchExit` |
 
 `WebViewConfigurationBuilder` adds one tiny bootstrap `WKUserScript` before the modules (`window.__onlyuMediaPolicy = { version: 1, hardwareDecodeRequired: bool }`). It is not a separate module: it only tells `codec-guard.js` whether WebKit is already enforcing hardware decode.
 
@@ -119,7 +123,9 @@ All payloads are plain objects with a `type` string. Unknown types are ignored (
 | `stats` | `{ script, pruned, blocked, dismissed }` | When counters change (throttled) | Diagnostics counters |
 | `log` | `{ script, level, message }` | Errors and milestones only | `os_log` / diagnostics |
 | `navigation` | `{ url }` | `origin + pathname + search` changed (hash ignored) | Queue context, diagnostics |
-| `miniplayer` | `{ state: "active" \| "closed" }` | The miniplayer card opened (`miniplayer.js` entered) or closed (close control, expand, player torn down by YouTube) | Diagnostics log lines; available for future native UI |
+| `miniplayer` | `{ state: "active" \| "closed", action?: "expand" \| "close" }` | Card opened (native shrinks watch web view) or closed (expand grows it back / close dismisses it) | Native watch-web-view frame animation |
+| `openWatch` | `{ videoId, href }` | Browse tap on a /watch link (`watch-router.js`) | Opens the video in the watch web view |
+| `watchExit` | `{}` | Watch back/home control (`watch-router.js`) | Dismisses the watch web view to browse |
 
 ### Native → page
 

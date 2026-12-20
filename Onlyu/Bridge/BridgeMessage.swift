@@ -12,8 +12,12 @@ enum BridgeMessage: Equatable {
     case player(PlayerEvent)
     case queue(QueueCommand)
     case stats(ScriptStats)
-    /// In-page miniplayer card opened/closed (`miniplayer.js`).
-    case miniplayer(state: String)
+    /// In-page miniplayer card opened/closed (`miniplayer.js`); `action` is "expand" or "close".
+    case miniplayer(state: String, action: String?)
+    /// Browse tap on a /watch link (`watch-router.js`) → native opens the watch web view.
+    case openWatch(videoId: String, href: String?)
+    /// Watch web view back control → native dismisses the watch web view.
+    case watchExit
     case unknown(type: String)
 
     init?(body: Any) {
@@ -44,7 +48,17 @@ enum BridgeMessage: Equatable {
         case "stats":
             self = .stats(ScriptStats(dictionary: dictionary))
         case "miniplayer":
-            self = .miniplayer(state: dictionary["state"] as? String ?? "unknown")
+            self = .miniplayer(
+                state: dictionary["state"] as? String ?? "unknown",
+                action: dictionary["action"] as? String
+            )
+        case "openWatch":
+            self = .openWatch(
+                videoId: dictionary["videoId"] as? String ?? "",
+                href: dictionary["href"] as? String
+            )
+        case "watchExit":
+            self = .watchExit
         default:
             self = .unknown(type: type)
         }

@@ -1,0 +1,136 @@
+// Node harness for Onlyu/Scripts/watch-router.js (docs/USERSCRIPTS.md §8).
+// Run: node scripts/tests/watch-router.test.mjs Onlyu/Scripts/watch-router.js
+import fs from 'node:fs';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+
+const code = fs.readFileSync(process.argv[2], 'utf8');
+
+class Node {
+  constructor(tag, attrs = {}, children = []) {
+    this.nodeType = 1;
+    this.tagName = tag.toUpperCase();
+    this.attrs = attrs;
+    this.className = attrs.class || '';
+    this.children = children;
+    this.parentElement = null;
+    for (const c of children) c.parentElement = this;
+  }
+  getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
+  matches(selector) {
+    for (const part of selector.split(',').map((s) => s.trim())) {
+      if (part.startsWith('.')) { if (this.className.split(/\s+/).includes(part.slice(1))) return true; continue; }
+      const m = part.match(/^([a-z0-9-]+)?\[([a-z-]+)(?:="([^"]*)")?\]$/i);
+      if (m) {
+        if (m[1] && this.tagName !== m[1].toUpperCase()) continue;
+        const val = this.getAttribute(m[2]);
+        if (val === null) continue;
+        if (m[3] === undefined || val === m[3]) return true;
+        continue;
+      }
+      if (this.tagName === part.toUpperCase()) return true;
+    }
+    return false;
+  }
+  closest(selector) {
+    for (let n = this; n; n = n.parentElement) if (n.matches(selector)) return n;
+    return null;
+  }
+}
+
+function makePage({ hostname = 'm.youtube.com', pathname = '/', search = '', role = 'browse', target = new Node('div') } = {}) {
+  const messages = [];
+  const listeners = {};
+  const document = {
+    addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+    dispatchClick(t) { for (const fn of listeners.click || []) fn({ type: 'click', target: t, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, stopImmediatePropagation() { this.immediate = true; } }); },
+  };
+  const win = {
+    __onlyuRole: role,
+    location: { hostname, pathname, search, href: 'https://' + hostname + pathname + search },
+    document,
+    top: null,
+    webkit: { messageHandlers: { onlyu: { postMessage: (m) => messages.push(m) } } },
+    URL,
+  };
+  win.top = win;
+  win.window = win;
+  vm.runInNewContext(code, win, { filename: 'watch-router.js' });
+  return {
+    win, messages,
+    logs() { return messages.filter((m) => m.type === 'log').map((m) => m.message); },
+    click(t) {
+      const event = { type: 'click', target: t, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, stopImmediatePropagation() { this.immediate = true; } };
+      for (const fn of listeners.click || []) fn(event);
+      return event;
+    },
+  };
+}
+
+// 1. Browse role: /watch anchor tap is swallowed and posted as openWatch
+{
+  const link = new Node('a', { href: '/watch?v=abc123DEF45&pp=xyz' }, [new Node('div')]);
+  const page = makePage({ role: 'browse', target: link });
+  const ev = page.click(link.children[0]);
+  assert.equal(ev.defaultPrevented, true, 'tap swallowed');
+  assert.equal(ev.immediate, true, 'propagation stopped before YouTube handlers');
+  const msg = page.messages.find((m) => m.type === 'openWatch');
+  assert.equal(msg.videoId, 'abc123DEF45');
+  assert.equal(msg.href, '/watch?v=abc123DEF45&pp=xyz');
+  assert.equal(page.win.location.pathname, '/', 'browse URL untouched');
+  assert.ok(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'watch-router' && m.version === '0.1.0'));
+}
+
+// 2. Browse role: absolute watch URL and other links
+{
+  const abs = new Node('a', { href: 'https://m.youtube.com/watch?v=zzz99988877' });
+  const page = makePage({ role: 'browse' });
+  const ev = page.click(abs);
+  assert.equal(ev.defaultPrevented, true);
+  assert.equal(page.messages.find((m) => m.type === 'openWatch').videoId, 'zzz99988877');
+
+  const other = new Node('a', { href: '/results?search_query=music' });
+  const page2 = makePage({ role: 'browse' });
+  const ev2 = page2.click(other);
+  assert.equal(ev2.defaultPrevented, undefined, 'non-watch link passes through');
+  assert.equal(page2.messages.some((m) => m.type === 'openWatch'), false);
+}
+
+// 3. Watch role: back control posts watchExit, /watch links pass, home link posts watchExit
+{
+  const icon = new Node('path');
+  const back = new Node('button', { 'aria-label': 'Back' }, [icon]);
+  const page = makePage({ role: 'watch', pathname: '/watch', search: '?v=abc123DEF45', target: icon });
+  const ev = page.click(icon);
+  assert.equal(ev.defaultPrevented, true, 'back swallowed');
+  assert.equal(page.messages.filter((m) => m.type === 'watchExit').length, 1);
+
+  const next = new Node('a', { href: '/watch?v=next1234567' });
+  const evNext = page.click(next);
+  assert.equal(evNext.defaultPrevented, undefined, 'related video link passes');
+  assert.equal(page.messages.filter((m) => m.type === 'watchExit').length, 1);
+
+  const home = new Node('a', { href: '/' });
+  const evHome = page.click(home);
+  assert.equal(evHome.defaultPrevented, true, 'home link swallowed');
+  assert.equal(page.messages.filter((m) => m.type === 'watchExit').length, 2);
+  assert.ok(page.logs().some((m) => /watch home link → watchExit/.test(m)));
+}
+
+// 4. Watch role: browse tap interception is inactive
+{
+  const link = new Node('a', { href: '/watch?v=abc123DEF45' });
+  const page = makePage({ role: 'watch', pathname: '/watch', search: '?v=abc123DEF45' });
+  const ev = page.click(link);
+  assert.equal(ev.defaultPrevented, undefined, 'watch links are YouTube SPA navigation');
+  assert.equal(page.messages.some((m) => m.type === 'openWatch'), false);
+}
+
+// 5. Off-host / sub-frame: marker only
+{
+  const page = makePage({ hostname: 'accounts.google.com', pathname: '/', role: 'browse' });
+  assert.equal(page.win.__onlyuRouter, undefined, 'no router on other hosts');
+  assert.ok(page.messages.some((m) => m.type === 'scriptInstalled'));
+}
+
+console.log('watch-router.js harness: all checks passed');

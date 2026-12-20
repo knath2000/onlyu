@@ -79,9 +79,16 @@ final class DiagnosticsStore: ObservableObject {
                 message: "stats pruned=\(newStats.pruned) blocked=\(newStats.blocked) dismissed=\(newStats.dismissed) ssai=\(newStats.ssai)"
             )
 
-        case let .miniplayer(state):
-            appendLog(script: "miniplayer", level: "info", message: "card \(state)")
-            Log.log(script: "miniplayer", level: "info", message: "card \(state)")
+        case let .miniplayer(state, action):
+            let suffix = action.map { " (\($0))" } ?? ""
+            appendLog(script: "miniplayer", level: "info", message: "card \(state)\(suffix)")
+            Log.log(script: "miniplayer", level: "info", message: "card \(state)\(suffix)")
+
+        case let .openWatch(videoId, _):
+            Log.log(script: "watch", level: "debug", message: "openWatch \(videoId)")
+
+        case .watchExit:
+            Log.log(script: "watch", level: "debug", message: "watchExit")
 
         case let .unknown(type):
             appendLog(script: "bridge", level: "debug", message: "unknown message type: \(type)")

@@ -1,66 +1,90 @@
 import UIKit
 import WebKit
 
-/// Owns the single WKWebView and acts as its navigation, UI, gesture and script-message
-/// delegate.
-///
-/// Phase 1 scope: load m.youtube.com with the bundled scripts and content rules, keep every
-/// navigation and popup in-app, decode typed bridge messages into `DiagnosticsStore`, and
-/// expose the hidden diagnostics gesture. Feature logic (adblock handling, background play,
-/// PiP, queue) lands in later phases — see docs/PLAN.md.
+/// Root view hosting the browse web view (always on home) and, above it, the watch web view
+/// (full-screen or resized to the miniplayer card). Layout is driven by `BrowserController`.
+final class BrowserRootView: UIView {
+    var onLayout: (() -> Void)?
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onLayout?()
+    }
+}
+
+/// Owns the two Stage 2 web views and routes navigation/playback between them:
+///  - `webView` (browse): stays on m.youtube.com browsing pages. Taps on /watch links are
+///    intercepted by watch-router.js and reported as `openWatch`, so browse is never navigated.
+///  - `watchWebView`: created on demand for a video, loaded directly with /watch?v=<id>. It is
+///    presented full-screen over browse, or resized by Swift to the miniplayer card frame.
+///    Expanding/collapsing never navigates the watch page, so its player is never destroyed.
 @MainActor
 final class BrowserController: NSObject {
     static let startURL = URL(string: "https://m.youtube.com/")!
     private static let allowedSchemes: Set<String> = ["http", "https", "about", "blob", "data"]
 
+    let rootView = BrowserRootView()
+    /// Browse web view (home/search/channel...). Kept for compatibility with BrowserModel.
     let webView: WKWebView
+    private(set) var watchWebView: WKWebView?
+
+    enum WatchPresentation { case hidden, fullscreen, miniplayer }
+    private(set) var watchPresentation: WatchPresentation = .hidden
+    private var currentWatchVideoId: String?
+    private var ruleList: WKContentRuleList?
 
     /// Set by `BrowserModel`: presents the hidden diagnostics sheet.
     var onHiddenDiagnosticsGesture: (() -> Void)?
     /// Set by `BrowserModel`: a player event (`playing`, `paused`, `ended`, `videoChanged`, …)
     /// was reported by `queue-bridge.js`.
     var onPlayerEvent: ((PlayerEvent) -> Void)?
-    /// Set by `BrowserModel`: the user tapped "Play next in queue" / "Play last in queue" in
-    /// YouTube's three-dot video menu.
+    /// Set by `BrowserModel`: the user tapped "Play next in queue" / "Play last in queue".
     var onQueueAdd: ((QueueCommand) -> Void)?
 
     private let diagnostics: DiagnosticsStore
-    private let backgroundKeeper: BackgroundPlaybackKeeper
+    private let scriptLoader = ScriptLoader()
+    private var backgroundKeeper: BackgroundPlaybackKeeper!
 
     init(diagnostics: DiagnosticsStore) {
         self.diagnostics = diagnostics
-        let configuration = WebViewConfigurationBuilder.makeConfiguration(scriptLoader: ScriptLoader())
+        let configuration = WebViewConfigurationBuilder.makeConfiguration(scriptLoader: scriptLoader, role: "browse")
         let webView = WKWebView(frame: .zero, configuration: configuration)
         self.webView = webView
-        // Owns background-task / audio-session handling for background playback (Phase 3).
-        backgroundKeeper = BackgroundPlaybackKeeper(webView: webView, diagnostics: diagnostics)
         super.init()
+
+        // Background playback targets whichever web view currently owns the player.
+        backgroundKeeper = BackgroundPlaybackKeeper(webViewProvider: { [weak self] in self?.activePlaybackWebView }, diagnostics: diagnostics)
 
         let controller = configuration.userContentController
         controller.add(WeakScriptMessageHandler(self), name: WebViewConfigurationBuilder.bridgeName)
+        configure(webView, role: "browse")
 
-        webView.navigationDelegate = self
-        webView.uiDelegate = self
-        webView.allowsBackForwardNavigationGestures = true
-        webView.isOpaque = false
-        webView.backgroundColor = .black
-        webView.scrollView.backgroundColor = .black
-        webView.scrollView.contentInsetAdjustmentBehavior = .never
-        // Keep WebKit's native appearance dark so `prefers-color-scheme` matches the forced-dark page
-        // and selection/caret colours stay readable (ui-cleanup.js sets <html dark>).
-        webView.overrideUserInterfaceStyle = .dark
-
-        // An inspectable web view (Debug builds only) lets the page be inspected, and its
-        // `window.__onlyu*` APIs driven, from Safari's Web Inspector on the phone. `isInspectable` lives on WKWebView, not on the
-        // configuration — setting it on the configuration via KVC aborts the app at launch.
-        #if DEBUG
-        if #available(iOS 16.4, *) {
-            webView.isInspectable = true
-        }
-        #endif
+        rootView.backgroundColor = .black
+        webView.frame = rootView.bounds
+        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        rootView.addSubview(webView)
+        rootView.onLayout = { [weak self] in self?.layoutWebViews() }
 
         installHiddenDiagnosticsGesture()
         loadStartPage()
+    }
+
+    /// The web view that currently owns playback: the watch web view when it exists.
+    var activePlaybackWebView: WKWebView {
+        watchWebView ?? webView
+    }
+
+    private func configure(_ wv: WKWebView, role: String) {
+        wv.navigationDelegate = self
+        wv.uiDelegate = self
+        wv.allowsBackForwardNavigationGestures = (role == "browse")
+        wv.isOpaque = false
+        wv.backgroundColor = .black
+        wv.scrollView.backgroundColor = .black
+        wv.scrollView.contentInsetAdjustmentBehavior = .never
+        wv.overrideUserInterfaceStyle = .dark
+        #if DEBUG
+        if #available(iOS 16.4, *) { wv.isInspectable = true }
+        #endif
     }
 
     /// Compiles/loads the ad-blocking rule list first, then loads YouTube's mobile web client.
@@ -69,6 +93,7 @@ final class BrowserController: NSObject {
             Task { @MainActor in
                 guard let self else { return }
                 if let ruleList {
+                    self.ruleList = ruleList
                     self.webView.configuration.userContentController.add(ruleList)
                     self.diagnostics.setContentRules(.active(ruleCount: ruleCount))
                 } else {
@@ -76,6 +101,160 @@ final class BrowserController: NSObject {
                 }
                 self.webView.load(URLRequest(url: Self.startURL))
             }
+        }
+    }
+
+    // MARK: Watch web view lifecycle
+
+    static func videoId(from url: URL) -> String? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let value = components.queryItems?.first(where: { $0.name == "v" })?.value,
+              isValidVideoId(value) else { return nil }
+        return value
+    }
+
+    private func ensureWatchWebView() -> WKWebView {
+        if let existing = watchWebView { return existing }
+        let configuration = WebViewConfigurationBuilder.makeConfiguration(scriptLoader: scriptLoader, role: "watch")
+        configuration.userContentController.add(WeakScriptMessageHandler(self), name: WebViewConfigurationBuilder.bridgeName)
+        if let ruleList { configuration.userContentController.add(ruleList) }
+        let wv = WKWebView(frame: rootView.bounds, configuration: configuration)
+        configure(wv, role: "watch")
+        wv.layer.masksToBounds = true
+        wv.layer.cornerRadius = 0
+        watchWebView = wv
+        rootView.addSubview(wv)
+        attachWatchGestures(wv)
+        return wv
+    }
+
+    private func attachWatchGestures(_ wv: WKWebView) {
+        let edge = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleWatchEdgePan(_:)))
+        edge.edges = .left
+        edge.cancelsTouchesInView = false
+        edge.delegate = self
+        wv.addGestureRecognizer(edge)
+    }
+
+    @objc private func handleWatchEdgePan(_ recognizer: UIScreenEdgePanGestureRecognizer) {
+        guard recognizer.state == .ended else { return }
+        let translation = recognizer.translation(in: rootView)
+        guard translation.x > 40, watchPresentation == .fullscreen else { return }
+        dismissWatch(source: "edge-back")
+    }
+
+    /// Opens a video in the watch web view (created on demand) and presents it full-screen over
+    /// the untouched browse web view. If the same video is already minimized, expands instead.
+    func openWatch(videoId: String, href: String? = nil, source: String = "browse") {
+        guard Self.isValidVideoId(videoId) else { return }
+        if currentWatchVideoId == videoId, watchPresentation == .miniplayer {
+            expandWatch(source: "reopen-\(source)")
+            return
+        }
+        let url: URL
+        if let href, href.hasPrefix("/watch"),
+           let built = URL(string: href, relativeTo: URL(string: "https://m.youtube.com"))?.absoluteURL {
+            url = built
+        } else {
+            url = URL(string: "https://m.youtube.com/watch?v=\(videoId)")!
+        }
+        let wv = ensureWatchWebView()
+        currentWatchVideoId = videoId
+        diagnostics.appendLog(script: "watch", level: "info", message: "open \(videoId) (\(source))")
+        wv.load(URLRequest(url: url))
+        presentWatchFullscreen(animated: watchPresentation != .hidden)
+        // Home previews must not keep playing under the watch view.
+        webView.evaluateJavaScript("(function(){try{document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});}catch(e){}})()", completionHandler: nil)
+    }
+
+    private func presentWatchFullscreen(animated: Bool) {
+        guard let wv = watchWebView else { return }
+        watchPresentation = .fullscreen
+        rootView.bringSubviewToFront(wv)
+        let apply = {
+            wv.frame = self.rootView.bounds
+            wv.layer.cornerRadius = 0
+        }
+        if animated {
+            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseInOut, .allowUserInteraction], animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    /// Frame of the miniplayer card in root-view coordinates (bottom-right above the tab bar).
+    func miniplayerCardFrame() -> CGRect {
+        let bounds = rootView.bounds
+        let insets = rootView.safeAreaInsets
+        let landscape = bounds.width > bounds.height
+        let width = landscape ? min(bounds.width * 0.34, 280) : min(bounds.width * 0.58, 300)
+        let height = width * 9 / 16
+        let right = max(12, insets.right)
+        let bottom = 64 + insets.bottom
+        return CGRect(x: bounds.width - right - width, y: bounds.height - bottom - height, width: width, height: height)
+    }
+
+    /// Miniplayer activated (chevron in the watch web view): shrink the watch web view to the
+    /// card frame over the untouched browse web view. No navigation → playback is untouched.
+    func collapseWatchToMiniplayer() {
+        guard let wv = watchWebView, watchPresentation != .miniplayer else { return }
+        watchPresentation = .miniplayer
+        rootView.bringSubviewToFront(wv)
+        let target = miniplayerCardFrame()
+        UIView.animate(
+            withDuration: 0.24,
+            delay: 0,
+            options: [.curveEaseInOut, .allowUserInteraction],
+            animations: {
+                wv.frame = target
+                wv.layer.cornerRadius = 12
+            }
+        )
+        diagnostics.appendLog(script: "watch", level: "info", message: "miniplayer card frame \(Int(target.width))x\(Int(target.height))")
+    }
+
+    /// Tapping the card: grow the same watch web view (still on its watch page) back to full screen.
+    func expandWatch(source: String = "native") {
+        guard let wv = watchWebView, watchPresentation != .fullscreen else { return }
+        watchPresentation = .fullscreen
+        rootView.bringSubviewToFront(wv)
+        // Ensure the page leaves card mode if native initiated the expand.
+        wv.evaluateJavaScript("(function(){try{if(window.__onlyuMini&&window.__onlyuMini.exit)window.__onlyuMini.exit({focus:true,action:'expand'});}catch(e){}})()", completionHandler: nil)
+        UIView.animate(
+            withDuration: 0.24,
+            delay: 0,
+            options: [.curveEaseInOut, .allowUserInteraction],
+            animations: {
+                wv.frame = self.rootView.bounds
+                wv.layer.cornerRadius = 0
+            }
+        )
+        diagnostics.appendLog(script: "watch", level: "info", message: "expanded watch view (\(source))")
+    }
+
+    /// Dismisses the watch web view and reveals the untouched browse web view underneath.
+    func dismissWatch(source: String) {
+        guard let wv = watchWebView else { return }
+        watchPresentation = .hidden
+        wv.evaluateJavaScript("(function(){try{var p=document.getElementById('movie_player'); if(p&&p.pauseVideo)p.pauseVideo(); var v=document.querySelector('video'); if(v)v.pause();}catch(e){}})()", completionHandler: nil)
+        wv.removeFromSuperview()
+        watchWebView = nil
+        currentWatchVideoId = nil
+        diagnostics.appendLog(script: "watch", level: "info", message: "dismissed (\(source))")
+    }
+
+    private func layoutWebViews() {
+        webView.frame = rootView.bounds
+        guard let wv = watchWebView else { return }
+        switch watchPresentation {
+        case .fullscreen:
+            wv.frame = rootView.bounds
+            wv.layer.cornerRadius = 0
+        case .miniplayer:
+            wv.frame = miniplayerCardFrame()
+            wv.layer.cornerRadius = 12
+        case .hidden:
+            break
         }
     }
 
@@ -89,7 +268,7 @@ final class BrowserController: NSObject {
         gesture.delaysTouchesBegan = false
         gesture.delaysTouchesEnded = false
         gesture.delegate = self
-        webView.addGestureRecognizer(gesture)
+        rootView.addGestureRecognizer(gesture)
     }
 
     @objc private func handleHiddenDiagnosticsGesture(_ recognizer: UITapGestureRecognizer) {
@@ -109,18 +288,45 @@ extension BrowserController: WKNavigationDelegate {
             decisionHandler(.allow)
             return
         }
-        if Self.allowedSchemes.contains(scheme) {
-            decisionHandler(.allow)
-        } else {
+        guard Self.allowedSchemes.contains(scheme) else {
             // Never let the page hand off to the YouTube app, Safari, or the App Store.
             Log.web.info("cancelled navigation to scheme \(scheme, privacy: .public)")
             diagnostics.appendLog(script: "web", level: "info", message: "cancelled \(scheme) navigation")
             decisionHandler(.cancel)
+            return
         }
+        // Watch web view: a browser history back/forward that would leave the watch page
+        // (direct-loaded /watch has no useful previous entry) dismisses to browse instead.
+        if webView === watchWebView, navigationAction.navigationType == .backForward {
+            if let url = navigationAction.request.url, url.path == "/watch" {
+                decisionHandler(.allow)
+            } else {
+                decisionHandler(.cancel)
+                dismissWatch(source: "watch-history-back")
+            }
+            return
+        }
+        // Browse web view must stay on browse: a main-frame /watch navigation (missed tap
+        // interception or hard link) is cancelled and routed to the watch web view instead.
+        if webView === self.webView,
+           navigationAction.targetFrame?.isMainFrame == true,
+           url.host?.contains("youtube.com") == true,
+           url.path == "/watch",
+           let videoId = Self.videoId(from: url) {
+            decisionHandler(.cancel)
+            openWatch(videoId: videoId, href: "/watch?\(url.query ?? "v=\(videoId)")", source: "browse-navigation")
+            return
+        }
+        decisionHandler(.allow)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         diagnostics.notePageFinished(url: webView.url?.absoluteString)
+        if webView === watchWebView, let url = webView.url,
+           url.host?.contains("youtube.com") == true, url.path == "/watch",
+           let videoId = Self.videoId(from: url) {
+            currentWatchVideoId = videoId
+        }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -155,8 +361,14 @@ extension BrowserController: WKUIDelegate {
         // Ignore the initial about:blank window some popups open before navigating: loading it in
         // the main web view would replace the current page with a blank one.
         if scheme == "about" { return nil }
-        Log.web.info("popup loaded in main web view: \(url.absoluteString, privacy: .public)")
-        diagnostics.appendLog(script: "web", level: "info", message: "popup loaded in main web view")
+        // A popup from browse to a video opens in the watch web view instead.
+        if webView === self.webView, url.host?.contains("youtube.com") == true, url.path == "/watch",
+           let videoId = Self.videoId(from: url) {
+            openWatch(videoId: videoId, href: "/watch?\(url.query ?? "v=\(videoId)")", source: "browse-popup")
+            return nil
+        }
+        Log.web.info("popup loaded in same web view: \(url.absoluteString, privacy: .public)")
+        diagnostics.appendLog(script: "web", level: "info", message: "popup loaded in same web view")
         webView.load(URLRequest(url: url))
         return nil
     }
@@ -168,6 +380,7 @@ extension BrowserController: WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage) {
         guard message.name == WebViewConfigurationBuilder.bridgeName else { return }
+        let fromWatch = (message.webView === watchWebView)
         guard let bridgeMessage = BridgeMessage(body: message.body) else {
             Log.bridge.error("undecodable bridge payload: \(String(describing: message.body), privacy: .public)")
             return
@@ -175,10 +388,24 @@ extension BrowserController: WKScriptMessageHandler {
         diagnostics.record(bridgeMessage)
 
         switch bridgeMessage {
+        case let .openWatch(videoId, href):
+            openWatch(videoId: videoId, href: href, source: "browse-tap")
+        case .watchExit:
+            dismissWatch(source: "watch-back")
+        case let .miniplayer(state, action):
+            if state == "active" {
+                collapseWatchToMiniplayer()
+            } else if state == "closed" {
+                if action == "expand" {
+                    expandWatch(source: "miniplayer-expand")
+                } else {
+                    dismissWatch(source: "miniplayer-close")
+                }
+            }
         case let .queue(command) where !command.video.videoId.isEmpty:
             onQueueAdd?(command)
         case let .player(event):
-            onPlayerEvent?(event)
+            if fromWatch || watchWebView == nil { onPlayerEvent?(event) }
         default:
             break
         }
@@ -208,15 +435,16 @@ extension BrowserController {
     }
 
     private func evaluateQueue(_ expression: String, label: String) {
-        webView.evaluateJavaScript(expression) { _, error in
+        activePlaybackWebView.evaluateJavaScript(expression) { _, error in
             if let error {
                 Log.queue.error("\(label, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
 
-    /// Starts playing a queue item. Returns false (and does nothing) for an invalid id or
-    /// when `queue-bridge.js` is not present in the page.
+    /// Starts playing a queue item. Returns false (and does nothing) for an invalid id.
+    /// With no watch web view yet, the video opens in a freshly created watch web view;
+    /// otherwise YouTube's own SPA router plays it inside the watch web view.
     @discardableResult
     func playVideo(id: String) -> Bool {
         guard Self.isValidVideoId(id) else {
@@ -224,10 +452,22 @@ extension BrowserController {
             return false
         }
         diagnostics.appendLog(script: "queue", level: "info", message: "play \(id)")
-        evaluateQueue(
-            "window.__onlyuQueue && window.__onlyuQueue.playVideoById(\(Self.jsString(id)))",
-            label: "playVideo"
-        )
+        guard let watch = watchWebView else {
+            openWatch(videoId: id, source: "queue")
+            return true
+        }
+        let wasMiniplayer = (watchPresentation == .miniplayer)
+        if watchPresentation != .fullscreen { expandWatch(source: "queue") }
+        if wasMiniplayer {
+            // The watch page is still mounted; just navigate it to the new video.
+            watch.evaluateJavaScript("window.__onlyuQueue && window.__onlyuQueue.playVideoById(\(Self.jsString(id)))") { _, error in
+                if let error {
+                    Log.queue.error("playVideo failed: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+        } else {
+            evaluateQueue("window.__onlyuQueue && window.__onlyuQueue.playVideoById(\(Self.jsString(id)))", label: "playVideo")
+        }
         return true
     }
 
@@ -253,28 +493,29 @@ extension BrowserController {
 // MARK: - Miniplayer (native → page)
 
 extension BrowserController {
-    /// Starts the in-page miniplayer from native code (diagnostics, shortcuts, tests).
-    /// The user-facing entry point is the chevron button in the player (miniplayer.js).
+    /// Starts the miniplayer from native code (diagnostics, shortcuts, tests).
+    /// The user-facing entry point is the chevron button inside the watch web view.
     func enterMiniplayer() {
         diagnostics.appendLog(script: "miniplayer", level: "info", message: "enter from native")
-        webView.evaluateJavaScript("window.__onlyuMini && window.__onlyuMini.enter()") { _, error in
+        activePlaybackWebView.evaluateJavaScript("window.__onlyuMini && window.__onlyuMini.enter()") { _, error in
             if let error {
                 Log.pip.error("enterMiniplayer failed: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
 
-    /// Leaves the miniplayer and returns to the watch page.
+    /// Leaves the miniplayer and grows the watch web view back to full screen.
     func exitMiniplayer() {
         diagnostics.appendLog(script: "miniplayer", level: "info", message: "exit from native")
-        webView.evaluateJavaScript("window.__onlyuMini && window.__onlyuMini.exit({focus:true})") { _, _ in }
+        expandWatch(source: "native-exit")
     }
 }
 
 // MARK: - UIGestureRecognizerDelegate
 
 extension BrowserController: UIGestureRecognizerDelegate {
-    /// The hidden three-finger double tap must not block YouTube's own taps and scroll gestures.
+    /// The hidden three-finger double tap and the watch edge-back gesture must not block
+    /// YouTube's own taps and scroll gestures.
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
         true

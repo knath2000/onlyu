@@ -23,6 +23,8 @@ struct ScriptLoader {
         Module(name: "queue-bridge", injectionTime: .atDocumentEnd, forMainFrameOnly: false),
         // Miniplayer: page-side card + top-left chevron button (`window.__onlyuMini`, top frame only).
         Module(name: "miniplayer", injectionTime: .atDocumentEnd, forMainFrameOnly: true),
+        // Stage 2 router: browse /watch taps → openWatch; watch back → watchExit (top frame only).
+        Module(name: "watch-router", injectionTime: .atDocumentEnd, forMainFrameOnly: true),
     ]
 
     func makeUserScripts() -> [WKUserScript] {

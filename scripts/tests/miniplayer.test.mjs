@@ -115,16 +115,19 @@ function selectors(selector) {
   return selector.split(',').map((s) => s.trim()).filter(Boolean).map((part) => {
     const pieces = part.split(/\s+/);
     const own = pieces[pieces.length - 1];
-    const tokens = own.split(/(?=[.#])/);
-    const attrMatch = own.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
+    // Pull out an attribute part (optionally with a value) and a `[class*="x"]` part first.
+    const attrMatch = own.match(/\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]/);
+    const classContainsMatch = own.match(/\[class\*="([^"]+)"\]/);
+    const rest = own.replace(/\[[^\]]*\]/g, '');
+    const tokens = rest.split(/(?=[.#])/).filter(Boolean);
+    const tagToken = tokens.find((t) => !t.startsWith('.') && !t.startsWith('#'));
     return {
+      tag: tagToken || null,
       id: tokens.filter((t) => t.startsWith('#')).map((t) => t.slice(1)),
       classes: tokens.filter((t) => t.startsWith('.')).map((t) => t.slice(1)),
-      attrContains: (() => {
-        const m = own.match(/^\[class\*="([^"]+)"\]$/);
-        return m ? m[1] : null;
-      })(),
-      attr: attrMatch ? attrMatch[1] : null,
+      attrContains: classContainsMatch ? classContainsMatch[1] : null,
+      attr: attrMatch && !classContainsMatch ? attrMatch[1] : null,
+      attrHasValue: !!(attrMatch && attrMatch[2] !== undefined),
       attrValue: attrMatch ? (attrMatch[2] === undefined ? '' : attrMatch[2]) : null,
       ancestor: pieces.length > 1 ? pieces.slice(0, -1).join(' ') : null,
     };
@@ -148,13 +151,18 @@ function queryAll(selector, root) {
   const out = [];
   const sel = selectors(selector);
   const nodeMatches = (el, s) => {
+    if (s.tag && String(el.tagName || '').toUpperCase() !== s.tag.toUpperCase()) return false;
     if (s.attrContains) return String(el.className || '').includes(s.attrContains) || String(el.getAttribute('class') || '').includes(s.attrContains);
-    if (s.attr) return String(el.getAttribute(s.attr) || '') === s.attrValue;
+    if (s.attr) {
+      const val = el.getAttribute(s.attr);
+      if (val === null) return false;
+      return s.attrHasValue ? String(val) === s.attrValue : true;
+    }
     if (s.id.length) {
       return s.id.includes(el.id) && s.classes.every((c) => el.classList.contains(c));
     }
     if (s.classes.length) return s.classes.every((c) => el.classList.contains(c));
-    return false;
+    return !!s.tag;
   };
   const ancestorMatches = (el, anc) => {
     if (!anc) return true;
@@ -176,8 +184,13 @@ function queryOne(selector, root) {
 }
 
 // --- page fixture --------------------------------------------------------------
-function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=abc123def45', playing = 1, scrollY = 0 } = {}) {
+function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=abc123def45', playing = 1, scrollY = 0, manualLong = false } = {}) {
   const messages = [];
+  const docListeners = {};
+  const winListeners = {};
+  const longTimers = [];
+  let timerId = 0;
+  const callListeners = (map, type, event) => { for (const fn of map[type] || []) fn(event || { type }); };
   const documentElement = new FakeElement('html');
   const head = new FakeElement('head');
   const body = new FakeElement('body');
@@ -206,6 +219,17 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
   playerContainer.appendChild(player);
   body.appendChild(playerContainer);
 
+  // YouTube's own in-app Home tab link (the SPA-safe way to return to home).
+  const homeLink = new FakeElement('a');
+  homeLink.setAttribute('href', '/');
+  homeLink.className = 'yt-simple-endpoint';
+  const homeLinkClicks = [];
+  homeLink.click = () => {
+    homeLinkClicks.push(true);
+    if (win.__onHomeLinkClick) win.__onHomeLinkClick();
+  };
+  body.appendChild(homeLink);
+
   const document = {
     documentElement,
     head,
@@ -215,20 +239,39 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
     querySelectorAll: (selector) => queryAll(selector, documentElement),
     createElement: (tag) => new FakeElement(tag),
     createElementNS: (ns, tag) => new FakeElement(tag),
-    addEventListener() {},
+    addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
   };
 
+  const historyBackLog = [];
+  const sessionStore = {};
   const win = {
     scrollY,
+    sessionStorage: {
+      getItem: (k) => (k in sessionStore ? sessionStore[k] : null),
+      setItem: (k, v) => { sessionStore[k] = String(v); },
+      removeItem: (k) => { delete sessionStore[k]; },
+    },
     location: { hostname, pathname: path, search, href: 'https://' + hostname + path + search },
+    history: {
+      back() {
+        historyBackLog.push(win.location.pathname + win.location.search);
+        if (win.__onHistoryBack) win.__onHistoryBack();
+      },
+    },
     getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
     scrollTo(x, y) { win.scrollY = y; },
     webkit: { messageHandlers: { onlyu: { postMessage: (m) => messages.push(m) } } },
     document,
-    setTimeout: (fn) => { try { fn(); } catch (e) { /* ignore */ } return 0; },
-    clearTimeout() {},
+    setTimeout: (fn, delay) => {
+      timerId += 1;
+      if (manualLong && delay >= 500) { longTimers.push({ id: timerId, fn }); return timerId; }
+      try { fn(); } catch (e) { /* ignore */ }
+      return timerId;
+    },
+    clearTimeout(id) { const i = longTimers.findIndex((t) => t.id === id); if (i >= 0) longTimers.splice(i, 1); },
     setInterval: () => 0,
     MutationObserver: class { observe() {} },
+    addEventListener(type, fn) { (winListeners[type] ||= []).push(fn); },
   };
   win.window = win;
   win.top = win;
@@ -239,7 +282,27 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
     playerContainer,
     video,
     messages,
+    historyBackLog,
+    homeLinkClicks,
+    homeLink,
     logs() { return messages.filter((m) => m.type === 'log').map((m) => m.message); },
+    fire(type, event) { callListeners(docListeners, type, event); callListeners(winListeners, type, event); },
+    fireWindow(type, event) { callListeners(winListeners, type, event); },
+    go(pathname, search = '') {
+      win.location.pathname = pathname;
+      win.location.search = search;
+      win.location.href = 'https://' + win.location.hostname + pathname + search;
+      callListeners(docListeners, 'yt-navigate-finish', { type: 'yt-navigate-finish' });
+    },
+    scroll(y) {
+      win.scrollY = y;
+      callListeners(winListeners, 'scroll', { type: 'scroll' });
+    },
+    flushLongTimers() {
+      const pending = longTimers.splice(0);
+      for (const t of pending) { try { t.fn(); } catch (e) { /* ignore */ } }
+    },
+    pendingLongTimers() { return longTimers.length; },
     run() { vm.runInNewContext(code, win, { filename: 'miniplayer.js' }); return win.__onlyuMini; },
   };
 }
@@ -248,7 +311,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
 {
   const page = makePage({ scrollY: 480 });
   const mini = page.run();
-  assert.equal(mini.version, '0.4.1');
+  assert.equal(mini.version, '0.6.0');
   assert.equal(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'miniplayer'), true);
 
   const committed = mini.enter();
@@ -300,27 +363,21 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
   assert.equal(page.document.documentElement.classList.contains('onlyu-miniplayer'), false);
 }
 
-// --- 5. Expand after moving to another page navigates back to the video ---------
+// --- 5. Expand on the watch web view posts native "expand"; never navigates --------------
 {
   const page = makePage({ scrollY: 200 });
   const mini = page.run();
   mini.enter();
-  page.win.location.pathname = '/';
-  page.win.location.search = '';
-  page.win.location.href = 'https://m.youtube.com/';
-  const links = [];
-  page.document.createElement = (tag) => {
-    const element = new FakeElement(tag);
-    if (tag === 'a') {
-      element.click = () => links.push(element.getAttribute('href'));
-      element.style = { cssText: '' };
-    }
-    return element;
-  };
-  // The page sets `style.cssText`, which the fake element supports via the style object.
+  const closed = page.messages.filter((m) => m.type === 'miniplayer' && m.state === 'closed');
+  assert.equal(closed.length, 0, 'no close yet');
+  const links = recordAnchors(page);
   mini.expand('test');
-  assert.equal(page.document.documentElement.classList.contains('onlyu-miniplayer'), false, 'card closed before navigating');
-  assert.ok(links.includes('/watch?v=abc123def45'), 'opens the video that was playing');
+  assert.equal(page.document.documentElement.classList.contains('onlyu-miniplayer'), false, 'card class removed');
+  assert.deepEqual(links, [], 'expand never navigates / creates a synthetic anchor');
+  assert.equal(page.historyBackLog.length, 0, 'expand never touches history');
+  const last = page.messages.filter((m) => m.type === 'miniplayer' && m.state === 'closed').at(-1);
+  assert.equal(last.action, 'expand', 'native told to grow the watch web view');
+  assert.ok(page.logs().some((m) => /expanded miniplayer in place \(test, native expand\)/.test(m)));
 }
 
 // --- 6. YouTube's own close and expand controls ---------------------------------
@@ -508,6 +565,90 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
   assert.equal(chevron.classList.contains('onlyu-miniplayer-chevron-overlay'), false, 'chevron uses the portal placement, not the overlay fallback');
   assert.ok(placed.n >= 1, 'portal placement nudged');
   assert.equal(page.player.contains(layer), false, 'precondition: the overlay portal is not inside #movie_player');
+}
+
+function recordAnchors(page) {
+  const links = [];
+  const baseCreate = page.document.createElement;
+  page.document.createElement = (tag) => {
+    const element = baseCreate(tag);
+    if (tag === 'a') element.click = () => links.push(element.getAttribute('href'));
+    return element;
+  };
+  return links;
+}
+
+// --- 18. Stage 2 card CSS fills the native card-sized watch viewport -------------------
+{
+  const page = makePage();
+  page.run();
+  const css = page.document.getElementById('onlyu-miniplayer-style').textContent;
+  assert.ok(css.includes('width: 100vw !important'), 'container fills card viewport width');
+  assert.ok(css.includes('height: 100vh !important'), 'container fills card viewport height');
+  assert.ok(css.includes('left: 0 !important'), 'container pinned to top-left of the watch view');
+  assert.ok(css.includes('max-width: none !important'), 'old 58vw cap removed');
+  assert.ok(css.includes('display: block !important'), 'visibility still forced');
+  assert.ok(css.includes('height: 100% !important'), 'player fills the container');
+  assert.ok(!css.includes('min(58vw, 300px)'), 'page no longer positions the card itself');
+}
+
+// --- 19. Entering never navigates: no history.back, no Home link, no anchor ------------
+{
+  const page = makePage({ manualLong: true });
+  const links = recordAnchors(page);
+  const mini = page.run();
+  const res = mini.enter();
+  assert.equal(res.ok, true);
+  assert.equal(page.historyBackLog.length, 0, 'no history traversal');
+  assert.equal(page.homeLinkClicks.length, 0, 'no in-app Home click');
+  assert.deepEqual(links, [], 'no anchor navigation');
+  assert.equal(page.win.location.pathname, '/watch', 'watch web view stays on the watch page');
+  const active = page.messages.filter((m) => m.type === 'miniplayer' && m.state === 'active');
+  assert.equal(active.length, 1, 'native told to collapse the watch web view');
+  assert.equal(mini.isActive(), true);
+  assert.equal(page.pendingLongTimers(), 0, 'no route fallback timers');
+}
+
+// --- 20. Close control posts native "close" action -------------------------------------
+{
+  const page = makePage();
+  const mini = page.run();
+  mini.enter();
+  const wrap = find(page.document.documentElement, (el) => String(el.className || '').split(/\s+/).includes('onlyu-miniplayer-controls'));
+  const close = find(wrap, (el) => String(el.className).includes('onlyu-mini-close'));
+  close.dispatchEvent({ type: 'click', stopPropagation() {}, preventDefault() {} });
+  assert.equal(mini.isActive(), false);
+  assert.equal(page.player.stopped, true, 'close stops playback');
+  const last = page.messages.filter((m) => m.type === 'miniplayer' && m.state === 'closed').at(-1);
+  assert.equal(last.action, 'close', 'native told to dismiss the watch web view');
+}
+
+// --- 21. Auto-advance / next video inside the watch view keeps the card alive ----------
+{
+  const page = makePage();
+  const mini = page.run();
+  mini.enter();
+  page.player.getVideoData = () => ({ video_id: 'next1234567' });
+  assert.equal(mini.isActive(), true);
+  // YouTube's SPA changes the watch URL for the next video while the card is up.
+  page.go('/watch', '?v=next1234567');
+  assert.equal(mini.isActive(), true, 'card stays active across watch route change');
+  assert.equal(page.logs().some((m) => /card closed/.test(m)), false);
+  assert.equal(mini.state().videoId, 'next1234567', 'video id follows the card video');
+  assert.ok(page.logs().some((m) => /card video changed abc123def45 → next1234567/.test(m)));
+}
+
+// --- 22. Row chevron tap enters the Stage 2 card (no navigation) ------------------------
+{
+  const page = makePage({ manualLong: true });
+  const links = recordAnchors(page);
+  const mini = page.run();
+  const chevron = find(page.document.documentElement, (el) => el.getAttribute('data-onlyu-miniplayer-chevron') === '1');
+  chevron.dispatchEvent({ type: 'click', currentTarget: chevron, stopPropagation() {}, preventDefault() {} });
+  assert.equal(mini.isActive(), true);
+  assert.equal(page.messages.some((m) => m.type === 'miniplayer' && m.state === 'active'), true);
+  assert.deepEqual(links, [], 'no navigation from chevron');
+  assert.equal(page.historyBackLog.length, 0);
 }
 
 console.log('miniplayer.js harness: all checks passed');

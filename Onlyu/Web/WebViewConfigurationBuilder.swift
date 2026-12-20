@@ -18,7 +18,9 @@ enum WebViewConfigurationBuilder {
     /// iPhone 14 Pro. Requiring hardware decode for VP9 only helped YouTube drop it.
     private static let hardwareOnlyCodecs = ["av01", "av1"]
 
-    static func makeConfiguration(scriptLoader: ScriptLoader) -> WKWebViewConfiguration {
+    /// `role` is "browse" for the persistent home web view or "watch" for the video web view;
+    /// `watch-router.js` reads it from `window.__onlyuRole`.
+    static func makeConfiguration(scriptLoader: ScriptLoader, role: String = "browse") -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
 
         // Persistent cookies and storage: keeps the Google sign-in across launches.
@@ -42,6 +44,7 @@ enum WebViewConfigurationBuilder {
         // future WebKit build removes it, `codec-guard.js` applies a JavaScript fallback.
         // Personal-use tradeoff, documented in docs/ARCHITECTURE.md §3 and docs/PLAN.md D10.
         let hardwareDecodeRequired = requireHardwareDecode(for: configuration)
+        addRoleScript(to: configuration, role: role)
         addMediaPolicyScript(to: configuration, hardwareDecodeRequired: hardwareDecodeRequired)
 
         // Deliberately no `applicationNameForUserAgent`: Google refuses sign-in from
@@ -96,6 +99,16 @@ enum WebViewConfigurationBuilder {
             return applied.contains("av01")
         }
         return true
+    }
+
+    /// Tells `watch-router.js` which web view it is running in (Stage 2 dual-webview shell).
+    private static func addRoleScript(to configuration: WKWebViewConfiguration, role: String) {
+        let safeRole = role == "watch" ? "watch" : "browse"
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: "window.__onlyuRole = \"\(safeRole)\";",
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
     }
 
     /// Tells `codec-guard.js` whether WebKit is already enforcing the policy, so the script

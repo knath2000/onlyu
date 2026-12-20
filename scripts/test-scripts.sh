@@ -21,3 +21,4 @@ node scripts/tests/background.test.mjs Onlyu/Scripts/background.js
 node scripts/tests/ui-cleanup.test.mjs Onlyu/Scripts/ui-cleanup.js
 node scripts/tests/queue-bridge.test.mjs Onlyu/Scripts/queue-bridge.js
 node scripts/tests/miniplayer.test.mjs Onlyu/Scripts/miniplayer.js
+node scripts/tests/watch-router.test.mjs Onlyu/Scripts/watch-router.js

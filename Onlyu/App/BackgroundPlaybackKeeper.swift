@@ -39,7 +39,8 @@ final class BackgroundPlaybackKeeper {
     /// soon as the app returns to the foreground, or by the expiration handler.
     private static let backgroundTaskTimeLimitSeconds = 28
 
-    private let webView: WKWebView
+    /// Returns the web view that currently owns playback (watch view when present, else browse).
+    private let webViewProvider: () -> WKWebView?
     private let diagnostics: DiagnosticsStore
 
     private var observers: [NSObjectProtocol] = []
@@ -48,8 +49,8 @@ final class BackgroundPlaybackKeeper {
     private var taskExpiryTask: Task<Void, Never>?
     private var wasPlayingAtInterruption = false
 
-    init(webView: WKWebView, diagnostics: DiagnosticsStore) {
-        self.webView = webView
+    init(webViewProvider: @escaping () -> WKWebView?, diagnostics: DiagnosticsStore) {
+        self.webViewProvider = webViewProvider
         self.diagnostics = diagnostics
 
         let center = NotificationCenter.default
@@ -284,6 +285,7 @@ final class BackgroundPlaybackKeeper {
     /// diagnostics (throttled) so a failing background evaluation is visible in the app.
     private func evaluateBoolReportingErrors(_ script: String, label: String?) async -> (value: Bool, error: String?) {
         do {
+            guard let webView = webViewProvider() else { return (false, "no web view") }
             let value = try await webView.evaluateJavaScript(script)
             if let number = value as? NSNumber { return (number.boolValue, nil) }
             return (value as? Bool ?? false, nil)
