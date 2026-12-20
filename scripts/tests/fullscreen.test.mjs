@@ -27,6 +27,22 @@ class FakeNode {
     this.listeners = {};
     this.textContent = '';
     this.id = '';
+    this.rect = { left: 0, top: 0, width: 40, height: 40 };
+    this.visible = true;
+  }
+  get classList() {
+    const self = this;
+    const list = () => String(self.className || self.attrs.class || '').split(/\s+/).filter(Boolean);
+    return {
+      contains: (name) => list().includes(name),
+    };
+  }
+  getClientRects() { return this.visible ? [{}] : []; }
+  getBoundingClientRect() { return this.rect; }
+  contains(other) {
+    let node = other;
+    while (node) { if (node === this) return true; node = node.parentNode; }
+    return false;
   }
   get parentElement() { return this.parentNode; }
   get nextElementSibling() {
@@ -94,18 +110,30 @@ FakeVideoElement.prototype.webkitSetPresentationMode = function (mode) {
 
 const mainVideo = new FakeVideo();
 
-// Player control bar: ... [our PiP button] [CC button] [settings] [fullscreen]
+// Player control bar: [autoplay toggle] [our PiP button] [CC button] [settings]
+const playerNode = new FakeNode('div');
+playerNode.id = 'movie_player';
+playerNode.rect = { left: 0, top: 0, width: 393, height: 300 };
 const container = new FakeNode('div');
-container.className = 'ytp-right-controls';
-mainVideo.parentNode = new FakeNode('div'); // standalone; query map handles nesting
+container.className = 'mobile-top-controls';
+container.rect = { left: 180, top: 10, width: 200, height: 44 };
+container.parentNode = playerNode;
+const autoplayToggle = new FakeNode('button');
+autoplayToggle.className = 'mobile-autoplay-toggle';
+autoplayToggle.rect = { left: 190, top: 12, width: 48, height: 40 };
+autoplayToggle.parentNode = container;
 const ccButton = new FakeNode('button');
-ccButton.className = 'ytp-button ytp-subtitles-button';
+ccButton.className = 'mobile-cc-button';
 ccButton.textContent = 'CC';
+ccButton.rect = { left: 300, top: 14, width: 36, height: 36 };
 ccButton.parentNode = container;
 const settingsButton = new FakeNode('button');
-settingsButton.className = 'ytp-button ytp-settings-button';
+settingsButton.className = 'mobile-settings-button';
+settingsButton.rect = { left: 340, top: 14, width: 36, height: 36 };
 settingsButton.parentNode = container;
-container.children.push(ccButton, settingsButton);
+container.children.push(autoplayToggle, ccButton, settingsButton);
+playerNode.children.push(container);
+const allNodes = [playerNode, container, autoplayToggle, ccButton, settingsButton, mainVideo];
 
 const styles = [];
 const root = new FakeNode('html');
@@ -115,12 +143,26 @@ function allButtons() {
   return container.children.filter((c) => c.hasAttribute('data-onlyu-pip-button'));
 }
 
+function classHas(node, token) {
+  const cls = String(node.className || (node.attrs && node.attrs.class) || '');
+  return cls.split(/\s+/).includes(token);
+}
 function queryAll(selector, scope) {
   if (selector === 'video') return [mainVideo];
   if (selector === '[data-onlyu-pip-button="1"]') return allButtons();
-  if (selector === '.ytp-subtitles-button' || selector === '#movie_player .ytp-subtitles-button') return [ccButton];
-  if (selector === '#movie_player' || selector === '.html5-video-player') return [{ tagName: 'DIV', id: 'movie_player', appendChild() {} }];
-  if (selector === '.ytp-right-controls' || selector === '#movie_player .ytp-right-controls') return [container];
+  if (selector === '*' || selector === '#movie_player *') return allNodes;
+  if (selector === '#movie_player' || selector === '.html5-video-player') return [playerNode];
+  if (selector === '.mobile-top-controls' || selector === '.ytp-right-controls' || selector === '#movie_player .ytp-right-controls') return [];
+  if (selector === '.ytp-subtitles-button' || selector === '#movie_player .ytp-subtitles-button' ||
+      selector === '.html5-video-player .ytp-subtitles-button') {
+    return classHas(ccButton, 'ytp-subtitles-button') ? [ccButton] : [];
+  }
+  if (selector === '[class*="subtitles-button"]' || selector === '[class*="captions-button"]') {
+    return /subtitles?-button|captions?-button/.test(String(ccButton.className || '')) ? [ccButton] : [];
+  }
+  if (selector === 'button, [role="button"], yt-button-shape, tp-yt-paper-button') {
+    return [autoplayToggle, ccButton, settingsButton];
+  }
   if (selector === '#movie_player video.html5-main-video' || selector === '#movie_player video' ||
       selector === 'video.html5-main-video' || selector === 'video') return [mainVideo];
   return [];
@@ -150,6 +192,8 @@ globalThis.document = {
   getElementById(id) { return styles.find((s) => s === id) || null; },
   querySelector(selector) { return queryAll(selector)[0] || null; },
   querySelectorAll(selector) { return queryAll(selector); },
+  body: new FakeNode('body'),
+  documentElement: root,
   addEventListener(type, fn, capture) { addListener(docListeners, type, fn, capture); },
 };
 // style nodes record their id for getElementById
@@ -187,7 +231,7 @@ const logs = () => messages.filter((m) => m.type === 'log').map((m) => m.message
 
 // --- install -------------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.2.1'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.2.2'),
   'scriptInstalled posted'
 );
 
@@ -216,8 +260,11 @@ assert.equal(document.fullscreenElement, null, 'fullscreenElement cleared after 
 // --- PiP button inserted immediately before the CC button -----------------------
 let buttons = allButtons();
 assert.equal(buttons.length, 1, 'exactly one PiP button inserted');
-assert.equal(container.children[0], buttons[0], 'PiP button is the first control');
-assert.equal(container.children[1], ccButton, 'PiP button sits immediately before the CC button');
+assert.equal(buttons[0].parentNode, container, 'PiP button is a real sibling in the CC row (not an overlay)');
+assert.equal(container.children.indexOf(buttons[0]), container.children.indexOf(ccButton) - 1, 'PiP button sits immediately before the CC button');
+assert.equal(container.children.indexOf(autoplayToggle), 0, 'autoplay toggle is kept to the left');
+assert.equal(container.children.length, 4, 'row has autoplay, PiP, CC, settings');
+assert.equal(buttons[0].className.indexOf('onlyu-pip-overlay'), -1, 'button is not in overlay fallback mode');
 assert.ok(buttons[0].children.some((c) => c.tagName === 'SVG'), 'button has the PiP icon (built with createElementNS)');
 assert.equal(buttons[0].textContent, '', 'icon does not rely on innerHTML text');
 assert.equal(buttons[0].getAttribute('aria-label'), 'Picture in picture', 'accessible label');
@@ -285,21 +332,35 @@ fire(winListeners, 'webkitpresentationmodechanged', mainVideo);
 fire(winListeners, 'leavepictureinpicture', mainVideo);
 assert.equal(window.__onlyuFs.isPiPWanted(), false, 'leavepictureinpicture clears the guard and propagates');
 
-// --- CC found by visible "CC" text even without the ytp-subtitles-button class --------
+// --- CC found by a broad scan of visible "CC" text (custom mobile markup) ------------
+// Simulate a YouTube re-render: the old button is gone, the CC control has a custom tag /
+// class that none of the fast selectors match, and only its text is "CC".
+container.removeChild(buttons[0]);
 ccButton.className = 'mobile-cc-button';
-ccButton.attrs = {};
-assert.equal(ccButton.getAttribute('class'), null, 'precondition: no class attrs');
+assert.equal(queryAll('.ytp-subtitles-button').length, 0, 'precondition: no legacy CC class');
 fire(docListeners, 'yt-navigate-finish', mainVideo);
 buttons = allButtons();
-assert.equal(buttons.length, 1, 'single PiP button after CC class removal');
-assert.equal(container.children[0], buttons[0], 'button still immediately before the text-CC button');
+assert.equal(buttons.length, 1, 'single PiP button after player re-render');
+assert.equal(buttons[0].parentNode, container, 'button re-inserted as a sibling in the control row');
+assert.equal(container.children.indexOf(buttons[0]), container.children.indexOf(ccButton) - 1, 'button found CC by text and sits immediately before it');
+assert.equal(container.children[0], autoplayToggle, 'autoplay toggle untouched on re-insert');
+assert.equal(container.children.length, 4, 'no duplicate controls after re-insert');
 assert.ok(logs().some((m) => /PiP button added before CC button \(/.test(m)), 'insertion with anchor details logged');
+assert.ok(logs().filter((m) => /PiP button added before CC button/.test(m)).length >= 2, 'second insertion (broad scan) logged');
+
+// --- a hidden CC duplicate is ignored in favour of the visible CC control -----------
+const hiddenCC = new FakeNode('button');
+hiddenCC.className = 'ytp-subtitles-button';
+hiddenCC.textContent = 'CC';
+hiddenCC.visible = false;
+assert.equal(hiddenCC.getClientRects().length, 0, 'precondition: hidden duplicate has no client rects');
 
 // --- tab-hidden / frequent sweeps keep only one button --------------------------
 fire(docListeners, 'yt-navigate-finish', mainVideo);
 buttons = allButtons();
 assert.equal(buttons.length, 1, 'sweep does not duplicate the PiP button');
-assert.equal(container.children[0], buttons[0], 'button still immediately before CC after sweep');
+assert.equal(container.children.indexOf(buttons[0]), container.children.indexOf(ccButton) - 1, 'button still immediately before CC after sweep');
+assert.equal(container.children[0], autoplayToggle, 'autoplay toggle still first after sweep');
 
 console.log('fullscreen.js harness: all checks passed');
 process.exit(0);

@@ -26,10 +26,18 @@
 //         with createElementNS (no innerHTML / Trusted Types issues); styling is self-
 //         contained; and there is a positioned overlay fallback in the player if no control
 //         anchor exists. The autoplay toggle is left untouched.
+// v0.2.2 (app v0.5.2): v0.2.1 still missed the mobile CC control (custom element, not
+//         button[role]/ytp-subtitles-button) and fell back to a fixed overlay that sat on
+//         top of the autoplay toggle. The CC control is now found by scanning every element
+//         in the player for visible "CC" text / caption aria-label / subtitle class and
+//         walking up to the control-sized clickable box; the button is inserted as a real
+//         sibling immediately before it (row reflows; autoplay toggle stays in place) with
+//         smaller 40 px / 24 px styling and explicit gaps. The overlay fallback (only when
+//         no CC exists at all) sits top-left so it never covers autoplay.
 (function () {
   'use strict';
 
-  var VERSION = '0.2.1';
+  var VERSION = '0.2.2';
 
   function post(payload) {
     try {
@@ -503,19 +511,18 @@
       style.textContent = [
         '.onlyu-pip-button {',
         '  display: inline-flex !important; align-items: center !important; justify-content: center !important;',
-        '  width: 44px !important; height: 44px !important; min-width: 44px !important; padding: 0 !important;',
-        '  margin: 0 2px !important; background: transparent !important; border: 0 !important;',
+        '  width: 40px !important; height: 40px !important; min-width: 40px !important; padding: 0 !important;',
+        '  margin: 0 3px !important; background: transparent !important; border: 0 !important;',
         '  color: #fff !important; vertical-align: middle !important; position: relative !important;',
         '  flex: 0 0 auto !important; box-sizing: border-box !important; cursor: pointer !important;',
         '  -webkit-tap-highlight-color: transparent !important; z-index: 2 !important;',
         '}',
-        '.onlyu-pip-button svg { width: 26px !important; height: 26px !important; display: block !important;',
+        '.onlyu-pip-button svg { width: 24px !important; height: 24px !important; display: block !important;',
         '  pointer-events: none !important; }',
         '.onlyu-pip-button.onlyu-pip-overlay {',
-        '  position: absolute !important; top: 8px !important; right: 104px !important;',
+        '  position: absolute !important; top: 8px !important; left: 8px !important; right: auto !important;',
         '  z-index: 2147483000 !important; background: rgba(0, 0, 0, 0.45) !important;',
-        '  border-radius: 50% !important; width: 40px !important; height: 40px !important;',
-        '  min-width: 40px !important;',
+        '  border-radius: 50% !important; margin: 0 !important;',
         '}',
         '.onlyu-pip-button[data-onlyu-pip-active="1"] svg rect.onlyu-pip-frame { stroke: #f00 !important; }',
         '.onlyu-pip-button[data-onlyu-pip-active="1"] svg rect.onlyu-pip-inner { fill: #f00 !important; }'
@@ -581,63 +588,115 @@
     return out;
   }
 
+  function normalizedText(el) {
+    try { return (el.textContent || '').replace(/\s+/g, ' ').trim(); } catch (e) { return ''; }
+  }
+
   function matchesCC(el) {
     if (!el) { return false; }
     try {
+      var cls = '';
       if (el.classList && el.classList.contains('ytp-subtitles-button')) { return true; }
+      cls = String((el.getAttribute && el.getAttribute('class')) || el.className || '');
+      if (/subtitles?-button|captions?-button|closed-caption/i.test(cls)) { return true; }
       var aria = (el.getAttribute && el.getAttribute('aria-label')) || '';
       if (/subtitles|closed\s*captions?|captions?/i.test(aria)) { return true; }
-      var text = (el.textContent || '').replace(/\s+/g, '').toUpperCase();
+      var text = normalizedText(el).replace(/\s+/g, '').toUpperCase();
       if (text === 'CC' || text === 'CC✓') { return true; }
     } catch (e) {}
     return false;
   }
 
+  function rectOf(el) {
+    try {
+      if (el && typeof el.getBoundingClientRect === 'function') { return el.getBoundingClientRect(); }
+    } catch (e) {}
+    return null;
+  }
+
+  /** Walk from the innermost "CC" node up to the control-sized box that holds it. */
+  function controlFor(el) {
+    var node = el;
+    var base = rectOf(el);
+    for (var depth = 0; depth < 5 && node; depth++) {
+      var tag = String(node.tagName || '').toUpperCase();
+      var role = '';
+      var cls = '';
+      try {
+        role = (node.getAttribute && node.getAttribute('role')) || '';
+        cls = String((node.getAttribute && node.getAttribute('class')) || node.className || '');
+      } catch (e) {}
+      if (tag === 'BUTTON' || tag === 'A' || role === 'button' ||
+          /BUTTON/.test(tag) || /button/i.test(cls)) {
+        return node;
+      }
+      var parent = node.parentNode;
+      if (!parent || parent === document.body || parent === document.documentElement) { break; }
+      var pr = rectOf(parent);
+      // Stop before a row/cluster that is much larger than the CC node: inserting there would
+      // put the PiP button to the left of the autoplay toggle / whole toolbar.
+      if (base && pr && (pr.width > base.width + 48 || pr.height > base.height + 24)) { break; }
+      node = parent;
+    }
+    return node || el;
+  }
+
   function findCCButton() {
-    var candidates = [];
-    var selectors = [
+    // 1. Fast path: well-known class names on visible elements anywhere in the player.
+    var classSelectors = [
       '#movie_player .ytp-subtitles-button',
       '.html5-video-player .ytp-subtitles-button',
       '.ytp-subtitles-button',
-      '#movie_player button[aria-label*="caption" i]',
-      '#movie_player button[aria-label*="subtitle" i]',
-      '#movie_player button',
-      '#movie_player [role="button"]',
-      '#movie_player yt-button-shape',
-      '.html5-video-player button',
-      '.html5-video-player [role="button"]',
-      '.html5-video-player yt-button-shape'
+      '[class*="subtitles-button"]',
+      '[class*="captions-button"]'
     ];
-    for (var i = 0; i < selectors.length; i++) {
+    for (var i = 0; i < classSelectors.length; i++) {
       var found;
-      try { found = document.querySelectorAll(selectors[i]); } catch (e) { found = []; }
+      try { found = document.querySelectorAll(classSelectors[i]); } catch (e) { found = []; }
       for (var j = 0; j < found.length; j++) {
-        if (candidates.indexOf(found[j]) < 0 && isVisible(found[j]) && matchesCC(found[j])) {
-          candidates.push(found[j]);
-        }
+        if (isVisible(found[j])) { return controlFor(found[j]); }
       }
-      if (candidates.length) { break; }
     }
-    if (!candidates.length) {
-      // Last resort: scan every clickable element for visible "CC" text / caption aria-label.
+
+    // 2. Broad scan: every visible element inside the player (mobile watch page draws CC as
+    //    a custom control, not necessarily button[role=button] or .ytp-subtitles-button).
+    var player = findPlayerContainer();
+    var matches = [];
+    var scopes = [];
+    if (player) { scopes.push(player); }
+    scopes.push(document);
+    for (var s = 0; s < scopes.length; s++) {
       var all;
-      try { all = document.querySelectorAll('button, [role="button"], yt-button-shape, tp-yt-paper-button'); } catch (e) { all = []; }
+      try { all = scopes[s].querySelectorAll('*'); } catch (e) { all = []; }
       for (var k = 0; k < all.length; k++) {
-        if (isVisible(all[k]) && matchesCC(all[k])) { candidates.push(all[k]); }
+        var el = all[k];
+        if (!isVisible(el)) { continue; }
+        if (!matchesCC(el)) { continue; }
+        // Ignore a big row whose text only happens to contain CC among other words.
+        var text = normalizedText(el);
+        if (text.length > 12 && !/subtitles|captions/i.test(String((el.getAttribute && el.getAttribute('aria-label')) || ''))) {
+          // still allow if it is a known class-based control
+          var cls = String((el.getAttribute && el.getAttribute('class')) || el.className || '');
+          if (!/subtitles|caption/i.test(cls)) { continue; }
+        }
+        matches.push(el);
       }
+      if (matches.length) { break; }
     }
-    if (!candidates.length) { return null; }
-    // Prefer an actual <button>, then the smallest text node (the CC control itself, not a
-    // toolbar containing it).
-    candidates.sort(function (a, b) {
-      var ab = String(a.tagName).toUpperCase() === 'BUTTON' ? 0 : 1;
-      var bb = String(b.tagName).toUpperCase() === 'BUTTON' ? 0 : 1;
-      if (ab !== bb) { return ab - bb; }
-      var at = (a.textContent || '').length;
-      var bt = (b.textContent || '').length;
-      return at - bt;
+    if (!matches.length) { return null; }
+
+    // Keep only innermost matches (drop ancestors of another match), then prefer the one
+    // with the shortest text (the CC glyph itself).
+    var innermost = matches.filter(function (candidate) {
+      for (var m = 0; m < matches.length; m++) {
+        if (matches[m] !== candidate && candidate.contains && candidate.contains(matches[m])) { return false; }
+      }
+      return true;
     });
-    return candidates[0];
+    innermost.sort(function (a, b) {
+      return normalizedText(a).length - normalizedText(b).length;
+    });
+    return controlFor(innermost[0]);
   }
 
   function findPlayerContainer() {
@@ -689,8 +748,22 @@
 
   function ensurePipButton() {
     ensureStyle();
-    var cc = findCCButton();
     var player = findPlayerContainer();
+
+    // Fast path: if our button is already sitting immediately before a CC-like sibling, keep
+    // it there without rescanning the whole player on every mutation.
+    var currentButtons;
+    try { currentButtons = document.querySelectorAll('[' + PIP_BUTTON_ATTR + '="1"]'); } catch (e) { currentButtons = []; }
+    if (currentButtons.length === 1) {
+      var current = currentButtons[0];
+      var next = current.nextElementSibling;
+      if (current.parentNode && next && next !== current && isVisible(next) && matchesCC(next)) {
+        updateButtonState();
+        return;
+      }
+    }
+
+    var cc = findCCButton();
     var rightControls = null;
     try {
       rightControls = document.querySelector('#movie_player .ytp-right-controls') ||

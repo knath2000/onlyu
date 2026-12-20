@@ -185,7 +185,7 @@ AVAudioSession.interruptionNotification .ended:
 
 Goal: a working fullscreen button on iPhone that sends the `<video>` to iOS's native fullscreen player (which supplies PiP, AirPlay and the lock-screen controls), a PiP button in YouTube's standard player controls (left of CC), and helpers for native/JS PiP.
 
-**Status (v0.2.1, Phase 4, app v0.5.1):** implemented as specified below; verified by `scripts/tests/fullscreen.test.mjs`. Adds besides §3.1–3.2: the in-player PiP button and the PiP guard described at the end of this section.
+**Status (v0.2.2, Phase 4, app v0.5.2):** implemented as specified below; verified by `scripts/tests/fullscreen.test.mjs`. Adds besides §3.1–3.2: the in-player PiP button and the PiP guard described at the end of this section.
 
 ### 3.1 Fullscreen restoration
 
@@ -202,7 +202,7 @@ If `document.fullscreenEnabled` and `document.webkitFullscreenEnabled` are both 
 - Expose:
   ```js
   window.__onlyuFs = {
-    version: "0.2.1",
+    version: "0.2.2",
     enterFullscreen: function () { ... video.webkitEnterFullscreen() ... },
     enterPiP: function () { ... },
     exitPiP: function () { ... },       // clears the guard, then switches inline
@@ -236,6 +236,17 @@ The v0.2.0 button only looked for `.ytp-subtitles-button` / caption aria-labels 
 - Button styling is self-contained in `#onlyu-pip-style` (`display: inline-flex; width/height 44px; background transparent;` 26 px SVG) and no longer depends on YouTube's `.ytp-button` rules. Active PiP state turns the glyph red via `data-onlyu-pip-active="1"`.
 - If no CC anchor is visible yet, the button is appended to `.ytp-right-controls` or, as a last resort, absolutely positioned as an overlay in `#movie_player` (top: 8 px; right: 104 px; translucent circle) and later moved next to CC once it appears. A throttled debug line `PiP button: no CC button / control bar / player found yet` is logged when there is nothing to attach to.
 - Insertion logs `PiP button added before CC button (<tag.class aria="…" text="CC">)` with the matched element description, or the overlay/control-bar fallback line.
+
+
+### 3.6 v0.2.2 fix (app v0.5.2): spacing / overlapping autoplay toggle
+
+v0.2.1's class/button/aria scan still did not recognise the mobile watch page's CC control, so the button fell back to the fixed overlay (`position:absolute; top:8px; right:104px`), which landed on top of the autoplay toggle. v0.2.2:
+
+- `findCCButton()` keeps the class fast path (`ytp-subtitles-button`, `[class*="subtitles-button"]`, `[class*="captions-button"]`) and adds a broad scan of every visible element in `#movie_player` (then `document`) matching text `CC`, a subtitles/captions aria-label, or class `subtitles-button` / `captions-button`. Innermost matches are kept (ancestors dropped), shortest text wins, and `controlFor()` walks up from the inner node to the control-sized clickable box using rect sizes (`rect.width > base.width + 48` or `rect.height > base.height + 24` means we reached the toolbar row and must stop before it).
+- The PiP button is inserted as a **real sibling immediately before the CC control** in its own row, so the flex row reflows and keeps every control in place: autoplay toggle — PiP — CC — gear. The autoplay toggle is never modified or moved by us.
+- Sizing and spacing: button 40×40 px, inline SVG 24×24 px, `margin: 0 3px`, transparent background, white glyph (red while PiP is active). No longer relies on YouTube's `.ytp-button` dimensions.
+- Fast path: once the button is immediately before a CC-like sibling, sweeps only update its active state instead of rescanning the player. Duplicates are removed after re-renders.
+- Overlay fallback (only if no CC control exists anywhere) is now top-left (`top: 8px; left: 8px`) with a translucent circle, so it can never cover the autoplay toggle. Insertion logs `PiP button added before CC button (<matched control description>)`.
 
 ---
 
