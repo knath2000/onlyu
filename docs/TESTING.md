@@ -165,7 +165,7 @@ This confirms the build 36 failure (native `playerT` frozen at 2.75 for the whol
 | 9.2 | Look at the lock screen while audio plays | Title, channel, advancing scrubber and pause glyph are shown (Now Playing owned by Onlyu, not WebKit) |
 | 9.3 | Pause, play, and scrub from the lock screen | Diagnostics logs `remote pause`, `remote play`, or `remote seek`; native audio follows; Now Playing state flips to paused/playing |
 | 9.4 | Unlock the phone | Diagnostics logs `now playing cleared`, `handoff ENTER playerT=…`, `didBecomeActive (audio session restored to inactive mixable, wasExclusive=1)`, `handoffReturn time=… playing=1`; web video resumes at the native clock without an audio interruption and foreground audio keeps working |
-| 9.5 | Lock while the AVPlayer item is still preparing, or when the native player fails/stalls | Native queues the page yield until `readyToPlay`, or aborts (`handoff ABORT reason=not-ready|native-not-playing`); `background.js` resumes the web video; no silence and no double audio |
+| 9.5 | Lock while the AVPlayer item is still preparing, or when the native player fails/stalls | Native queues the page yield until `readyToPlay`, or aborts (`handoff ABORT reason=not-ready` or `reason=native-not-playing`); `background.js` resumes the web video; no silence and no double audio |
 
 ## 7. Smoke test for the weekly re-sign
 
