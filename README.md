@@ -13,7 +13,7 @@ Onlyu does not rebuild YouTube. It wraps YouTube's own mobile web client (`m.you
 | 0 | Workspace, docs, compiling skeleton | ✅ done |
 | 1 | Browser shell & sign-in | ✅ done (v0.2.0, confirmed on device) |
 | 2 | Ad blocking | ✅ done (v0.3.1, confirmed on device; header below status bar) |
-| 3 | Background play | 🟡 v0.4.10 installed on the iPhone — background task now held ~28 s so background audio is established (fixes silent playback after swipe-up); Dynamic Island pause/return state unchanged; verification pending |
+| 3 | Background play | ✅ lock-screen fallback fixed in `background.js` v0.4.9 (build 33) — stall watchdog for ghost-playing (`paused=false` with frozen clock); confirmed working by the user on device (2026-12-20). Native AVPlayer handoff still blocked on `AVPlayerItem` staying `.unknown` |
 | 4 | Fullscreen & Picture-in-Picture | 🟡 v0.5.3 installed on the iPhone — fullscreen PiP confirmed; standard-player PiP button now measures its rect and shifts any overlapping left-hand control (the autoplay toggle) left with CSS `translate` so autoplay — PiP — CC stay clearly spaced; verification pending |
 | 5 | Queue & sleep timer | 🟡 v0.6.0 (build 20) installed — queue core done: "Play next in queue" / "Play last in queue" at the top of YouTube's three-dot video menu (Shorts ignored), native queue panel + pill, drag reorder/remove, tap-to-play, auto-advance, repeat/shuffle, persistence; sleep timer still to come |
 | 6 | Hardening & diagnostics | ⬜ |
@@ -36,6 +36,8 @@ Thin native shell  ──  root container with both web views: watch view full-s
                        the miniplayer card frame; audio session, background task, queue store,
                        fullscreen/PiP hand-off to iOS's own video player
 ```
+
+**v0.9.9 (build 33, `background.js` v0.4.9 — ✅ confirmed working on device 2026-12-20):** fixes lock-screen "ghost playing" after a miniplayer expand → lock flow. With the native AVPlayer handoff not prepared, the single 1445 ms system pause was undone by the pause net (`play() resolved; paused=false`), then WebKit's media clock froze while `video.paused` stayed false and no further pause event arrived — later resume attempts skipped as `skip:not-paused` and the lock-screen Now Playing scrubber extrapolated progress. The 250 ms self-heal interval is now also a stall watchdog: if `currentTime` stays frozen for 900 ms while the element reports playing, it logs `stalled: video reports playing … pause+play kick` and recovers with `pause()` + `play()` every ~900 ms for up to 8 s (real user pauses still flip `paused=true` and stay respected); if playback never recovers it pauses the element so Now Playing matches reality. Harness extended; device-confirmed by the user.
 
 **`miniplayer.js` v0.7.2 (script update — ✅ confirmed working on device 2026-12-20):** the chevron now also enters the miniplayer on a paused video. The paused video stays paused at the same frame, the card shows its Play button, and tapping it resumes playback directly inside the card using the existing controls. Ended, cued and unstarted players are still refused. No native changes; harness §3 + §3b cover it. Confirmed on device by the user.
 

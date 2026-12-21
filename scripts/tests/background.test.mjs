@@ -16,13 +16,32 @@ const video = {
   tagName: 'VIDEO',
   paused: false,
   ended: false,
+  currentTime: 0,
+  frozen: false, // simulate WebKit ghost-playing: paused=false but media clock stalled
   playCalls: 0,
+  pauseCalls: 0,
   play() {
     this.playCalls += 1;
     this.paused = false;
     return Promise.resolve();
   },
+  pause() {
+    this.pauseCalls += 1;
+    this.paused = true;
+    setTimeout(() => {
+      for (const fn of docListeners.pause || []) fn({ target: this });
+    }, 0);
+  },
 };
+// Real playback advances currentTime while not paused (unless the test freezes the clock).
+let clockTickAt = Date.now();
+const clockTimer = setInterval(() => {
+  const now = Date.now();
+  const dt = (now - clockTickAt) / 1000;
+  clockTickAt = now;
+  if (!video.paused && !video.ended && !video.frozen) video.currentTime += dt;
+}, 25);
+clockTimer.unref();
 
 class FakeDocument {
   constructor() {
@@ -78,7 +97,7 @@ vm.runInThisContext(code, { filename: 'background.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.4.8'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.4.9'),
   'scriptInstalled posted'
 );
 const bg = window.__onlyuBg;
@@ -314,6 +333,52 @@ assert.equal(video.paused, true, 'handoff active: self-heal does not resume the 
 assert.equal(video.playCalls, callsBeforeHandoffPause, 'no video play() calls during handoff');
 handoff.activeFlag = false;
 bg.enterForeground();
+
+// --- 9d. ghost playing: paused=false but media clock frozen -> stall watchdog kicks ----
+// Device log 19:57 (build 32): lock-screen pause-net's play() resolved (paused=false), then
+// the media clock froze at t=13.75 and audio stayed silent; no later pause event ever arrived,
+// so resume/self-heal (which only check paused=true) never retried.
+bg.enterForeground();
+video.paused = false;
+video.frozen = false;
+assert.equal(bg.leaveForeground(), true, 'stall test cycle snapshots playing');
+video.frozen = true; // element still reports playing, but currentTime stops advancing
+const callsBeforeStall = video.playCalls;
+const pauseCallsBeforeStall = video.pauseCalls;
+await sleep(1300);
+assert.equal(video.paused, false, 'stall kick leaves element playing');
+assert.ok(video.pauseCalls > pauseCallsBeforeStall, 'stall kick pauses the ghost-playing element first');
+assert.ok(video.playCalls > callsBeforeStall, 'stall kick re-issues play()');
+assert.ok(logs().some((m) => m.includes('stalled: video reports playing')), 'stall detected and logged');
+assert.ok(logs().some((m) => m.includes('stall-kick pause ignored')), 'own pause event ignored by pause net');
+await sleep(20);
+assert.ok(logs().some((m) => m.includes('stall-kick: play() resolved')), 'stall kick play resolved logged');
+// Media recovers and advances again: the watchdog must stop kicking.
+video.frozen = false;
+const callsAfterKick = video.playCalls;
+await sleep(1400);
+assert.equal(video.playCalls, callsAfterKick, 'no repeated kicks once the clock advances');
+assert.ok(video.currentTime > 0.5, 'clock is advancing again');
+bg.enterForeground();
+
+// --- 9e. if stall kicks never recover, pause at the end so Now Playing is truthful -----
+bg.enterForeground();
+video.paused = false;
+video.frozen = false;
+assert.equal(bg.leaveForeground(), true, 'give-up test cycle snapshots playing');
+video.frozen = true;
+const pauseCallsBeforeGiveUp = video.pauseCalls;
+await sleep(9400);
+assert.ok(logs().some((m) => m.includes('stalled playback gave up after')), 'stall watchdog gives up and logs');
+assert.equal(video.paused, true, 'ghost-playing element is paused at give-up so Now Playing matches');
+assert.ok(video.pauseCalls > pauseCallsBeforeGiveUp, 'give-up pauses the element');
+// Expired cycle: native resume must not revive the given-up playback.
+assert.equal(bg.resume(), false, 'native resume does not revive given-up playback');
+const callsAfterGiveUp = video.playCalls;
+await sleep(320);
+assert.equal(video.playCalls, callsAfterGiveUp, 'no kicks after give-up');
+bg.enterForeground();
+video.frozen = false;
 
 // --- 10. passive in sub-frames / non-YouTube hosts ------------------------------
 bg.enterForeground();
