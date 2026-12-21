@@ -20,7 +20,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.5.0';
+  var VERSION = '0.5.1';
 
   function post(payload) {
     try {
@@ -348,6 +348,9 @@
     stallLastKickAt = 0;
     internalPauseAt = 0;
     internalPauseVideo = null;
+    // Let the handoff unwind/roll back first: it may restore and resume the web video itself,
+    // and it may clear its active flag so the final resume below is no longer suppressed.
+    notifyHandoff('onEnterForeground', wasPlayingInCycle);
     if (resumeOnReturn && !handoffActive()) {
       var played = tryPlay(video, 'enterForeground');
       log('debug', 'enterForeground: pause ' + String(now - lastPauseAt) + ' ms before return -> ' +
@@ -355,7 +358,6 @@
     } else if (wasCycle) {
       log('debug', 'enterForeground: cycle reset');
     }
-    notifyHandoff('onEnterForeground', wasPlayingInCycle);
     return true;
   };
 

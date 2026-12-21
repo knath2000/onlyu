@@ -76,7 +76,7 @@ globalThis.fetch = async (url) => {
 vm.runInThisContext(code, { filename: 'native-audio.js' });
 
 // --- Install / passive? --------------------------------------------------------
-assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'native-audio' && m.version === '0.2.1-spike'), 'scriptInstalled posted');
+assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'native-audio' && m.version === '0.2.2-spike'), 'scriptInstalled posted');
 assert.ok(hasLog('fetch hook installed'), 'fetch hook installed');
 const api = window.__onlyuNativeAudio;
 assert.ok(api && api.spike === true, '__onlyuNativeAudio exposed');
@@ -155,11 +155,12 @@ assert.equal(start.rate, 1);
 assert.equal(video.muted, true, 'web video muted while native plays');
 assert.equal(video.paused, true, 'web video paused while native plays');
 assert.ok(hasLog('handoff yield time=33.25'), 'yield logged');
-window.__onlyuHandoff.onEnterForeground(true);
-assert.ok(hasLog('hook ENTER wasPlaying=true'), 'enter hook log');
-assert.equal(api.active(), false, 'handoff inactive after entering foreground');
+assert.equal(api.status().handoffPending, true, 'yield pending until native accepts');
 
 // --- 4. handoffReturn seeks, restores mute and resumes the web video ----------
+api.handoffAccepted({ videoId: 'VIDEO2', prepared: true });
+assert.equal(api.status().handoffPending, false, 'native acknowledgement clears pending');
+assert.equal(api.status().handoffConfirmed, true, 'native acknowledgement confirms handoff');
 video.currentTime = 90;
 video.paused = true;
 video.playbackRate = 1;
@@ -171,6 +172,9 @@ assert.equal(video.muted, false, 'web video unmuted on handoffReturn');
 assert.equal(video.playbackRate, 1.5, 'rate applied');
 assert.ok(hasLog('handoffReturn time=42.50 playing=1'), 'handoffReturn logged');
 assert.equal(native('handoffStart').length, 1, 'no extra handoffStart on return');
+window.__onlyuHandoff.onEnterForeground(true);
+assert.ok(hasLog('hook ENTER wasPlaying=true'), 'enter hook log');
+assert.equal(api.active(), false, 'handoff inactive after entering foreground');
 
 // A previously-muted web video stays muted after handoffReturn.
 video.muted = true;
@@ -250,6 +254,89 @@ assert.equal(native('candidate').filter((c) => c.videoId === 'VIDEO3').length, 0
 assert.equal(native('altRequest').length, 1, 'alternate client request posted when captured response is SABR-only');
 assert.equal(native('altRequest')[0].videoId, 'VIDEO3');
 assert.ok(hasLog('altRequest posted video=VIDEO3'), 'alt request logged');
+
+// --- 5b. A response with no direct URL must never count as a handoff candidate ----
+globalThis.location.href = 'https://m.youtube.com/watch?v=VIDEO3';
+await sleep(320); // let syncTick process the video change
+api.setPrepared(false, 'no-player');
+video.paused = false;
+video.muted = false;
+const startsBeforeNoUrlLeave = native('handoffStart').length;
+window.__onlyuHandoff.onLeaveForeground(true);
+assert.equal(native('handoffStart').length, startsBeforeNoUrlLeave, 'no handoffStart without a posted candidate');
+assert.equal(video.paused, false, 'no-url leave does not pause the web video');
+assert.equal(video.muted, false, 'no-url leave does not mute the web video');
+assert.equal(window.__onlyuHandoff.active(), false, 'no-url leave does not suppress background.js');
+assert.ok(hasLog('handoff not armed (no native candidate)'), 'no-candidate fallback logged');
+
+// --- 5c. Handoff is a confirmed transaction with page-side rollback --------------
+const directResponse = {
+  videoDetails: { videoId: 'VIDEO5', title: 'Direct', lengthSeconds: '300' },
+  streamingData: {
+    adaptiveFormats: [
+      { itag: 140, mimeType: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 128000, url: 'https://example/audio5' }
+    ]
+  }
+};
+globalThis.location.href = 'https://m.youtube.com/watch?v=VIDEO5';
+window.ytInitialPlayerResponse = directResponse;
+await sleep(320);
+assert.equal(api.status().candidatePostedVideoId, 'VIDEO5', 'posted candidate recorded for VIDEO5');
+const handoffStartsFor5 = () => native('handoffStart').filter((m) => m.videoId === 'VIDEO5');
+
+// Rejection -> immediate rollback to the web player.
+video.paused = false;
+video.muted = false;
+video.currentTime = 20;
+window.__onlyuHandoff.onLeaveForeground(true);
+assert.equal(handoffStartsFor5().length, 1, 'VIDEO5 yields with a posted candidate');
+assert.equal(video.paused, true, 'provisional yield pauses web video');
+assert.equal(api.status().handoffPending, true, 'yield waits for native acknowledgement');
+api.handoffRejected({ videoId: 'VIDEO5', reason: 'video-mismatch' });
+await sleep(10);
+assert.equal(video.paused, false, 'rejection restores playback');
+assert.equal(video.muted, false, 'rejection restores mute state');
+assert.equal(api.active(), false, 'rejection clears active handoff');
+assert.equal(window.__onlyuHandoff.active(), false, 'background.js no longer suppressed after rejection');
+
+// Ack timeout -> rollback even if native never answers.
+video.paused = false;
+video.muted = true; // previously muted must stay muted after rollback
+window.__onlyuHandoff.onLeaveForeground(true);
+assert.equal(handoffStartsFor5().length, 2, 'second VIDEO5 yield posted');
+assert.equal(api.status().handoffPending, true, 'second yield pending');
+await sleep(800);
+assert.equal(video.paused, false, 'ack timeout restores playback');
+assert.equal(video.muted, true, 'ack timeout restores prior muted state');
+assert.equal(api.active(), false, 'ack timeout clears active handoff');
+assert.ok(hasLog('handoff ack timeout'), 'ack timeout logged');
+video.muted = false;
+
+// Accepted handoff stays yielded until native returns it.
+video.paused = false;
+window.__onlyuHandoff.onLeaveForeground(true);
+assert.equal(handoffStartsFor5().length, 3, 'third VIDEO5 yield posted');
+api.handoffAccepted({ videoId: 'VIDEO5', prepared: false });
+assert.equal(api.status().handoffPending, false, 'accepted clears pending');
+assert.equal(api.status().handoffConfirmed, true, 'accepted marks confirmed');
+assert.equal(video.paused, true, 'accepted yield stays paused');
+await sleep(800);
+assert.equal(video.paused, true, 'accepted yield is not rolled back by ack timeout');
+api.handoffReturn({ time: 22, playing: true, rate: 1 });
+await sleep(10);
+assert.equal(video.paused, false, 'accepted handoff returned to web video');
+assert.equal(video.muted, false, 'accepted handoff restored mute');
+assert.equal(api.active(), false, 'accepted handoff inactive after return');
+
+// Returning to the foreground with an unreturned yield must never strand the player.
+video.paused = false;
+window.__onlyuHandoff.onLeaveForeground(true);
+assert.equal(video.paused, true, 'yield before forced return');
+window.__onlyuHandoff.onEnterForeground(true);
+assert.equal(video.paused, false, 'enterForeground rollback resumes stranded web video');
+assert.equal(video.muted, false, 'enterForeground rollback restores mute');
+assert.equal(api.active(), false, 'enterForeground rollback clears active handoff');
+assert.ok(hasLog('enter foreground with unreturned yield'), 'foreground rollback logged');
 
 // Kill switch: window.__onlyuDisableNativeAudio must make the spike passive.
 {

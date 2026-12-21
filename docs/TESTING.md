@@ -167,6 +167,19 @@ This confirms the build 36 failure (native `playerT` frozen at 2.75 for the whol
 | 9.4 | Unlock the phone | Diagnostics logs `now playing cleared`, `handoff ENTER playerT=…`, `didBecomeActive (audio session restored to inactive mixable, wasExclusive=1)`, `handoffReturn time=… playing=1`; web video resumes at the native clock without an audio interruption and foreground audio keeps working |
 | 9.5 | Lock while the AVPlayer item is still preparing, or when the native player fails/stalls | Native queues the page yield until `readyToPlay`, or aborts (`handoff ABORT reason=not-ready` or `reason=native-not-playing`); `background.js` resumes the web video; no silence and no double audio |
 
+## 10. No-candidate lock / handoff confirmation regression (build 38) — ✅ confirmed on device 2026-12-21
+
+**Bug:** on a video whose player response has no direct audio URL (SABR-only) and whose alternate clients all fail (`LOGIN_REQUIRED` / `ERROR`), clicking the video, unmuting, letting it play and locking the screen paused playback completely. The page counted the response as a candidate, paused + muted the web video for a handoff native could not accept, and `background.js` stood down (`skip:handoff-active`); native silently rejected `handoffStart` on the video-ID mismatch, so no `handoffReturn` ever came on unlock.
+
+**Fix (build 38, `native-audio.js` v0.2.2-spike, `background.js` v0.5.1):** only a posted candidate or a native-prepared video ID can trigger a yield; `handoffStart` must be explicitly accepted or rejected, with a page-side 700 ms ack-timeout rollback and foreground rollback; native never unmutes without the page yield; SPA video changes invalidate the stale native candidate; `background.js` runs the handoff enter hook before deciding whether to resume. **User confirmed on the phone 2026-12-21 that the same unmute → play → lock flow now works.**
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 10.1 | Play a video with no direct audio URL (SABR-only, alt clients fail), unmute, let it play, lock | No page yield; diagnostics shows `handoff not armed (no native candidate); web fallback stays in control` and the normal lock fallback resumes audio through `background.js` |
+| 10.2 | Force a rejected/mismatched handoff or remove the ack | Page logs `handoff rejected by native reason=…` or `handoff ack timeout …`, then `handoff rollback (…) -> restoring web video`; video resumes unmuted and `__onlyuHandoff.active()` is false |
+| 10.3 | Lock during AVPlayer preparation with a real candidate | `handoffStart queued until native player ready` → `handoff accepted by native` → handoff starts; if it aborts, `handoffReturn` restores playback |
+| 10.4 | Return to the foreground during an unreturned yield | Page logs `enter foreground with unreturned yield` and restores mute + playback; no stuck paused/muted player |
+
 ## 7. Smoke test for the weekly re-sign
 
 1. Play the first ad-test video; confirm a few minutes of uninterrupted playback.

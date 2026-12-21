@@ -115,8 +115,27 @@ final class NativeAudioHandoff {
         case "altRequest":
             requestAlternatePlayer(videoId: message.videoId ?? "", info: message)
         case "handoffStart":
-            guard let incomingId = message.videoId, incomingId == videoId else {
-                log("handoffStart ignored video mismatch incoming=\(message.videoId ?? "-") current=\(videoId ?? "-")", level: "warn")
+            // The page has already paused + muted its only player. Every rejection must be
+            // sent back explicitly so the page can roll back instead of staying stranded.
+            let incomingId = message.videoId ?? ""
+            if incomingId.isEmpty || incomingId != videoId {
+                log("handoffStart rejected: video mismatch incoming=\(incomingId.isEmpty ? "-" : incomingId) current=\(videoId ?? "-")", level: "warn")
+                rejectPageHandoff(videoId: incomingId, reason: "video-mismatch")
+                return
+            }
+            if player == nil || item == nil {
+                log("handoffStart rejected: no native player video=\(incomingId)", level: "warn")
+                rejectPageHandoff(videoId: incomingId, reason: "no-player")
+                return
+            }
+            if !leftForeground {
+                log("handoffStart rejected: app not in background video=\(incomingId)", level: "warn")
+                rejectPageHandoff(videoId: incomingId, reason: "not-left-foreground")
+                return
+            }
+            if handoffAborted {
+                log("handoffStart rejected: handoff already aborted video=\(incomingId)", level: "warn")
+                rejectPageHandoff(videoId: incomingId, reason: "handoff-aborted")
                 return
             }
             let time = message.time ?? lastWebTime
@@ -128,13 +147,16 @@ final class NativeAudioHandoff {
             handoffQueuedTime = time
             handoffQueuedRate = rate
             log("handoffStart received webT=\(fmt(time)) rate=\(rate) prepared=\(prepared ? 1 : 0) left=\(leftForeground ? 1 : 0)")
+            acceptPageHandoff(videoId: incomingId, prepared: prepared)
             if prepared {
                 handoffTimeoutTask?.cancel()
                 handoffTimeoutTask = nil
                 beginHandoff(at: time, rate: rate, source: "page")
-            } else if leftForeground {
+            } else {
                 log("handoffStart queued until native player ready")
             }
+        case "videoChanged":
+            invalidateForVideoChange(message.videoId ?? "")
         case "handoffSkip":
             cancelHandoffTasks()
             pendingHandoff = false
@@ -314,7 +336,7 @@ final class NativeAudioHandoff {
         readinessTask = nil
         prepared = true
         let duration = item.duration.seconds
-        setPagePrepared(true)
+        setPagePrepared(true, videoId: videoId)
         log("prepared duration=\(fmt(duration)) playerT=\(fmt(player?.currentTime().seconds ?? 0)) " +
             "left=\(leftForeground ? 1 : 0) queued=\(handoffQueuedTime.map { fmt($0) } ?? "-") " +
             "aborted=\(handoffAborted ? 1 : 0)")
@@ -328,10 +350,11 @@ final class NativeAudioHandoff {
                 log("prepared during leave with queued page yield webT=\(fmt(queuedTime)); starting handoff")
                 beginHandoff(at: queuedTime, rate: handoffQueuedRate ?? lastWebRate, source: "queued")
             } else if wasPlayingAtLeave {
-                // The page's handoffStart may still be in flight; wait for it with the fallback.
+                // The page's handoffStart may still be in flight. Never unmute without the
+                // page's yield; wait a bounded time for its start message, then abort.
                 inHandoff = true
                 pendingHandoff = true
-                scheduleFallbackUnmute()
+                scheduleNoStartTimeout(milliseconds: 1800, reason: "no-page-start")
             } else {
                 if let player, player.rate != 0 { player.pause() }
                 log("prepared during leave with no playing handoff; staying muted")
@@ -673,7 +696,9 @@ final class NativeAudioHandoff {
             let playerTime = player.currentTime().seconds
             log("handoff LEAVE waiting for page yield playerT=\(fmt(playerTime)) webT=\(fmt(lastWebTime)) " +
                 "delta=\(msText(playerTime - lastWebTime))")
-            scheduleFallbackUnmute()
+            // Never unmute before the page has muted + paused its video. If the page does not
+            // post handoffStart (no usable candidate / lost race), abort to the web fallback.
+            scheduleNoStartTimeout(milliseconds: 1800, reason: "no-page-start")
         } else {
             inHandoff = true
             if player.rate != 0 { player.pause() }
@@ -688,13 +713,13 @@ final class NativeAudioHandoff {
         handoffTimeoutTask = nil
     }
 
-    private func scheduleFallbackUnmute() {
-        handoffFallbackTask?.cancel()
-        handoffFallbackTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
-            guard let self, !Task.isCancelled, self.pendingHandoff, self.leftForeground, !self.handoffAborted else { return }
-            self.log("handoff LEAVE page did not report yield; fallback unmute at webT=\(self.fmt(self.lastWebTime))", level: "warn")
-            self.beginHandoff(at: self.lastWebTime, rate: self.lastWebRate, source: "fallback")
+    private func scheduleNoStartTimeout(milliseconds: Int, reason: String) {
+        handoffTimeoutTask?.cancel()
+        handoffTimeoutTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(milliseconds)) } catch { return }
+            guard let self, !Task.isCancelled, self.leftForeground, !self.handoffAborted, !self.pageYielded else { return }
+            self.log("handoff LEAVE page never started a handoff; aborting (\(reason))", level: "warn")
+            self.abortPendingHandoff(reason: reason)
         }
     }
 
@@ -1520,10 +1545,49 @@ final class NativeAudioHandoff {
 
     // MARK: JS evaluation / logging
 
-    private func setPagePrepared(_ flag: Bool, reason: String? = nil) {
+    private func setPagePrepared(_ flag: Bool, reason: String? = nil, videoId: String? = nil) {
         let reasonJS = jsString(reason ?? "")
+        let videoIdJS = jsString(videoId ?? "")
         evaluate("(function(){try{var a=window.__onlyuNativeAudio;" +
-            "if(a&&a.setPrepared)a.setPrepared(\(flag ? "true" : "false"),\(reasonJS));}catch(e){}})()")
+            "if(a&&a.setPrepared)a.setPrepared(\(flag ? "true" : "false"),\(reasonJS),\(videoIdJS));}catch(e){}})()")
+    }
+
+    private func acceptPageHandoff(videoId: String, prepared: Bool) {
+        let videoIdJS = jsString(videoId)
+        evaluate("(function(){try{var a=window.__onlyuNativeAudio;" +
+            "if(a&&a.handoffAccepted)a.handoffAccepted({videoId:\(videoIdJS),prepared:\(prepared ? "true" : "false")});}catch(e){}})()")
+    }
+
+    private func rejectPageHandoff(videoId: String, reason: String) {
+        let videoIdJS = jsString(videoId)
+        let reasonJS = jsString(reason)
+        evaluate("(function(){try{var a=window.__onlyuNativeAudio;" +
+            "if(a&&a.handoffRejected)a.handoffRejected({videoId:\(videoIdJS),reason:\(reasonJS)});}catch(e){}})()")
+    }
+
+    /// SPA navigation: drop the old player/candidate so a stale video can never be unmuted
+    /// for a new video that has no native candidate of its own.
+    private func invalidateForVideoChange(_ incomingId: String) {
+        guard !incomingId.isEmpty, incomingId != videoId else { return }
+        log("video changed \(videoId ?? "-") -> \(incomingId); invalidating old native candidate")
+        cancelAltRequest()
+        clearPendingCandidates()
+        cancelHandoffTasks()
+        let yielded = pageYielded
+        if yielded {
+            evaluateHandoffReturn(time: lastWebTime, playing: false, rate: lastWebRate)
+        }
+        stopPlayer(reason: "video-changed")
+        pendingHandoff = false
+        inHandoff = false
+        pageYielded = false
+        handoffQueuedTime = nil
+        handoffQueuedRate = nil
+        handoffAborted = false
+        wasPlayingAtLeave = false
+        videoId = nil
+        lastWebPlaying = false
+        lastWebEnded = false
     }
 
     private func evaluate(_ script: String) {

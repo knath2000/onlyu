@@ -23,7 +23,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.1-spike';
+  var VERSION = '0.2.2-spike';
   var SCRIPT = 'native-audio';
   // Kill switch for isolating audio-session interference: launch with
   // ONLYU_DISABLE_NATIVE_AUDIO=1 (native injects window.__onlyuDisableNativeAudio).
@@ -87,12 +87,16 @@
   var state = {
     prepared: false,
     handoffActive: false,
+    handoffPending: false,
+    handoffConfirmed: false,
     lastWebPlaying: false,
     lastWebEnded: false,
     lastWebTime: 0,
     lastWebRate: 1,
     lastVideoId: '',
     candidateVideoId: '',
+    candidatePostedVideoId: '',
+    preparedVideoId: '',
     altRequestedVideoId: '',
     lastCandidateKey: '',
     lastSyncAt: 0,
@@ -108,6 +112,9 @@
     preHandoffMuted: false,
     pausedByHandoff: false
   };
+
+  var handoffAckTimer = null;
+  var HANDOFF_ACK_TIMEOUT_MS = 700;
 
   function currentVideo() {
     try {
@@ -254,6 +261,7 @@
         return;
       }
       state.lastVideoId = videoId;
+      state.candidatePostedVideoId = videoId;
       post({
         type: 'nativeAudio',
         action: 'candidate',
@@ -397,16 +405,24 @@
     var now = Date.now();
     var urlVideoId = videoIdFromLocation();
     if (urlVideoId && urlVideoId !== state.lastVideoId) {
-      // SPA navigation / new video: keep reporting the new id; native waits for its candidate.
+      // SPA navigation / new video: invalidate the old native player (including any stale
+      // prepared candidate) and wait for a fresh candidate before yielding again.
+      if (state.pausedByHandoff) { rollbackHandoff('video changed', false); }
+      clearHandoffAckTimer();
       state.lastVideoId = urlVideoId;
       state.prepared = false;
+      state.preparedVideoId = '';
+      state.candidatePostedVideoId = '';
       state.handoffActive = false;
+      state.handoffPending = false;
+      state.handoffConfirmed = false;
       state.lastSentKey = '';
       state.earlyUnmuteAt = 0;
       state.earlyUnmuteVideoId = '';
       state.earlyGuardUsedVideoId = '';
       state.preHandoffMuted = false;
       state.pausedByHandoff = false;
+      post({ type: 'nativeAudio', action: 'videoChanged', videoId: urlVideoId });
       info('video changed id=' + urlVideoId + ' (waiting for candidate)');
     }
     if (!video) { return; }
@@ -519,13 +535,97 @@
   // Native -> page API
   // ===========================================================================
 
-  api.setPrepared = function (flag, reason) {
+  function clearHandoffAckTimer() {
+    if (handoffAckTimer !== null) {
+      try { clearTimeout(handoffAckTimer); } catch (e) {}
+      handoffAckTimer = null;
+    }
+  }
+
+  // The page paused + muted its only player while waiting for native to accept the handoff.
+  // If native rejects it or never answers, put the web player back exactly as it was so the
+  // old background path (background.js heal/resume) can continue inside the transition window.
+  function rollbackHandoff(reason, resume) {
+    clearHandoffAckTimer();
+    var wasYielding = state.pausedByHandoff;
+    state.handoffActive = false;
+    state.handoffPending = false;
+    state.handoffConfirmed = false;
+    state.pausedByHandoff = false;
+    if (!wasYielding) { return; }
+    var video = currentVideo();
+    var restoreMuted = !!state.preHandoffMuted;
+    state.preHandoffMuted = false;
+    info('handoff rollback (' + reason + ') -> restoring web video');
+    if (!video) { return; }
+    try { video.muted = restoreMuted; } catch (e) { warn('handoff rollback unmute failed: ' + e); }
+    if (resume !== false && !video.ended && video.paused) {
+      try {
+        var promise = video.play();
+        if (promise && typeof promise.then === 'function') {
+          promise.then(function () {
+            info('handoff rollback video.play resolved t=' + secondsText(video.currentTime));
+          }, function (error) {
+            warn('handoff rollback video.play rejected (' + ((error && error.message) || error) + ')');
+          });
+        }
+      } catch (e) {
+        warn('handoff rollback video.play threw: ' + e);
+      }
+    }
+    // Push the corrected web state immediately so native stays in sync.
+    state.lastSentKey = '';
+    syncTick();
+  }
+  window.__onlyuNativeHandoffRollback = rollbackHandoff;
+
+  api.setPrepared = function (flag, reason, videoId) {
+    var id = String(videoId || '');
     state.prepared = !!flag;
+    if (flag) {
+      state.preparedVideoId = id || state.lastVideoId || videoIdFromLocation() || '';
+    } else if (!id || id === state.preparedVideoId) {
+      state.preparedVideoId = '';
+    }
     // While the page is yielded (muted/paused for a native handoff), a transient prepared=false
     // (e.g. candidate retry) must not drop handoffActive and let the old web path fight the
-    // yield. An explicit abort sends handoffReturn first, which clears pausedByHandoff.
+    // yield. Rejections and returns clear pausedByHandoff explicitly; the ack timer bounds a
+    // pending yield that native never answers.
     if (!flag && !state.pausedByHandoff) { state.handoffActive = false; }
     info('native prepared -> ' + (state.prepared ? 'true' : 'false') + (reason ? ' (' + String(reason).slice(0, 160) + ')' : ''));
+  };
+
+  // Native accepted the start: it has a matching player (possibly still becoming ready) and
+  // will either begin the handoff or return control through handoffReturn/abort.
+  api.handoffAccepted = function (payload) {
+    var data = payload || {};
+    if (!state.handoffPending || !state.pausedByHandoff) {
+      info('handoff accepted (ignored; no pending yield) video=' + (data.videoId || '-'));
+      return;
+    }
+    if (data.videoId && data.videoId !== state.lastVideoId) {
+      info('handoff accepted (ignored; video changed) incoming=' + data.videoId + ' current=' + state.lastVideoId);
+      return;
+    }
+    clearHandoffAckTimer();
+    state.handoffPending = false;
+    state.handoffConfirmed = true;
+    info('handoff accepted by native video=' + (data.videoId || '-') + ' prepared=' + (state.prepared ? '1' : '0'));
+  };
+
+  // Native refused the start (no candidate, stale video, aborted before acceptance).
+  api.handoffRejected = function (payload) {
+    var data = payload || {};
+    if (state.handoffConfirmed) {
+      info('handoff rejected after acceptance; waiting for handoffReturn reason=' + (data.reason || '-'));
+      return;
+    }
+    if (!state.handoffPending && !state.pausedByHandoff) {
+      info('handoff rejected (no pending yield) reason=' + (data.reason || '-'));
+      return;
+    }
+    info('handoff rejected by native reason=' + (data.reason || '-') + ' video=' + (data.videoId || '-'));
+    rollbackHandoff('native rejected: ' + (data.reason || 'unknown'));
   };
 
   api.handoffReturn = function (payload) {
@@ -537,12 +637,18 @@
     if (!state.pausedByHandoff) {
       // The page never yielded (no handoff / paused web video / already restored): do not
       // touch playback — a stale native clock must not seek or resume normal foreground play.
+      clearHandoffAckTimer();
       state.handoffActive = false;
+      state.handoffPending = false;
+      state.handoffConfirmed = false;
       info('handoffReturn (no yield) time=' + secondsText(time) + ' playing=' + (playing ? '1' : '0') +
         ' rate=' + rate + ' video=' + Boolean(video));
       return;
     }
+    clearHandoffAckTimer();
     state.handoffActive = false;
+    state.handoffPending = false;
+    state.handoffConfirmed = false;
     info('handoffReturn time=' + secondsText(time) + ' playing=' + (playing ? '1' : '0') +
       ' rate=' + rate + ' video=' + Boolean(video) +
       ' restoreMute=' + (state.pausedByHandoff ? (state.preHandoffMuted ? '1' : '0') : '-'));
@@ -583,19 +689,31 @@
   // armed, background.js must keep its old web video resume path available.
   window.__onlyuHandoff.active = function () { return !!state.handoffActive; };
   window.__onlyuHandoff.isPlaying = function () {
-    return !!(state.handoffActive || (state.prepared && state.lastWebPlaying));
+    // A pending yield is not native playback yet; only a confirmed handoff (or the still
+    // prepared native player following the web clock) counts as playing natively.
+    return !!((state.handoffConfirmed && state.handoffActive) ||
+      (state.prepared && state.lastWebPlaying));
   };
   window.__onlyuHandoff.onLeaveForeground = function (wasPlaying) {
     var video = currentVideo();
     var videoId = state.lastVideoId || videoIdFromLocation() || state.candidateVideoId || '';
-    var hasCandidate = !!(state.candidateVideoId && state.candidateVideoId === videoId);
+    // A candidate is only usable if the page actually posted a playable URL for this video,
+    // or native confirmed a prepared player (e.g. one found through an alternate client).
+    // Seeing a player response with no direct URL does NOT count.
+    var hasCandidate = !!(
+      (state.candidatePostedVideoId && state.candidatePostedVideoId === videoId) ||
+      (state.prepared && state.preparedVideoId === videoId)
+    );
     info('hook LEAVE wasPlaying=' + String(!!wasPlaying) + ' prepared=' + (state.prepared ? '1' : '0') +
       ' candidate=' + (hasCandidate ? '1' : '0') +
       ' lastWebPlaying=' + (state.lastWebPlaying ? '1' : '0') + ' t=' + secondsText(state.lastWebTime));
     if (!video || !wasPlaying || video.ended) {
-      // Page answers "not playing" so native cancels its fallback unmute (otherwise a stale
+      // Page answers "not playing" so native cancels any fallback unmute (otherwise a stale
       // cached lastWebPlaying could unmute the AVPlayer after a user pause).
+      clearHandoffAckTimer();
       state.handoffActive = false;
+      state.handoffPending = false;
+      state.handoffConfirmed = false;
       if (hasCandidate || state.prepared) {
         post({
           type: 'nativeAudio',
@@ -611,16 +729,23 @@
       return;
     }
     if (!hasCandidate) {
-      // No native candidate for this video: leave audio to the old web background path.
+      // No usable native candidate for this video: do NOT pause/mute the web player. Leave
+      // audio to the old web background path so background.js can undo the system pause.
       state.handoffActive = false;
+      state.handoffPending = false;
+      state.handoffConfirmed = false;
       info('handoff not armed (no native candidate); web fallback stays in control');
       return;
     }
     // Yield audio to the native player: sample the exact clock, mute + pause the web video
-    // right here, and tell native to seek its AVPlayer to that same time and unmute. This
-    // works even before `setPrepared(true)` — native queues the request and starts the
-    // handoff as soon as the item reaches readyToPlay. Both streams are never audible at once.
+    // right here, and ask native to accept. This works before `setPrepared(true)` when a
+    // candidate URL was posted — native queues the request and starts the handoff as soon as
+    // the item reaches readyToPlay. The yield is provisional: native must acknowledge it, or
+    // the page rolls back (rejection or ack timeout).
+    clearHandoffAckTimer();
     state.handoffActive = true;
+    state.handoffPending = true;
+    state.handoffConfirmed = false;
     var time = Number(video.currentTime);
     if (!isFinite(time) || time < 0) { time = Number(state.lastWebTime) || 0; }
     var rate = Number(video.playbackRate) || 1;
@@ -640,11 +765,25 @@
       rate: rate,
       duration: Number(video.duration) || 0
     });
+    handoffAckTimer = setTimeout(function () {
+      handoffAckTimer = null;
+      if (state.handoffPending && state.pausedByHandoff) {
+        warn('handoff ack timeout after ' + HANDOFF_ACK_TIMEOUT_MS + 'ms; native did not confirm');
+        rollbackHandoff('ack timeout');
+      }
+    }, HANDOFF_ACK_TIMEOUT_MS);
     info('handoff yield time=' + secondsText(time) + ' rate=' + rate +
       ' priorMuted=' + (state.preHandoffMuted ? '1' : '0') + ' video=' + videoId);
   };
   window.__onlyuHandoff.onEnterForeground = function (wasPlaying) {
+    clearHandoffAckTimer();
+    var strandedYield = state.pausedByHandoff;
     state.handoffActive = false;
+    state.handoffPending = false;
+    state.handoffConfirmed = false;
+    // Last-resort recovery: if no handoffReturn reached us before returning to the
+    // foreground, never leave the only player paused + muted. Restore it here.
+    if (strandedYield) { rollbackHandoff('enter foreground with unreturned yield'); }
     info('hook ENTER wasPlaying=' + String(!!wasPlaying) + ' prepared=' + (state.prepared ? '1' : '0') +
       ' t=' + secondsText(state.lastWebTime));
   };
@@ -655,7 +794,11 @@
       version: VERSION,
       spike: true,
       prepared: state.prepared,
+      preparedVideoId: state.preparedVideoId,
+      candidatePostedVideoId: state.candidatePostedVideoId,
       handoffActive: state.handoffActive,
+      handoffPending: state.handoffPending,
+      handoffConfirmed: state.handoffConfirmed,
       pausedByHandoff: state.pausedByHandoff,
       lastWebPlaying: state.lastWebPlaying,
       lastWebTime: state.lastWebTime,
