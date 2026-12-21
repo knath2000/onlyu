@@ -311,7 +311,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
 {
   const page = makePage({ scrollY: 480 });
   const mini = page.run();
-  assert.equal(mini.version, '0.7.1');
+  assert.equal(mini.version, '0.7.2');
   assert.equal(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'miniplayer'), true);
 
   const committed = mini.enter();
@@ -341,15 +341,56 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
   assert.equal(mini.cancel, undefined, 'no swipe cancel');
 }
 
-// --- 3. Gate: paused, no player, Shorts, off-host ---------------------------------
+// --- 3. Gate: cued/ended refuse, off-host stays silent ----------------------------
 {
-  const paused = makePage({ playing: 2 });
-  assert.equal(paused.run().enter().reason, 'not-playing', 'paused video refuses enter');
+  const cued = makePage({ playing: 5 });
+  assert.equal(cued.run().enter().reason, 'not-playable', 'cued video refuses enter');
+
+  const ended = makePage({ playing: 0 });
+  ended.video.ended = true;
+  assert.equal(ended.run().enter().reason, 'not-playable', 'ended video refuses enter');
+  assert.equal(ended.player.minimizedCalls.length, 0, 'refused enter never minimizes the player');
 
   const other = makePage({ hostname: 'accounts.google.com', path: '/', search: '' });
   const mini = other.run();
   assert.equal(mini, undefined, 'no API on other hosts');
   assert.equal(other.messages.some((m) => m.type === 'scriptInstalled'), true, 'marker still posted');
+}
+
+// --- 3b. Paused video: chevron enters without play; card Play resumes ---------------
+{
+  const page = makePage({ playing: 2 });
+  let playCalls = 0;
+  let pauseCalls = 0;
+  page.player.playVideo = () => { playCalls += 1; page.video.paused = false; };
+  page.player.pauseVideo = () => { pauseCalls += 1; page.video.paused = true; };
+  page.video.play = () => { page.video.paused = false; };
+  page.video.pause = () => { page.video.paused = true; };
+  const mini = page.run();
+  assert.equal(page.video.paused, true, 'fixture starts paused');
+
+  const chevron = find(page.document.documentElement, (el) => el.getAttribute('data-onlyu-miniplayer-chevron') === '1');
+  assert.ok(chevron, 'chevron exists on the paused watch page');
+  chevron.dispatchEvent({ type: 'click', currentTarget: chevron, stopPropagation() {}, preventDefault() {} });
+
+  assert.equal(mini.isActive(), true, 'chevron enters the miniplayer while paused');
+  assert.deepEqual(page.player.minimizedCalls, [true], 'paused player is minimized into the card');
+  assert.equal(page.video.paused, true, 'video is still paused after entering');
+  assert.equal(playCalls, 0, 'entering does not call playVideo');
+  assert.ok(page.logs().some((m) => /chevron → miniplayer$/.test(m)), 'entry success is logged');
+
+  const wrap = find(page.document.documentElement, (el) => String(el.className || '').split(/\s+/).includes('onlyu-miniplayer-controls'));
+  assert.ok(wrap, 'card controls added for the paused card');
+  const pause = find(wrap, (el) => String(el.className).includes('onlyu-mini-pause'));
+  assert.equal(pause.getAttribute('aria-label'), 'Play', 'paused card shows the Play button');
+  assert.equal(pause.children[0].children[0].tagName, 'PATH', 'play glyph drawn (triangle)');
+
+  pause.dispatchEvent({ type: 'click', stopPropagation() {}, preventDefault() {} });
+  assert.equal(playCalls, 1, 'card Play uses the existing player.playVideo path');
+  assert.equal(page.video.paused, false, 'video starts playing inside the card');
+  assert.equal(pause.getAttribute('aria-label'), 'Pause', 'glyph flips to Pause after resuming');
+  assert.equal(pauseCalls, 0, 'resuming does not call pauseVideo');
+  mini.exit();
 }
 
 // --- 4. Expand: same watch page restores in place ------------------------------

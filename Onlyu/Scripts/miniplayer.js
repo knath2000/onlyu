@@ -47,6 +47,11 @@
 //   - Controls always render in card mode (even if YouTube mounts .ytp-miniplayer-ui) in a
 //     fixed body-level layer above the player, with ~33vh translucent dark circles (pause/play
 //     top-left, close top-right) and larger white glyphs matching the YouTube app miniplayer.
+// v0.7.2:
+//   - The chevron also enters the miniplayer for a paused video. Entry never calls play() or
+//     pause(), so the video stays paused and the card shows its Play button; tapping it
+//     resumes playback in the card via the existing player.playVideo()/video.play() path.
+//     Ended, cued and unstarted players are still refused.
 // v0.6.1 (app v0.9.9, build 32 script update):
 //   - Tap-to-expand moves from the `.onlyu-miniplayer-tap` overlay div (which sat under
 //     YouTube's `#player-control-overlay` touch surface in the card's stacking context, so
@@ -132,7 +137,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.7.1';
+  var VERSION = '0.7.2';
   var SCRIPT = 'miniplayer';
 
   function post(payload) {
@@ -266,14 +271,20 @@
     } catch (e) { return null; }
   }
 
-  function isPlaying(player, video) {
+  // The chevron may enter while playing, paused or buffering. Ended, cued and unstarted
+  // players stay out: there is no paused frame to show and nothing for the card Play button
+  // to resume. Paused is allowed and is never auto-resumed by entering the card.
+  function canEnterMiniplayer(player, video) {
+    if (!player) { return false; }
+    if (video && video.ended) { return false; }
     try {
-      if (player && typeof player.getPlayerState === 'function') {
+      if (typeof player.getPlayerState === 'function') {
         var playerState = player.getPlayerState();
-        if (playerState === 1 || playerState === 3) { return true; }
+        if (playerState === 0 || playerState === 5 || playerState === -1) { return false; }
+        if (playerState === 1 || playerState === 2 || playerState === 3) { return true; }
       }
-    } catch (e) { /* fall through */ }
-    return !!(video && !video.paused && !video.ended);
+    } catch (e) { /* fall through to the video */ }
+    return !!(video && !video.ended);
   }
 
   function currentVideoId() {
@@ -1547,14 +1558,15 @@
   /**
    * Enter the miniplayer. Used by the in-player chevron button and by native diagnostics.
    * The chevron lives inside the player by construction, so there is no position test — only
-   * the player existing and playing.
+   * the player existing and being playing, paused or buffering. Entering never calls play, so
+   * a paused video stays paused at the same position and can be resumed from the card button.
    */
   function enterTouch() {
     if (state.active) { return { ok: false, reason: 'already-active' }; }
     var player = getMainPlayer();
     var video = getMainVideo(player);
     if (!player) { return { ok: false, reason: 'no-player' }; }
-    if (!isPlaying(player, video)) { return { ok: false, reason: 'not-playing' }; }
+    if (!canEnterMiniplayer(player, video)) { return { ok: false, reason: 'not-playable' }; }
     state.active = true;
     state.videoId = currentVideoId();
     state.watchHref = currentSearch();
