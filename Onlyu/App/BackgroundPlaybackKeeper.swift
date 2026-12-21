@@ -27,8 +27,10 @@ final class BackgroundPlaybackKeeper {
     /// every 150 ms until the 1 s transition window in background.js has passed. Keeping this
     /// window short means a pause from Dynamic Island / Control Center right after
     /// backgrounding is respected on the first press.
+    /// Covers the extended 3 s transition window in background.js (system pauses can land
+    /// ~1.5 s after willResignActive as WebKit enters the background).
     private static let resumeInterval: Duration = .milliseconds(150)
-    private static let resumeAttempts = 8
+    private static let resumeAttempts = 20
 
     /// How long the background task is held after backgrounding (independent of the 1 s resume
     /// window). Ending the task ~1 s after backgrounding let iOS suspend the app before
@@ -42,6 +44,7 @@ final class BackgroundPlaybackKeeper {
     /// Returns the web view that currently owns playback (watch view when present, else browse).
     private let webViewProvider: () -> WKWebView?
     private let diagnostics: DiagnosticsStore
+    private let nativeHandoff: NativeAudioHandoff?
 
     private var observers: [NSObjectProtocol] = []
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
@@ -49,9 +52,14 @@ final class BackgroundPlaybackKeeper {
     private var taskExpiryTask: Task<Void, Never>?
     private var wasPlayingAtInterruption = false
 
-    init(webViewProvider: @escaping () -> WKWebView?, diagnostics: DiagnosticsStore) {
+    init(
+        webViewProvider: @escaping () -> WKWebView?,
+        diagnostics: DiagnosticsStore,
+        nativeHandoff: NativeAudioHandoff? = nil
+    ) {
         self.webViewProvider = webViewProvider
         self.diagnostics = diagnostics
+        self.nativeHandoff = nativeHandoff
 
         let center = NotificationCenter.default
         observers.append(center.addObserver(
@@ -99,28 +107,46 @@ final class BackgroundPlaybackKeeper {
 
     // MARK: Foreground / background
 
+    private func audioSessionStatus(_ activated: Bool) -> String {
+        if activated { return "audioSession=ok" }
+        let detail = PlaybackAudioSession.lastErrorDescription ?? "unknown"
+        return "audioSession=failed(\(detail))"
+    }
+
     /// Fires while the app is still on screen (lock button, Home, app switcher). The video has
     /// not been paused by the system yet, so this is the authoritative "was playing" snapshot.
     private func handleWillResignActive() {
         let activated = PlaybackAudioSession.activate()
+        let session = audioSessionStatus(activated)
+        // Unmute the already-playing native AVPlayer synchronously before evaluating JS /
+        // letting WebKit's own willResignActive pause reach the web process.
+        nativeHandoff?.willResignActive()
         Task { [weak self] in
             guard let self else { return }
             let playing = await self.evaluateBool(Self.leaveForegroundJS)
-            Log.background.debug("willResignActive: audioActive=\(activated, privacy: .public) leaveForeground -> \(playing, privacy: .public)")
-            if !playing {
-                self.diagnostics.appendLog(
-                    script: "background",
-                    level: "debug",
-                    message: "left foreground (not playing; audioSession=\(activated))"
-                )
-            }
+            Log.background.debug("willResignActive: \(session, privacy: .public) leaveForeground -> \(playing, privacy: .public)")
+            self.diagnostics.appendLog(
+                script: "background",
+                level: "debug",
+                message: "willResignActive \(session) playing=\(playing)"
+            )
         }
     }
 
     /** Fires when the app is interactive again, or after a transient inactive state (Control Center). */
     private func handleDidBecomeActive() {
         endBackgroundTask()
-        PlaybackAudioSession.activate()
+        // Deliberately do NOT activate the audio session in the foreground: an active,
+        // non-mixed main-process session interrupted WebKit's audio when the watch video
+        // unmuted (audio interruption .began -> WebKit paused the video). Activation happens
+        // on willResignActive / didEnterBackground and after interruptions end.
+        diagnostics.appendLog(
+            script: "background",
+            level: "debug",
+            message: "didBecomeActive (audio session left inactive in foreground)"
+        )
+        // Mute/pause the native player and ask the page to re-sync before WebKit returns.
+        nativeHandoff?.didBecomeActive()
         Task { [weak self] in
             guard let self else { return }
             _ = await self.evaluateBool(Self.enterForegroundJS)
@@ -130,12 +156,13 @@ final class BackgroundPlaybackKeeper {
 
     private func handleDidEnterBackground() {
         let activated = PlaybackAudioSession.activate()
+        let session = audioSessionStatus(activated)
         let hasTask = beginBackgroundTask()
-        Log.background.info("didEnterBackground: audioActive=\(activated, privacy: .public) task=\(hasTask, privacy: .public)")
+        Log.background.info("didEnterBackground: \(session, privacy: .public) task=\(hasTask, privacy: .public)")
         diagnostics.appendLog(
             script: "background",
             level: "debug",
-            message: "entered background (audioSession=\(activated), task=\(hasTask))"
+            message: "entered background (\(session), task=\(hasTask))"
         )
 
         resumeTask?.cancel()
@@ -191,7 +218,8 @@ final class BackgroundPlaybackKeeper {
     private func handleWillEnterForeground() {
         Log.background.debug("willEnterForeground")
         endBackgroundTask()
-        PlaybackAudioSession.activate()
+        // The session was already activated when leaving the foreground; re-activating here
+        // is unnecessary and would leave it active while the user is back in the foreground.
     }
 
     // MARK: Audio-session interruptions
@@ -201,14 +229,31 @@ final class BackgroundPlaybackKeeper {
               let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
 
+        let session = AVAudioSession.sharedInstance()
+        let category = session.category.rawValue
+        let mode = session.mode.rawValue
+        let otherAudio = session.isOtherAudioPlaying
+
         switch type {
         case .began:
-            Log.background.info("audio interruption began")
-            diagnostics.appendLog(script: "background", level: "info", message: "audio interruption began")
+            let reasonRaw = (info[AVAudioSessionInterruptionReasonKey] as? NSNumber)?.uintValue
+            let reasonText = reasonRaw.map(String.init) ?? "none"
+            let nativePrepared = nativeHandoff?.isPrepared == true
+            Log.background.info("audio interruption began; reason=\(reasonText, privacy: .public) category=\(category, privacy: .public) mode=\(mode, privacy: .public) otherAudio=\(otherAudio, privacy: .public) nativePrepared=\(nativePrepared, privacy: .public)")
+            diagnostics.appendLog(
+                script: "background",
+                level: "info",
+                message: "audio interruption began (reason=\(reasonText) category=\(category) mode=\(mode) otherAudio=\(otherAudio) nativePrepared=\(nativePrepared ? 1 : 0))"
+            )
             Task { [weak self] in
                 guard let self else { return }
                 let playing = await self.evaluateBool(Self.isPlayingJS)
                 self.wasPlayingAtInterruption = playing
+                self.diagnostics.appendLog(
+                    script: "background",
+                    level: "info",
+                    message: "interruption began: wasPlaying=\(playing ? 1 : 0) nativePrepared=\(self.nativeHandoff?.isPrepared == true ? 1 : 0)"
+                )
                 Log.background.debug("was playing at interruption: \(playing, privacy: .public)")
             }
 
@@ -216,11 +261,11 @@ final class BackgroundPlaybackKeeper {
             let rawOptions = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
             let shouldResume = options.contains(.shouldResume)
-            Log.background.info("audio interruption ended; shouldResume=\(shouldResume, privacy: .public)")
+            Log.background.info("audio interruption ended; shouldResume=\(shouldResume, privacy: .public) rawOptions=\(rawOptions, privacy: .public) category=\(category, privacy: .public) mode=\(mode, privacy: .public)")
             diagnostics.appendLog(
                 script: "background",
                 level: "info",
-                message: "audio interruption ended; shouldResume=\(shouldResume)"
+                message: "audio interruption ended; shouldResume=\(shouldResume) rawOptions=\(rawOptions) category=\(category) mode=\(mode)"
             )
 
             let resume = wasPlayingAtInterruption
@@ -228,6 +273,10 @@ final class BackgroundPlaybackKeeper {
             guard shouldResume else { return }
 
             PlaybackAudioSession.activate()
+            if nativeHandoff?.isPrepared == true {
+                nativeHandoff?.resumeAfterInterruption()
+                return
+            }
             guard resume else { return }
 
             Task { [weak self] in

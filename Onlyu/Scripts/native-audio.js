@@ -1,0 +1,587 @@
+// Onlyu — native-audio.js (FEASIBILITY SPIKE: native AVPlayer audio handoff)
+// Injection: document start, top frame (watch web view only).
+//
+// What this spike tests:
+//   1. Can we capture YouTube's player response and find a directly playable audio-only
+//      stream URL (preferably audio/mp4 / AAC) for the current video?
+//   2. Can a muted native AVPlayer (NativeAudioHandoff.swift) be kept in sync with the web
+//      video in the foreground, then unmute at willResignActive so audio continues under
+//      lock / app switch with no WebKit interruption, and hand back on return?
+//
+// Page side:
+//   - wraps fetch (outermost around adblock's hook), XHR and ytInitialPlayerResponse to
+//     inspect youtubei/v1/player JSON for streamingData.adaptiveFormats;
+//   - logs every audio format candidate and posts the chosen direct URL as a bridge
+//     `nativeAudio` candidate message;
+//   - sends throttled playback state (time/playing/rate/ended) so native can follow it;
+//   - exposes window.__onlyuNativeAudio plus a __onlyuHandoff shim so background.js's
+//     existing resume hack stands down while the native player is prepared.
+//
+// This spike intentionally does NOT handle background auto-advance, seeks while
+// backgrounded, or live streams. If no direct URL is found, or the native player fails,
+// native calls setPrepared(false) and the old web background behavior stays in control.
+(function () {
+  'use strict';
+
+  var VERSION = '0.1.0-spike';
+  var SCRIPT = 'native-audio';
+  // Kill switch for isolating audio-session interference: launch with
+  // ONLYU_DISABLE_NATIVE_AUDIO=1 (native injects window.__onlyuDisableNativeAudio).
+  var SPIKE_ENABLED = !window.__onlyuDisableNativeAudio;
+
+  function post(payload) {
+    try {
+      var handlers = window.webkit && window.webkit.messageHandlers;
+      if (handlers && handlers.onlyu) { handlers.onlyu.postMessage(payload); }
+    } catch (e) { /* bridge unavailable: never break the page */ }
+  }
+
+  function log(level, message) {
+    post({ type: 'log', script: SCRIPT, level: level, message: String(message).slice(0, 500) });
+  }
+  function info(message) { log('info', 'native: ' + message); }
+  function warn(message) { log('warn', 'native: ' + message); }
+
+  if (window.__onlyuNativeAudio) { return; }
+
+  var HOST_RE = /(^|\.)youtube\.com$|(^|\.)youtube-nocookie\.com$|^youtu\.be$/;
+  function onYouTubeHost() {
+    try { return HOST_RE.test(location.hostname); } catch (e) { return false; }
+  }
+  var isTopFrame = false;
+  try { isTopFrame = window.top === window; } catch (e) { isTopFrame = false; }
+  var isWatchSurface = false;
+  try {
+    isWatchSurface = window.__onlyuRole
+      ? String(window.__onlyuRole) === 'watch'
+      : /^\/(watch|shorts)\b/.test(String(location.pathname || ''));
+  } catch (e) { isWatchSurface = false; }
+
+  var api = window.__onlyuNativeAudio = {
+    version: VERSION,
+    spike: true,
+    active: function () { return false; },
+    status: function () { return { version: VERSION, passive: true }; },
+    setPrepared: function () {},
+    handoffReturn: function () {},
+    statusUpdate: function () {}
+  };
+  window.__onlyuHandoff = {
+    version: VERSION,
+    nativeAudio: true,
+    active: function () { return false; },
+    isPlaying: function () { return false; },
+    onLeaveForeground: function () {},
+    onEnterForeground: function () {}
+  };
+
+  if (!SPIKE_ENABLED || !onYouTubeHost() || !isTopFrame || !isWatchSurface) {
+    post({ type: 'scriptInstalled', script: SCRIPT, version: VERSION });
+    return;
+  }
+
+  post({ type: 'scriptInstalled', script: SCRIPT, version: VERSION });
+
+  var SYNC_INTERVAL_MS = 500;
+  var SYNC_LOG_EVERY_MS = 3000;
+  var state = {
+    prepared: false,
+    handoffActive: false,
+    lastWebPlaying: false,
+    lastWebEnded: false,
+    lastWebTime: 0,
+    lastWebRate: 1,
+    lastVideoId: '',
+    candidateVideoId: '',
+    altRequestedVideoId: '',
+    lastCandidateKey: '',
+    lastSyncAt: 0,
+    lastSentKey: '',
+    lastVideo: null,
+    lastInitialScanAt: 0,
+    earlyUnmuteAt: 0,
+    earlyUnmuteVideoId: '',
+    earlyGuardUsedVideoId: ''
+  };
+
+  function currentVideo() {
+    try {
+      return document.querySelector('video.html5-main-video') || document.querySelector('video');
+    } catch (e) { return null; }
+  }
+
+  function videoIdFromLocation() {
+    try {
+      var url = new URL(location.href);
+      if (url.pathname === '/shorts' || url.pathname.indexOf('/shorts/') === 0) {
+        var parts = url.pathname.split('/').filter(Boolean);
+        return parts[1] || '';
+      }
+      return url.searchParams.get('v') || '';
+    } catch (e) { return ''; }
+  }
+
+  function secondsText(value) {
+    return (typeof value === 'number' && isFinite(value)) ? value.toFixed(2) : '-';
+  }
+
+  // ===========================================================================
+  // Player response capture + audio format extraction
+  // ===========================================================================
+
+  function audioFormatSummary(formats) {
+    var parts = [];
+    for (var i = 0; i < formats.length && i < 8; i++) {
+      var f = formats[i];
+      parts.push(String(f.itag) + ':' + String(f.mimeType || '').split(';')[0] +
+        ':' + String(f.bitrate) + ':url=' + (f.hasUrl ? '1' : '0') +
+        ':sig=' + (f.hasSig ? '1' : '0') + ':n=' + (f.hasN ? '1' : '0'));
+    }
+    return parts.join(', ');
+  }
+
+  function extractAudioFormats(response) {
+    var streaming = response && response.streamingData;
+    if (!streaming) { return null; }
+    var adaptive = streaming.adaptiveFormats || [];
+    var audio = [];
+    for (var i = 0; i < adaptive.length; i++) {
+      var format = adaptive[i];
+      var mime = String(format.mimeType || '');
+      if (!/^audio\//i.test(mime)) { continue; }
+      var url = String(format.url || '');
+      var sig = String(format.signatureCipher || '');
+      var hasN = /[?&]n=/.test(url) || /[?&]n=/.test(sig);
+      audio.push({
+        raw: format,
+        itag: format.itag || 0,
+        mimeType: mime,
+        bitrate: format.bitrate || 0,
+        hasUrl: !!url,
+        hasSig: !!sig && !url,
+        hasN: hasN,
+        url: url
+      });
+    }
+    return { audio: audio, serverAbr: !!streaming.serverAbrStreamingUrl };
+  }
+
+  function pickAudioCandidate(audio) {
+    function pickDirect(mimePrefix) {
+      var best = null;
+      for (var i = 0; i < audio.length; i++) {
+        var f = audio[i];
+        if (!f.hasUrl || !f.url) { continue; }
+        if (mimePrefix && f.mimeType.toLowerCase().indexOf(mimePrefix) !== 0) { continue; }
+        // Prefer efficient speech/audio bitrates; avoid very high bitrate streams that buffer slower.
+        var preferred = f.bitrate > 0 && f.bitrate <= 160000;
+        if (!best) { best = f; continue; }
+        var bestPreferred = best.bitrate > 0 && best.bitrate <= 160000;
+        if (preferred && !bestPreferred) { best = f; }
+        else if (preferred === bestPreferred && f.bitrate > best.bitrate) { best = f; }
+      }
+      return best;
+    }
+    return pickDirect('audio/mp4') || pickDirect('audio/webm') || pickDirect('');
+  }
+
+  function ytcfgGet(key) {
+    try {
+      if (window.ytcfg) {
+        if (typeof window.ytcfg.get === 'function') {
+          var value = window.ytcfg.get(key);
+          if (value !== undefined && value !== null) { return value; }
+        }
+        if (window.ytcfg.data_ && window.ytcfg.data_[key] !== undefined) { return window.ytcfg.data_[key]; }
+      }
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+
+  function requestAlternatePlayer(videoId) {
+    if (!videoId || state.altRequestedVideoId === videoId) { return; }
+    state.altRequestedVideoId = videoId;
+    var context = ytcfgGet('INNERTUBE_CONTEXT') || {};
+    var client = context.client || {};
+    var visitorData = String(client.visitorData || ytcfgGet('VISITOR_DATA') || '');
+    var hl = String(client.hl || ytcfgGet('HL') || '');
+    var gl = String(client.gl || ytcfgGet('GL') || '');
+    var apiKey = String(ytcfgGet('INNERTUBE_API_KEY') || '');
+    var clientVersion = String(ytcfgGet('INNERTUBE_CLIENT_VERSION') || client.clientVersion || '');
+    post({
+      type: 'nativeAudio',
+      action: 'altRequest',
+      videoId: videoId,
+      apiKey: apiKey,
+      clientVersion: clientVersion,
+      visitorData: visitorData,
+      hl: hl,
+      gl: gl,
+      userAgent: String(navigator.userAgent || '')
+    });
+    info('altRequest posted video=' + videoId + ' pageKey=' + (apiKey ? '1' : '0') +
+      ' visitor=' + (visitorData ? '1' : '0') + ' hl=' + hl + ' gl=' + gl);
+  }
+
+  function inspectPlayerResponse(response, source) {
+    try {
+      if (!response || typeof response !== 'object' || !response.streamingData) { return; }
+      var details = response.videoDetails || {};
+      var videoId = String(details.videoId || videoIdFromLocation());
+      if (!videoId) { return; }
+      var extracted = extractAudioFormats(response);
+      if (!extracted) { return; }
+      var audio = extracted.audio;
+      var key = videoId + '|' + audio.length + '|' + String(response.streamingData.serverAbrStreamingUrl ? 1 : 0);
+      // Include the chosen format identity so a refetched response with a new URL is noticed.
+      var chosen = pickAudioCandidate(audio);
+      if (chosen) { key += '|' + chosen.itag + '|' + chosen.url.length + '|' + chosen.url.slice(-12); }
+      if (key === state.lastCandidateKey) { return; }
+      state.lastCandidateKey = key;
+      state.candidateVideoId = videoId;
+      info('formats video=' + videoId + ' via=' + source + ' audioCount=' + audio.length +
+        ' serverAbr=' + (extracted.serverAbr ? '1' : '0') + ' [' + audioFormatSummary(audio) + ']');
+
+      if (!chosen) {
+        warn('no direct audio URL for video=' + videoId + ' (signatureCipher/SABR-only?)');
+        state.lastVideoId = videoId;
+        requestAlternatePlayer(videoId);
+        return;
+      }
+      state.lastVideoId = videoId;
+      post({
+        type: 'nativeAudio',
+        action: 'candidate',
+        videoId: videoId,
+        url: chosen.url,
+        mimeType: chosen.mimeType,
+        itag: chosen.itag,
+        bitrate: chosen.bitrate,
+        duration: Number(details.lengthSeconds) || 0,
+        title: String(details.title || ''),
+        userAgent: String(navigator.userAgent || ''),
+        hasN: chosen.hasN
+      });
+      info('candidate posted video=' + videoId + ' itag=' + chosen.itag +
+        ' mime=' + chosen.mimeType.split(';')[0] + ' bitrate=' + chosen.bitrate +
+        ' n=' + (chosen.hasN ? '1' : '0'));
+    } catch (e) {
+      warn('inspectPlayerResponse failed: ' + e);
+    }
+  }
+
+  function scanInitialResponse(source) {
+    try {
+      if (window.ytInitialPlayerResponse) {
+        inspectPlayerResponse(window.ytInitialPlayerResponse, source || 'ytInitial');
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  function hookFetch() {
+    try {
+      var origFetch = window.fetch;
+      if (typeof origFetch !== 'function' || origFetch.__onlyuNativeWrapped) { return; }
+      var wrappedFetch = function (input, init) {
+        var requestURL = '';
+        try {
+          requestURL = typeof input === 'string' ? input : String((input && input.url) || '');
+        } catch (e) { requestURL = ''; }
+        var promise = origFetch.apply(this, arguments);
+        if (/youtubei\/v1\/player/.test(requestURL)) {
+          try {
+            promise = promise.then(function (response) {
+              try {
+                if (response && typeof response.clone === 'function') {
+                  response.clone().json().then(function (json) {
+                    inspectPlayerResponse(json, 'fetch');
+                  }, function () {});
+                }
+              } catch (e) { /* ignore */ }
+              return response;
+            });
+          } catch (e) { /* ignore */ }
+        }
+        return promise;
+      };
+      wrappedFetch.__onlyuNativeWrapped = true;
+      window.fetch = wrappedFetch;
+      info('fetch hook installed');
+    } catch (e) {
+      warn('fetch hook failed: ' + e);
+    }
+  }
+
+  function hookXHR() {
+    try {
+      if (!window.XMLHttpRequest || !XMLHttpRequest.prototype) { return; }
+      var proto = XMLHttpRequest.prototype;
+      if (proto.open.__onlyuNativeWrapped) { return; }
+      var origOpen = proto.open;
+      var origSend = proto.send;
+      var wrappedOpen = function (method, url) {
+        try { this.__onlyuNativeURL = String(url || ''); } catch (e) {}
+        return origOpen.apply(this, arguments);
+      };
+      wrappedOpen.__onlyuNativeWrapped = true;
+      var wrappedSend = function () {
+        var xhr = this;
+        try {
+          if (/youtubei\/v1\/player/.test(xhr.__onlyuNativeURL || '')) {
+            xhr.addEventListener('load', function () {
+              try {
+                if (xhr.responseType === '' || xhr.responseType === 'text') {
+                  inspectPlayerResponse(JSON.parse(xhr.responseText), 'xhr');
+                } else if (xhr.responseType === 'json' && xhr.response) {
+                  inspectPlayerResponse(xhr.response, 'xhr-json');
+                }
+              } catch (e) { /* ignore */ }
+            });
+          }
+        } catch (e) { /* ignore */ }
+        return origSend.apply(this, arguments);
+      };
+      proto.open = wrappedOpen;
+      proto.send = wrappedSend;
+      info('xhr hook installed');
+    } catch (e) {
+      warn('xhr hook failed: ' + e);
+    }
+  }
+
+  function hookInitialPlayerResponse() {
+    try {
+      var descriptor = Object.getOwnPropertyDescriptor(window, 'ytInitialPlayerResponse');
+      if (descriptor && descriptor.configurable === false) { return false; }
+      var currentValue = window.ytInitialPlayerResponse;
+      var previousGetter = descriptor && descriptor.get;
+      var previousSetter = descriptor && descriptor.set;
+      // If the property does not exist yet at document start, install our own accessor so
+      // the inline assignment is still captured (adblock.js normally installs one first).
+      Object.defineProperty(window, 'ytInitialPlayerResponse', {
+        configurable: true,
+        enumerable: descriptor ? descriptor.enumerable : true,
+        get: function () {
+          return previousGetter ? previousGetter.call(window) : currentValue;
+        },
+        set: function (value) {
+          if (previousSetter) { previousSetter.call(window, value); } else { currentValue = value; }
+          try { inspectPlayerResponse(value, 'ytInitial-set'); } catch (e) {}
+        }
+      });
+      info('ytInitialPlayerResponse setter hooked');
+      return true;
+    } catch (e) {
+      warn('ytInitialPlayerResponse hook failed: ' + e);
+      return false;
+    }
+  }
+
+  hookFetch();
+  hookXHR();
+  hookInitialPlayerResponse();
+  scanInitialResponse('initial-read');
+
+  // ===========================================================================
+  // Foreground state sync (page -> native)
+  // ===========================================================================
+
+  function syncTick() {
+    var video = currentVideo();
+    var now = Date.now();
+    var urlVideoId = videoIdFromLocation();
+    if (urlVideoId && urlVideoId !== state.lastVideoId) {
+      // SPA navigation / new video: keep reporting the new id; native waits for its candidate.
+      state.lastVideoId = urlVideoId;
+      state.prepared = false;
+      state.handoffActive = false;
+      state.lastSentKey = '';
+      state.earlyUnmuteAt = 0;
+      state.earlyUnmuteVideoId = '';
+      state.earlyGuardUsedVideoId = '';
+      info('video changed id=' + urlVideoId + ' (waiting for candidate)');
+    }
+    if (!video) { return; }
+    if (!state.candidateVideoId && now - state.lastInitialScanAt > 2000) {
+      state.lastInitialScanAt = now;
+      scanInitialResponse('poll');
+    }
+    var playing = !video.paused && !video.ended;
+    var ended = !!video.ended;
+    var rate = Number(video.playbackRate) || 1;
+    var time = Number(video.currentTime) || 0;
+    var videoId = state.lastVideoId || urlVideoId || state.candidateVideoId || '';
+    state.lastWebPlaying = playing;
+    state.lastWebEnded = ended;
+    state.lastWebTime = time;
+    state.lastWebRate = rate;
+    var stateKey = videoId + '|' + (playing ? '1' : '0') + '|' + (ended ? '1' : '0') + '|' + rate.toFixed(2);
+    var changed = stateKey !== state.lastSentKey || state.lastVideo !== video;
+    if (!changed && now - state.lastSyncAt < SYNC_INTERVAL_MS) { return; }
+    if (changed || now - state.lastSyncAt >= SYNC_INTERVAL_MS) {
+      state.lastSentKey = stateKey;
+      state.lastVideo = video;
+      state.lastSyncAt = now;
+      post({
+        type: 'nativeAudio',
+        action: 'sync',
+        videoId: videoId,
+        time: time,
+        playing: playing,
+        rate: rate,
+        ended: ended,
+        duration: Number(video.duration) || 0
+      });
+    }
+  }
+
+  var syncTimer = setInterval(syncTick, 250);
+
+  // ===========================================================================
+  // Early-unmute guard
+  // ===========================================================================
+  // Tapping YouTube's "Tap to unmute" overlay while the player is still loading can pause the
+  // video a moment later (device log: unmute tap at 19:38:28 -> paused 19:38:30, no audio
+  // interruption). If that tap happened before playback started and a pause lands within
+  // 2.5 s, resume once. Unmuting after playback has started does not arm the guard.
+  var EARLY_UNMUTE_WINDOW_MS = 2500;
+
+  function unmuteNodeFrom(target) {
+    try {
+      if (target && target.closest) {
+        return target.closest('.ytp-unmute-box, .ytp-unmute, .ytp-unmute-text');
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function onUnmuteTap(event) {
+    if (!unmuteNodeFrom(event && event.target)) { return; }
+    var video = currentVideo();
+    var playing = !!(video && !video.paused && !video.ended && Number(video.readyState) >= 2);
+    var videoId = videoIdFromLocation();
+    if (playing) {
+      state.earlyUnmuteAt = 0;
+      info('early-unmute tap video=' + videoId + ' playing=1 (guard not armed)');
+      return;
+    }
+    state.earlyUnmuteAt = Date.now();
+    state.earlyUnmuteVideoId = videoId;
+    info('early-unmute tap video=' + videoId + ' playing=0 readyState=' +
+      (video ? video.readyState : '-') + ' (guard armed)');
+  }
+
+  try { document.addEventListener('pointerdown', onUnmuteTap, true); } catch (e) {}
+  try { document.addEventListener('click', onUnmuteTap, true); } catch (e) {}
+
+  try {
+    document.addEventListener('pause', function (event) {
+      var target = event && event.target;
+      if (!target || target.tagName !== 'VIDEO') { return; }
+      if (target !== currentVideo()) { return; }
+      if (state.prepared || !state.earlyUnmuteAt) { return; }
+      var now = Date.now();
+      var elapsed = now - state.earlyUnmuteAt;
+      if (elapsed < 0 || elapsed > EARLY_UNMUTE_WINDOW_MS) { state.earlyUnmuteAt = 0; return; }
+      var videoId = state.earlyUnmuteVideoId || videoIdFromLocation();
+      if (state.earlyGuardUsedVideoId === videoId) { return; }
+      state.earlyGuardUsedVideoId = videoId;
+      state.earlyUnmuteAt = 0;
+      warn('early-unmute guard: pause ' + elapsed + 'ms after tap -> resume video=' + videoId);
+      try {
+        var player = document.querySelector('#movie_player');
+        if (player && typeof player.playVideo === 'function') { player.playVideo(); }
+      } catch (e) {}
+      try {
+        var promise = target.play();
+        if (promise && typeof promise.then === 'function') {
+          promise.then(function () {
+            info('early-unmute guard: play resolved t=' + secondsText(target.currentTime));
+          }, function (error) {
+            warn('early-unmute guard: play rejected (' + ((error && error.message) || error) + ')');
+          });
+        }
+      } catch (e) {
+        warn('early-unmute guard: play threw (' + e + ')');
+      }
+    }, true);
+  } catch (e) {}
+
+  // ===========================================================================
+  // Native -> page API
+  // ===========================================================================
+
+  api.setPrepared = function (flag, reason) {
+    state.prepared = !!flag;
+    if (!flag) { state.handoffActive = false; }
+    info('native prepared -> ' + (state.prepared ? 'true' : 'false') + (reason ? ' (' + String(reason).slice(0, 160) + ')' : ''));
+  };
+
+  api.handoffReturn = function (payload) {
+    var data = payload || {};
+    var video = currentVideo();
+    var time = Number(data.time);
+    var playing = !!data.playing;
+    var rate = Number(data.rate) || 1;
+    state.handoffActive = false;
+    info('handoffReturn time=' + secondsText(time) + ' playing=' + (playing ? '1' : '0') +
+      ' rate=' + rate + ' video=' + Boolean(video));
+    if (!video) { return; }
+    try {
+      if (isFinite(time) && time >= 0) {
+        var target = time;
+        if (isFinite(video.duration) && video.duration > 0) {
+          target = Math.min(target, Math.max(0, video.duration - 0.05));
+        }
+        if (Math.abs(video.currentTime - target) > 0.05) { video.currentTime = target; }
+      }
+      if (isFinite(rate) && rate > 0) { video.playbackRate = rate; }
+      if (playing && !video.ended) {
+        var promise = video.play();
+        if (promise && typeof promise.then === 'function') {
+          promise.then(function () { info('handoffReturn video.play resolved t=' + secondsText(video.currentTime)); },
+            function (error) { warn('handoffReturn video.play rejected (' + ((error && error.message) || error) + ')'); });
+        }
+      } else if (!video.paused) {
+        video.pause();
+      }
+      // Push the corrected state up immediately so native re-syncs its muted player.
+      state.lastSentKey = '';
+      syncTick();
+    } catch (e) {
+      warn('handoffReturn failed: ' + e);
+    }
+  };
+
+  window.__onlyuHandoff.active = function () { return state.prepared; };
+  window.__onlyuHandoff.isPlaying = function () {
+    return !!(state.prepared && (state.lastWebPlaying || state.handoffActive));
+  };
+  window.__onlyuHandoff.onLeaveForeground = function (wasPlaying) {
+    state.handoffActive = true;
+    info('hook LEAVE wasPlaying=' + String(!!wasPlaying) + ' prepared=' + (state.prepared ? '1' : '0') +
+      ' lastWebPlaying=' + (state.lastWebPlaying ? '1' : '0') + ' t=' + secondsText(state.lastWebTime));
+  };
+  window.__onlyuHandoff.onEnterForeground = function (wasPlaying) {
+    state.handoffActive = false;
+    info('hook ENTER wasPlaying=' + String(!!wasPlaying) + ' prepared=' + (state.prepared ? '1' : '0') +
+      ' t=' + secondsText(state.lastWebTime));
+  };
+
+  api.active = function () { return state.prepared; };
+  api.status = function () {
+    return {
+      version: VERSION,
+      spike: true,
+      prepared: state.prepared,
+      handoffActive: state.handoffActive,
+      lastWebPlaying: state.lastWebPlaying,
+      lastWebTime: state.lastWebTime,
+      lastWebRate: state.lastWebRate,
+      videoId: state.lastVideoId,
+      candidateVideoId: state.candidateVideoId
+    };
+  };
+
+  info('installed; waiting for player response');
+})();

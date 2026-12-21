@@ -120,7 +120,7 @@ Use a `MutationObserver` on `document.documentElement` (childList + subtree, thr
 
 Goal: YouTube's page keeps playing when the app is backgrounded or the screen locks. Based on the technique in `Arthurdotself/Youtube-no-ads`, with a narrow resume window so that a user-initiated pause is respected.
 
-**Status (v0.4.5, Phase 3):** implemented as specified below; verified by `scripts/tests/background.test.mjs` (`scripts/test-scripts.sh`). Only the **top YouTube frame** is active; sub-frames (embeds/iframes) and non-YouTube hosts get only the `window.__onlyuBg = { version }` marker and `scriptInstalled`, so they cannot fight the main player or touch Google sign-in pages.
+**Status (v0.4.8, Phase 3):** implemented as specified below; verified by `scripts/tests/background.test.mjs` (`scripts/test-scripts.sh`). Since v0.4.6, `leaveForeground()` / `enterForeground()` also call the optional `window.__onlyuHandoff.onLeaveForeground(wasPlaying)` / `.onEnterForeground(wasPlaying)` hooks (a no-op when `audio-handoff.js` is absent). Since v0.4.7, while `window.__onlyuHandoff.active()` is true the old video resume paths stand down (pause net, self-heal timer, native `resume()` returns `false` and logs `skip:handoff-active`, `enterForeground` skips its own resume, `isPlaying()` reports the shadow audio). Only the **top YouTube frame** is active; sub-frames (embeds/iframes) and non-YouTube hosts get only the `window.__onlyuBg = { version }` marker and `scriptInstalled`, so they cannot fight the main player or touch Google sign-in pages. Since v0.4.8 the transition window is 3000 ms (see the v0.4.8 note below) instead of 1000 ms.
 
 v0.3.0 (app v0.4.1) fix: v0.2.0 snapshotted `wasPlaying` only when a swallowed visibility event arrived, which could be after the system had already paused the video (recording "not playing"). Now Swift calls `leaveForeground()` on `willResignActive` while the app is still on screen and the video is still playing; swallowed events later in the same cycle keep that snapshot.
 
@@ -130,7 +130,8 @@ v0.4.1 (app v0.4.3) fix: device logs (v0.4.2) showed the actual lock sequence �
 
 v0.4.2 (app v0.4.4) fix: after returning to the app, a swallowed foreground `blur`/`visibilitychange` called `startCycle()` with `wasPlaying=true`, so the user's pause within the next 8 s hit the transition pause net and self-heal and was auto-resumed (device log 15:08:27–15:08:30: `pause during transition elapsed=536` right after `enterForeground`). Swallowed lifecycle events now only call `stopImmediatePropagation()` and never touch cycle state; only `leaveForeground()` opens a cycle and only `enterForeground()` closes it.
 
-v0.4.3 (app v0.4.7) fix: the 8 s window made Dynamic Island pauses 4–8 s after backgrounding look like transition pauses and get undone. The window is now 1000 ms after `leaveForeground()` (tolerance 1000 ms before remains); later pauses stop the self-heal timer and are respected.
+v0.4.3 (app v0.4.7) fix: the 8 s window made Dynamic Island pauses 4–8 s after backgrounding look like transition pauses and get undone. The window was reduced to 1000 ms; later pauses stop the self-heal timer and are respected.
+v0.4.8 (app v0.9.9 build 32): device log 19:42 (lock after unmute) showed system pauses at 518 ms and 1521 ms after `willResignActive` — WebKit pauses again as it enters the background / audio interruption settles, so 1000 ms let the 1521 ms pause become a "user pause". The transition window is now 3000 ms (keeper resume attempts raised to 20 × 150 ms); in-page interaction still classifies user pauses, and a lock-screen pause made after 3 s is respected. `PlaybackAudioSession` now sets `.mixWithOthers` so activating at `willResignActive` does not interrupt WebKit's already-playing audio.
 
 v0.4.4 (app v0.4.8): `enterForeground()` resumes a pause that lands within 500 ms before returning when the video was playing in the background cycle (iOS pauses media as the app activates when returning from the Now Playing / Dynamic Island card); an earlier pause stays paused.
 
@@ -160,9 +161,9 @@ window.__onlyuBg = {
    Swallowed events only call `stopImmediatePropagation()` so YouTube's own listeners never run; they never open or modify a background cycle.
    **`leaveForeground()`** (from Swift on `willResignActive`, while the app is still on screen) opens the cycle with the authoritative `wasPlaying` snapshot; if the cycle was already opened by a swallowed event with `wasPlaying = false`, it re-checks the video now and treats a `pause` within the last 150 ms as the system's transition pause. **`enterForeground()`** resets the cycle when the app becomes active again. Since v0.4.4 (app v0.4.8): if the video was playing in the background cycle and was paused within 500 ms before the call — iOS pauses media as the app activates when returning from the Now Playing / Dynamic Island card — it calls `video.play()` again (`enterForeground: pause N ms before return -> resuming`). A pause made earlier than 500 ms before returning is a user pause and stays paused, so returning to the app opens playing when background playback was ongoing and paused when it was paused. Paused-before-leave therefore records `wasPlaying = false` and nothing will resume it.
 
-Native side (app v0.4.10): the 1 s resume loop and the background task are decoupled. The task is ended only when the app returns to the foreground (or by a 28 s safety limit / system expiration), not after the resume loop, so WebKit has time to establish background audio before iOS can suspend the app (ending it at ~1.2 s caused silent background playback while `paused` remained `false`).
-3. **Transition pause handling**: inside the 1 s window after leaving the foreground (and 1 s before it, for the system's pre-`willResignActive` pause), a pause of the main video is undone by three independent paths: (a) a capture-phase `pause` listener on `document` calls `video.play()` immediately; (b) the page-side `setInterval` self-heal started by `leaveForeground()` calls `video.play()` every 250 ms while the video is paused and the window has not expired; (c) native `resume()` calls. Pauses after the window are logged as `pause after transition window -> treated as user pause`, stop the self-heal timer and are left alone, so a Dynamic Island / lock-screen pause works on the first press (v0.4.3: the window was 8 s, which swallowed presses made 4–8 s after backgrounding).
-4. **`resume()`**: called from Swift on `didEnterBackgroundNotification` (immediately, then every 150 ms, 8 attempts over ~1 s). If a video exists, is paused and not ended, `wasPlaying` is true and `hiddenAt` is within 1000 ms, call `video.play()` and return `true`; otherwise `false`. Each attempt logs its status (`play-called`, `skip:not-in-cycle`, `skip:not-was-playing`, `skip:window-expired`, `skip:no-video`, `skip:ended`, `skip:not-paused`) plus video/cycle state to diagnostics (attempts 1–3 and every 4th afterwards); `play()` logs `resolved` or `rejected (name message)`.
+Native side (app v0.4.10): the resume loop and the background task are decoupled. The task is ended only when the app returns to the foreground (or by a 28 s safety limit / system expiration), not after the resume loop, so WebKit has time to establish background audio before iOS can suspend the app (ending it at ~1.2 s caused silent background playback while `paused` remained `false`). Since app v0.9.9 build 32 the keeper issues 20 resume attempts (150 ms apart ≈ 3 s) to cover the extended window.
+3. **Transition pause handling**: inside the 3 s window after leaving the foreground (and up to 1 s unconditionally / 3.5 s when non-interactive before it, for the system's pre-`willResignActive` pause), a pause of the main video is undone by three independent paths: (a) a capture-phase `pause` listener on `document` calls `video.play()` immediately; (b) the page-side `setInterval` self-heal started by `leaveForeground()` calls `video.play()` every 250 ms while the video is paused and the window has not expired; (c) native `resume()` calls. Pauses after the window are logged as `pause after transition window -> treated as user pause`, stop the self-heal timer and are left alone, so a Dynamic Island / lock-screen pause works on the first press (v0.4.3: the window was 8 s, which swallowed presses made 4–8 s after backgrounding; v0.4.8: the 1 s window missed the second/third WebKit pause during lock, so it is 3 s again; see the v0.4.8 note).
+4. **`resume()`**: called from Swift on `didEnterBackgroundNotification` (immediately, then every 150 ms, 20 attempts over ~3 s). If a video exists, is paused and not ended, `wasPlaying` is true and `hiddenAt` is within 3000 ms, call `video.play()` and return `true`; otherwise `false`. Each attempt logs its status (`play-called`, `skip:not-in-cycle`, `skip:not-was-playing`, `skip:window-expired`, `skip:no-video`, `skip:ended`, `skip:not-paused`) plus video/cycle state to diagnostics (attempts 1–3 and every 4th afterwards); `play()` logs `resolved` or `rejected (name message)`.
 5. **`isPlaying()`**: true while the main video is actively playing (read by Swift when an audio interruption begins).
 6. **`resumeAfterInterruption()`**: if a video exists and is paused (not ended), call `video.play()` and return `true`. Swift calls it only after an interruption ends with `.shouldResume` and only if `isPlaying()` was true when it began.
 
@@ -175,21 +176,26 @@ willResignActiveNotification:            // app still on screen, video not yet p
   PlaybackAudioSession.activate()
   await evaluate(leaveForeground())       // authoritative "was playing" snapshot
 didBecomeActiveNotification:
+  nativeHandoff.didBecomeActive()
   await evaluate(enterForeground())       // reset background cycle
+  // does NOT activate the audio session (stays inactive in foreground)
 didEnterBackgroundNotification:
-  PlaybackAudioSession.activate()
+  PlaybackAudioSession.activate()         // category .playback/.moviePlayback + .mixWithOthers
   begin UIBackgroundTask("Onlyu.KeepPlaying") with expiration handler
-  cancellable Task: sleep 0.15 / 0.35 / 0.5 / 0.8 / 1.2 / 1.5 s → resume() each time
-      (cumulative 0.15 / 0.5 / 1.0 / 1.8 / 3.0 / 4.5 s; os_log debug per attempt; diagnostics info only when true)
-  end background task when the loop finishes, on expiration, or on foreground
+  cancellable Task: resume() immediately, then every 150 ms × 20 attempts (~3 s)
+      (os_log debug per attempt; diagnostics info once when a resume is issued)
+  end background task on foreground return, expiration, or ~28 s safety limit
 willEnterForegroundNotification:
-  cancel task, end background task, PlaybackAudioSession.activate()
+  cancel task, end background task    // does NOT re-activate the audio session
 AVAudioSession.interruptionNotification .began:
   wasPlayingAtInterruption = await evaluate(isPlaying())
+  diagnostics: "audio interruption began (reason=… category=… mode=… otherAudio=… nativePrepared=…)"
+               "interruption began: wasPlaying=… nativePrepared=…"
 AVAudioSession.interruptionNotification .ended:
   if options.contains(.shouldResume):
       PlaybackAudioSession.activate()
-      if wasPlayingAtInterruption: await evaluate(resumeAfterInterruption()) → diagnostics info if true
+      if nativeHandoff.isPrepared: nativeHandoff.resumeAfterInterruption()
+      else if wasPlayingAtInterruption: await evaluate(resumeAfterInterruption()) → diagnostics info if true
 ```
 
 ### 2.3 Failure modes / verification
@@ -200,6 +206,64 @@ AVAudioSession.interruptionNotification .ended:
 - "Still watching?" prompt appears while backgrounded → handled by `adblock.js` §1.4; verify the dialog selector.
 - After a call/Siri the audio does not come back → check the interruption notifications in the device log (`audio interruption began/ended; shouldResume=…`); some interruptions end without `.shouldResume`, in which case playback is intentionally left paused for the user to resume.
 - Sub-frame YouTube embeds must never apply the spoof → the `window.top === window` guard; the harness checks sub-frame passivity.
+
+---
+
+## 2b. `audio-handoff.js` — feasibility spike (document start, top frame)
+
+**Status (v0.1.2-spike, previous spike — disabled/not injected while the native AVPlayer spike is tested; file kept for reference):** tests whether WebKit's background/lock-screen video pause can be avoided by mirroring YouTube's **audio** MSE SourceBuffer into a hidden `<audio>` element (WebKit's `Audio` media type has no background/lockscreen playback restriction, unlike `Video`/`VideoAudio`). This is a spike, not the final product behavior; it has no YouTube UI-state / auto-advance handoff and the video is muted while the shadow plays.
+
+What it does on a YouTube top-frame `/watch` page:
+
+1. At document start wraps `URL.createObjectURL` (maps blob URLs to `MediaSource` objects) and `MediaSource.prototype.addSourceBuffer` / `ManagedMediaSource.prototype.addSourceBuffer`. It then wraps the **returned SourceBuffer instance itself** (`appendBuffer` / `remove` / `abort`) — opted in rather than prototype-patched because on iOS 26 YouTube uses `ManagedMediaSource` and the global `SourceBuffer` constructor may be absent. Runs only in the watch web view (`__onlyuRole === "watch"`).
+2. Identifies the main `<video>`'s MediaSource via its `loadstart`/`play`/`playing` events and mirrors **only** audio-mime SourceBuffers into a hidden `<audio id="onlyu-audio-spike">` backed by a second MediaSource. Append data is copied, serialized behind `updateend`, and carries the real SourceBuffer's `timestampOffset`, `appendWindowStart/End` and `mode` at enqueue time; `remove`/`abort` are mirrored too.
+3. Starts the shadow muted and in sync with the video (foreground drift correction when > 350 ms, tick every 500 ms), then atomically **swaps audible output**: shadow unmuted, video muted (`SWAPPED` log). The video element itself keeps playing muted.
+4. On `willResignActive` → `background.js` calls `onLeaveForeground()`: marks background mode and pauses the (muted) video itself (`pausedVideoByHandoff`, so `background.js`'s pause net/self-heal/`resume()` skip while the handoff is active and only the audio element is left playing). On `didBecomeActive` → `onEnterForeground()` seeks the video back to the shadow's clock and resumes it, so the visible video catches up to the audio.
+   - v0.1.2 diagnostics: sets `navigator.audioSession.type = 'playback'` (logged as `page audioSession type ... -> ...`), wraps `HTMLMediaElement.prototype.pause` to log `page pause() called on shadow (stack=…)` when page JS pauses it (a UA interruption bypasses JS), logs `muted/vol/videoTracks/audioTracks/readyState` in `shadow PAUSED` / `hook LEAVE` / `SWAPPED` / `tick bg=1`, and never copies a 0 `video.volume` onto the shadow (forces 1).
+5. A user pause in the foreground (video `pause` within 1.5 s of an in-page touch/click/key) pauses the shadow; a later video play resumes it. A shadow error / setup failure / queue overflow (`FAIL`) tears the shadow down and restores the video's original mute state so YouTube audio keeps working.
+6. Diagnostics (script `audio-handoff`, prefix `spike:`): `MSE hooks installed`, `audio SourceBuffer added`, `shadow created/sourceopen`, `mirrored append#N`, `SWAPPED ... drift=Nms`, `tick bg=0/1 ... drift=Nms`, `shadow PLAYING/PAUSED/ENDED`, `hook LEAVE ...`, `hook ENTER ...`, `FAIL ...`. The raw state is also available in Web Inspector as `window.__onlyuHandoff.status()`; disable at runtime with `window.__onlyuHandoff.disable()` or by setting `SPIKE_ENABLED = false` / removing the module from `ScriptLoader.modules`.
+
+How to read the result: on a playing video the diagnostics should show `SWAPPED audio from shadow`; lock the screen or swipe home and the audio should continue with `hook LEAVE ... shadowPaused=false`, a `tick bg=1` line every 3 s with `shadowPaused=false`, and no `shadow PAUSED` until the user pauses. If the audio stops at lock, look for `shadow PAUSED` / `shadow ENDED` (WebKit interrupted the audio element too) or missing `tick bg=1` (process suspended); the spike then failed. Known spike limits: YouTube auto-advance/queue events stop while backgrounded (the video clock is paused), YouTube's mute button is overridden while the shadow is audible, and video quality/seek during background is not synced back.
+
+Harness: `scripts/tests/audio-handoff.test.mjs` covers MSE hooking, audio-only mirroring, ordering, timestampOffset/remove, sync/swap, drift correction, system vs user pause, background leave/enter resync, and the fail-safe.
+
+---
+
+## 2c. `native-audio.js` — native AVPlayer handoff feasibility spike (document start, top frame)
+
+**Status (v0.1.0-spike — enabled by default for testing):** tests the native-audio route after the `<audio>`-mirroring spike showed WebKit interrupts even an audio-only MSE element at `willResignActive`.
+
+Page side:
+1. Wraps `fetch` (outermost, around adblock's hook), `XMLHttpRequest`, and `ytInitialPlayerResponse` to capture `youtubei/v1/player` responses. Logs every audio `adaptiveFormats` entry (`itag:mime:bitrate:url:sig:n`) plus `serverAbr`, then picks the best direct `audio/mp4` URL (≤160 kbps preferred; `audio/webm` only as a logged fallback) and posts a bridge `nativeAudio` `candidate` message with videoId, url, mimeType, itag, bitrate, duration, title, userAgent, hasN. If there is no direct URL (only `signatureCipher`/SABR), logs `no direct audio URL ...` and posts nothing.
+2. Sends throttled `sync` messages (immediate on play/pause/seek/rate/videoId change, else every 500 ms): `{videoId, time, playing, rate, ended, duration}`.
+3. When the captured response is SABR-only (no direct audio URL), posts a `nativeAudio` `altRequest` with page `ytcfg` info (API key, visitorData, hl/gl). `NativeAudioHandoff` then tries alternate InnerTube clients (`IOS_PRODUCER`, `ANDROID_VR`, `VISIONOS`, `ANDROID`, `IOS`, `WEB_EMBEDDED_PLAYER`, `TVHTML5`, with cookies from `WKWebsiteDataStore` + matching client headers), logging each result (`alt client=… status=… audioSummary=[…] muxedSummary=[…]`). Direct formats are tried in order (`audio/mp4` ≤160 kbps → other `audio/mp4` → `audio/webm` → muxed MP4) and each is probed with a range GET both with client headers and plain (`probe client=… mode=headers|plain http=…`). The first format that probes OK is handed to `AVPlayer`; any remaining probed formats (including a plain no-header variant when that probes OK) are queued and retried automatically if the player fails (`FAILED retrying next candidate …`). Item/player errors, `errorLog` and `accessLog` entries are logged in full on failure.
+4. Exposes `window.__onlyuNativeAudio` (`setPrepared`, `handoffReturn`, `status`) and a `window.__onlyuHandoff` shim so `background.js` v0.4.7 suppresses its old video resume paths while the native player is prepared.
+5. Kill switch for isolating audio-session interference: launch with `ONLYU_DISABLE_NATIVE_AUDIO=1` (e.g. `ONLYU_DISABLE_NATIVE_AUDIO=1 scripts/run-device.sh`). Native injects `window.__onlyuDisableNativeAudio = true`, `native-audio.js` stays passive (no capture, no `altRequest`, no native `AVPlayer`).
+
+6. **Early-unmute guard**: device log 19:38 showed that tapping YouTube's "Tap to unmute" overlay while the watch player is still loading can be followed ~2 s later by a `pause` (no audio interruption). `native-audio.js` listens (capture) for `pointerdown`/`click` on `.ytp-unmute-box` / `.ytp-unmute-text` / `.ytp-unmute`; if the video is not actually playing (`paused`/`ended`/`readyState < 2`) the guard arms (`early-unmute tap video=… playing=0 readyState=… (guard armed)`). If a `pause` on the current watch video lands within 2.5 s it calls `#movie_player.playVideo()` + `video.play()` once for that videoId (`early-unmute guard: pause Nms after tap -> resume …`) and logs the play promise. Unmuting after playback has started logs `playing=1 (guard not armed)`.
+
+`BrowserController.openWatch` stops home-feed previews before loading the watch page using `stopBrowsePlaybackJS` (walks light DOM **and shadow roots**, calls pause/stop on `ytm-video-preview` / `ytd-video-preview` / shorts preview elements, pauses + mutes all `<video>`, removes `<source>` children, clears `src` and calls `load()`, and calls `#movie_player.pauseVideo()`) and logs `preview stop (pre-watch…): videos=… playingBefore=… playingAfter=… previews=… shadowRoots=… [paused, time, src attr, currentSrc, readyState]` at +0 ms, +400 ms, +1200 ms. Device log 19:31/19:35 confirms `playingBefore=1 → playingAfter=0`; importantly, pausing the preview alone was not enough for the audio-session conflict — releasing its media source also matters.
+
+`BackgroundPlaybackKeeper` logs `nativePrepared` and `interruption began: wasPlaying=…` for audio interruptions. `handoffReturn({time, playing, rate})` seeks the web video to the native clock, resumes/pauses, and pushes sync immediately.
+
+Native side (`App/NativeAudioHandoff.swift`, owned by `BrowserController`, driven by `BackgroundPlaybackKeeper`):
+- On a candidate creates an `AVURLAsset` (private `AVURLAssetHTTPHeaderFieldsKey` headers with the web view User-Agent, YouTube Referer/Origin by default; plain `AVURLAsset(url:)` as fallback), `AVPlayerItem`, and a muted `AVPlayer`; logs full status snapshots (`item=… player=… tcs=… wait=… keepUp=… dur=… loaded=[…]`) at creation and on every item/player status change.
+- On failure logs full `NSError` chains (`domain#code`, underlying errors, `userInfo`), `AVPlayer.error`, `AVPlayerItem.error`, `errorLog()` events (HTTP status/domain/comment/uri/server/session) and `accessLog()` events; retries the next queued candidate.
+- In the foreground the muted player follows the web video (play/pause/rate, seeks if drift > 0.5 s), logs `sync webT=… playerT=… delta=…ms` every 3 s. Only when `item.status == .readyToPlay` does it call `setPrepared(true)` (`prepared duration=…`).
+- **No foreground play kick**: an earlier `kick play muted` (`playImmediately(atRate: 1)` while `item.status == .unknown`) started AVPlayer audio in the foreground and interfered with WebKit; it was removed. Readiness is only re-checked (`readiness after-ready`, `readiness timeout+2s`).
+- `willResignActive` (synchronously in `BackgroundPlaybackKeeper.handleWillResignActive`, before the JS leaveForeground evaluation): if prepared and the web video was playing, unmutes the already-playing player (`handoff LEAVE unmuted …`), so audio continues natively under lock / app switch. If web was paused, stays muted/paused.
+- `didBecomeActive`: mutes/pauses the native player and evaluates `handoffReturn` so the web video seeks to the native clock and resumes (`handoff ENTER …`).
+- Any failure calls `setPrepared(false)` so the old web background behavior stays in control. Not covered in this spike: background auto-advance/queue, seeking while backgrounded, SSAI/live streams. `browser dismiss` stops the native player.
+
+**Device findings (2026-12-20, iOS build 32):**
+- **URL extraction is solved:** InnerTube `ANDROID` and `IOS` return SABR-only (`url=0`). `IOS_PRODUCER` (clientName `IOS_PRODUCER`, version `0.147.945`, id 92, producer UA, iPhone extras; no client API key — page key fallback) returns direct `audio/mp4` itags `140` (~132–137 kbps) and `139` (~51–57 kbps), no `n` param, unciphered; `ANDROID_VR` (id 28, `1.65.10`) also worked earlier (itag 140 + muxed 18). Probe (`Range: bytes=0-1023`) returns **HTTP 206 `audio/mp4` both with the client headers and plain (no headers)** — so headers are not required and the URL is not 403/PO-token-gated at the probe level. Client order: `IOS_PRODUCER, ANDROID_VR, VISIONOS, ANDROID, IOS, WEB_EMBEDDED_PLAYER, TVHTML5`.
+- **Remaining native blocker:** `AVPlayerItem.status` stays `.unknown` forever (`dur=-`, `loaded=[]`, `playerT=0`, `keepUp=0`) while `AVPlayer.status` reaches `.readyToPlay` and the item never errors; no `prepared duration=…` ever logs. Earlier `ANDROID_VR` attempts failed with `FAILED unknown error` (before the detailed error/errorLog logging). Next experiments: muxed `itag 18` MP4, plain `AVURLAsset(url:)` (plain probe already passes), and checking whether the asset needs different load options/range handling.
+- **Audio-session findings (critical):**
+  - Activating the main-process `PlaybackAudioSession` while WebKit is audible interrupts WebKit: `press target=ytp-unmute-box` → `audio interruption began (reason=0 … otherAudio=true)` → WebKit pauses the video; interruption never ends so it stays paused. Launch-time activation persisted because `handleDidBecomeActive()` re-activates on app launch. Fix: keep the session inactive in the foreground (no activation at launch, `didBecomeActive`, or `willEnterForeground`), activate only on `willResignActive`/`didEnterBackground`/interruption `.ended`, and use `.mixWithOthers` so `willResignActive` activation doesn't interrupt WebKit's already-playing audio.
+  - A foreground muted `AVPlayer` `playImmediately` kick also interfered with WebKit; never start AVPlayer playback while the web player is audible in the foreground.
+  - Removing the kick + early-unmute guard fixed the live-thumbnail unmute pause (both immediate unmute and delayed unmute now play).
+  - Locking produces multiple WebKit pauses (see §2 v0.4.8): the 3 s transition window + 20 native retries is what makes lock-screen audio continue in the old fallback path while the native handoff is not prepared.
+- Diagnostics script name `native-audio`, prefix `native:`. Harness: `scripts/tests/native-audio.test.mjs`.
 
 ---
 

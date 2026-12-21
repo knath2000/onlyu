@@ -32,7 +32,7 @@ Onlyu is a **web-native wrapper**: YouTube's mobile website is the entire produc
 │     default Safari-like user agent (no applicationNameForUserAgent)            │
 │                                                                               │
 │ Injected (page world, all frames)                                              │
-│   documentStart: codec-guard.js → adblock.js → background.js → fullscreen.js   │
+│   documentStart: codec-guard.js → adblock.js → background.js → native-audio.js → fullscreen.js │
 │   documentEnd:   ui-cleanup.js → queue-bridge.js → miniplayer.js (top frame)   │
 │                                                                               │
 │ Native services (added in later phases)                                        │
@@ -90,6 +90,7 @@ Scripts are plain `.js` files in `Onlyu/Scripts/`, copied into the bundle as res
 | 1 | `codec-guard.js` | document start | all | Leave VP9/AV1 to WebKit; hide only software 10-bit VP9 when WebKit reports it and the native policy is inactive (YouTube hosts only) |
 | 2 | `adblock.js` | document start | all | Hook network/JSON, prune ad fields, dismissal helpers |
 | 3 | `background.js` | document start | all | Fake page visibility, swallow lifecycle events, expose `window.__onlyuBg.resume()` |
+| 3b | `native-audio.js` (spike) | document start | top frame | Capture YouTube's audio stream URL + playback state for the native `AVPlayer` handoff (`window.__onlyuNativeAudio`, `window.__onlyuHandoff` shim) |
 | 4 | `fullscreen.js` | document start | all | Make `requestFullscreen` route to `video.webkitEnterFullscreen()`; expose PiP helpers |
 | 5 | `ui-cleanup.js` | document end | all | CSS/JS cleanup: banners, feed ads, optional Shorts hiding, dark theme |
 | 6 | `queue-bridge.js` | document end | all | Inject "Play next/last in queue" into YouTube's three-dot video menu, report watch-player events/navigation, expose `window.__onlyuQueue` (top YouTube frame only) |
@@ -182,9 +183,13 @@ struct QueueItem: Codable, Identifiable, Equatable {
 
 ### `PlaybackAudioSession` (Phase 0)
 
-- `setCategory(.playback, mode: .default)` and `setActive(true)`.
 - `UIBackgroundModes = [audio]` in `Config/Info.plist`.
-- Category `.playback` / mode `.moviePlayback` is set and the session activated once at app launch (`OnlyuApp.init`); `activate()` is called again by `BackgroundPlaybackKeeper` on `willResignActive`, on backgrounding, on returning to the foreground, and after audio-session interruptions.
+- Category `.playback` / mode `.moviePlayback` with option `.mixWithOthers` is set once at app launch (`OnlyuApp.init`), but the session is **not** activated in the foreground.
+- **Device findings (2026-12-20, build 32):**
+  - An active non-mixed main-process `AVAudioSession` interrupts WebKit's audio when the watch video goes audible (unmute). Logs showed `press target=div.ytp-unmute-box` → `audio interruption began (reason=0 category=AVAudioSessionCategoryPlayback mode=AVAudioSessionModeMoviePlayback otherAudio=true)` → WebKit paused the `<video>` (`playback controls shown (paused)`); no `audio interruption ended` ever arrived, so the pause stuck.
+  - Removing `setActive(true)` from `configure()` alone was not enough: `didBecomeActive` (fires at launch) and `willEnterForeground` still re-activated the session. Only when activation was removed from both did the unmute interruption disappear.
+  - `.mixWithOthers` prevents activating the session at `willResignActive` from interrupting WebKit's already-playing audio (`audio interruption began … otherAudio=false` right after `willResignActive audioSession=ok`); background playback continues under lock.
+  - `activate()` is now called only on `willResignActive`, `didEnterBackground`, and after interruption `.ended` — never while the app is in the foreground (not at launch, not on `didBecomeActive`, not on `willEnterForeground`).
 
 ### `BackgroundPlaybackKeeper` (Phase 3)
 
@@ -192,14 +197,16 @@ Owned by `BrowserController`; created after the web view. Listens on `Notificati
 
 | Notification | Action |
 | --- | --- |
-| `UIApplication.willResignActiveNotification` | App is still on screen and the video is not yet paused: activate the audio session and evaluate `window.__onlyuBg.leaveForeground()`, which snapshots "was playing" as the authoritative state for the background cycle (v0.4.1) |
-| `UIApplication.didBecomeActiveNotification` | Evaluate `window.__onlyuBg.enterForeground()` to reset the background cycle |
-| `UIApplication.didEnterBackgroundNotification` | `PlaybackAudioSession.activate()`; begin a `UIBackgroundTask` named `Onlyu.KeepPlaying` (expiration handler ends it); start a cancellable `Task` that evaluates `window.__onlyuBg.resume()` immediately and then every 150 ms for about 1 s (8 attempts; the background task itself is held until the app returns or ~28 s so background audio can be established before suspension), appends a diagnostics error line if the JS evaluation throws, and appends an info entry to diagnostics once when a resume was issued; end the task when the loop finishes |
-| `UIApplication.willEnterForegroundNotification` | Cancel the resume task, end the background task, re-activate the audio session |
-| `AVAudioSession.interruptionNotification` `.began` | Evaluate `window.__onlyuBg.isPlaying()` and remember the answer in `wasPlayingAtInterruption` |
-| `AVAudioSession.interruptionNotification` `.ended` | If the system passed `.shouldResume`: re-activate the audio session; if the video was playing when the interruption began, evaluate `window.__onlyuBg.resumeAfterInterruption()` and log/diagnostics on success |
+| `UIApplication.willResignActiveNotification` | App is still on screen and the video is not yet paused: activate the audio session (now `.mixWithOthers`), call `nativeHandoff.willResignActive()` synchronously, then evaluate `window.__onlyuBg.leaveForeground()`, which snapshots "was playing" as the authoritative state for the background cycle (v0.4.1) |
+| `UIApplication.didBecomeActiveNotification` | End the background task, call `nativeHandoff.didBecomeActive()`, evaluate `window.__onlyuBg.enterForeground()` to reset the background cycle. Does **not** activate the audio session (session stays inactive in foreground) |
+| `UIApplication.didEnterBackgroundNotification` | `PlaybackAudioSession.activate()`; begin a `UIBackgroundTask` named `Onlyu.KeepPlaying` (expiration handler ends it); start a cancellable `Task` that evaluates `window.__onlyuBg.resume()` immediately and then every 150 ms for 20 attempts (~3 s, matching the extended transition window; the background task itself is held until the app returns or ~28 s so background audio can be established before suspension), appends a diagnostics error line if the JS evaluation throws, and appends an info entry once when a resume was issued |
+| `UIApplication.willEnterForegroundNotification` | Cancel the resume task, end the background task. Does **not** re-activate the audio session (it is already active from backgrounding and must stay inactive once in foreground) |
+| `AVAudioSession.interruptionNotification` `.began` | Evaluate `window.__onlyuBg.isPlaying()` and remember the answer in `wasPlayingAtInterruption`; diagnostics log `audio interruption began (reason=… category=… mode=… otherAudio=… nativePrepared=…)` and `interruption began: wasPlaying=… nativePrepared=…` |
+| `AVAudioSession.interruptionNotification` `.ended` | If the system passed `.shouldResume`: re-activate the audio session; if `nativeHandoff.isPrepared`, resume the native player; else if the video was playing when the interruption began, evaluate `window.__onlyuBg.resumeAfterInterruption()` and log/diagnostics on success |
 
-The page-side counterpart is `background.js` (docs/USERSCRIPTS.md §2): visibility spoof, swallowed lifecycle events that never overwrite the `leaveForeground()` snapshot, a 1 s transition window (system pre-pause accepted up to 3.5 s before `willResignActive` when not user-initiated) with a pause event net and a 250 ms page-side self-heal interval, and the JS entry points `leaveForeground()`, `enterForeground()`, `resume()`, `isPlaying()`, `resumeAfterInterruption()`.
+The page-side counterpart is `background.js` (docs/USERSCRIPTS.md §2): visibility spoof, swallowed lifecycle events that never overwrite the `leaveForeground()` snapshot, a **3 s** transition window (v0.4.8; system pre-pause accepted up to 3.5 s before `willResignActive` when not user-initiated) with a pause event net and a 250 ms page-side self-heal interval, and the JS entry points `leaveForeground()`, `enterForeground()`, `resume()`, `isPlaying()`, `resumeAfterInterruption()`.
+
+**Lock-transition finding (device log 19:42, build 32):** locking produces multiple WebKit pauses, not one — `pauseDelta=-45` before `willResignActive`, `elapsed=518 ms` and `elapsed=1521 ms` after. With the old 1 s window the 1521 ms pause was classified as a user pause (`pause after transition window -> treated as user pause`), the self-heal timer stopped, and native `resume()` reported `skip:window-expired` → audio stayed paused under lock. Widening `TRANSITION_WINDOW_MS` to 3000 ms and matching the keeper's 20 × 150 ms retries fixed lock-screen playback; a lock-screen/Dynamic-Island pause made after 3 s is still respected.
 
 ### Top-controls portal (v0.9.4, embedded player only)
 

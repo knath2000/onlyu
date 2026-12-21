@@ -102,10 +102,14 @@ enum WebViewConfigurationBuilder {
     }
 
     /// Tells `watch-router.js` which web view it is running in (Stage 2 dual-webview shell).
+    /// Also exposes the native-audio spike kill switch (`ONLYU_DISABLE_NATIVE_AUDIO=1` launch
+    /// environment variable) for isolating audio-session interference on device.
     private static func addRoleScript(to configuration: WKWebViewConfiguration, role: String) {
         let safeRole = role == "watch" ? "watch" : "browse"
+        let disableNativeAudio = ProcessInfo.processInfo.environment["ONLYU_DISABLE_NATIVE_AUDIO"] == "1"
+        let flag = disableNativeAudio ? "true" : "false"
         configuration.userContentController.addUserScript(WKUserScript(
-            source: "window.__onlyuRole = \"\(safeRole)\";",
+            source: "window.__onlyuRole = \"\(safeRole)\"; window.__onlyuDisableNativeAudio = \(flag);",
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))

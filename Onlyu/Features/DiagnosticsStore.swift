@@ -90,6 +90,10 @@ final class DiagnosticsStore: ObservableObject {
         case .watchExit:
             Log.log(script: "watch", level: "debug", message: "watchExit")
 
+        case .nativeAudio:
+            // Native player logs its own events; sync messages are high-frequency, don't log them.
+            break
+
         case let .unknown(type):
             appendLog(script: "bridge", level: "debug", message: "unknown message type: \(type)")
         }

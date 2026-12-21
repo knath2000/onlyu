@@ -18,6 +18,8 @@ node scripts/tests/codec-guard.test.mjs Onlyu/Scripts/codec-guard.js
 node scripts/tests/adblock.test.mjs Onlyu/Scripts/adblock.js
 node scripts/tests/fullscreen.test.mjs Onlyu/Scripts/fullscreen.js
 node scripts/tests/background.test.mjs Onlyu/Scripts/background.js
+node scripts/tests/audio-handoff.test.mjs Onlyu/Scripts/audio-handoff.js
+node scripts/tests/native-audio.test.mjs Onlyu/Scripts/native-audio.js
 node scripts/tests/ui-cleanup.test.mjs Onlyu/Scripts/ui-cleanup.js
 node scripts/tests/queue-bridge.test.mjs Onlyu/Scripts/queue-bridge.js
 node scripts/tests/miniplayer.test.mjs Onlyu/Scripts/miniplayer.js

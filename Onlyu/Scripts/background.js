@@ -6,7 +6,7 @@
 //   1. Visibility spoof: the page always believes it is visible and focused.
 //   2. Background cycle: Swift calls leaveForeground() from willResignActiveNotification —
 //      while the video is still on screen — which snapshots whether it was playing.
-//   3. Transition window: for 1 s before/after leaving the foreground, a pause is treated as the
+//   3. Transition window: for 3 s before/after leaving the foreground, a pause is treated as the
 //      system / page reacting to the app leaving and is undone by three independent paths:
 //        a) the pause event listener (immediate),
 //        b) a page-side interval started by leaveForeground() (every 250 ms),
@@ -20,7 +20,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.5';
+  var VERSION = '0.4.8';
 
   function post(payload) {
     try {
@@ -62,7 +62,10 @@
   // home-indicator swipe is a system gesture and never reaches the page). Anything paused
   // more than 1 s AFTER leaving the foreground is a user pause (Dynamic Island / Control
   // Center / lock screen) and must stick on the first press.
-  var TRANSITION_WINDOW_MS = 1000;             // pauses within 1 s AFTER leaving the foreground are undone
+  // Device log 19:42: lock/backgrounding produced system pauses at ~518 ms and ~1521 ms after
+  // willResignActive (WebKit pauses again around didEnterBackground / audio interruption).
+  // The window must cover those late system pauses, not just the first 1 s.
+  var TRANSITION_WINDOW_MS = 3000;             // pauses within 3 s AFTER leaving the foreground are undone
   var TRANSITION_PAUSE_TOLERANCE_MS = 1000;    // a pause within 1 s BEFORE leaveForeground is always the system's pause
   var SLOW_TRANSITION_TOLERANCE_MS = 3500;     // slow swipe: pause may precede willResignActive by up to ~3.5 s
   var USER_INTERACTION_LOOKBACK_MS = 1200;     // an in-page tap/click this close before the pause marks it user-initiated
@@ -70,6 +73,34 @@
   var lastPauseAt = 0;
   var lastInteractionAt = 0;
   var HEAL_INTERVAL_MS = 250;               // page-side self-heal cadence during the window
+
+  // Optional page-side hook for audio-handoff.js (feasibility spike): called on foreground
+  // transitions without changing anything if the module is absent.
+  function notifyHandoff(method, arg) {
+    try {
+      var handoff = window.__onlyuHandoff;
+      if (handoff && typeof handoff[method] === 'function') { handoff[method](arg); }
+    } catch (e) {
+      log('warn', 'handoff hook ' + method + ' failed: ' + e);
+    }
+  }
+
+  // True while audio-handoff.js (spike) owns the audible playback through its shadow
+  // <audio> element. During a handoff the old video resume paths must stand down: the
+  // handoff pauses the (muted) video itself and manages the audio element.
+  function handoffActive() {
+    try {
+      var handoff = window.__onlyuHandoff;
+      return !!(handoff && typeof handoff.active === 'function' && handoff.active());
+    } catch (e) { return false; }
+  }
+
+  function handoffIsPlaying() {
+    try {
+      var handoff = window.__onlyuHandoff;
+      return !!(handoff && typeof handoff.isPlaying === 'function' && handoff.isPlaying());
+    } catch (e) { return false; }
+  }
 
   var inBackgroundCycle = false;
   var hiddenAt = 0;
@@ -161,6 +192,7 @@
   }
 
   function healTick() {
+    if (handoffActive()) { return; }
     if (!inBackgroundCycle || !wasPlaying) { stopHealTimer(); return; }
     if (!hiddenAt || Date.now() - hiddenAt > TRANSITION_WINDOW_MS) { stopHealTimer(); return; }
     var video = currentVideo();
@@ -199,6 +231,8 @@
     log('debug', 'leaveForeground: playing=' + String(wasPlaying) +
       (transitionPause ? ' (system pause ' + String(now - lastPauseAt) + ' ms before resign)' : '') +
       ' ' + stateText());
+    notifyHandoff('onLeaveForeground', wasPlaying);
+    if (handoffActive()) { stopHealTimer(); }
     return wasPlaying;
   };
 
@@ -214,7 +248,8 @@
   bg.enterForeground = function () {
     var now = Date.now();
     var wasCycle = inBackgroundCycle;
-    var video = wasCycle && wasPlaying ? currentVideo() : null;
+    var wasPlayingInCycle = wasCycle && wasPlaying;
+    var video = wasPlayingInCycle ? currentVideo() : null;
     var resumeOnReturn = !!(
       video && video.paused && !video.ended &&
       lastPauseAt && now - lastPauseAt <= FOREGROUND_PAUSE_TOLERANCE_MS
@@ -223,13 +258,14 @@
     inBackgroundCycle = false;
     hiddenAt = 0;
     wasPlaying = false;
-    if (resumeOnReturn) {
+    if (resumeOnReturn && !handoffActive()) {
       var played = tryPlay(video, 'enterForeground');
       log('debug', 'enterForeground: pause ' + String(now - lastPauseAt) + ' ms before return -> ' +
         (played ? 'resuming' : 'not resumed'));
     } else if (wasCycle) {
       log('debug', 'enterForeground: cycle reset');
     }
+    notifyHandoff('onEnterForeground', wasPlayingInCycle);
     return true;
   };
 
@@ -286,6 +322,10 @@
       if (target !== currentVideo()) { return; }
 
       lastPauseAt = Date.now();
+      if (handoffActive()) {
+        log('debug', 'pause during handoff -> ignored by background.js ' + stateText());
+        return;
+      }
       if (!inBackgroundCycle || !wasPlaying) { return; }
       var elapsed = lastPauseAt - hiddenAt;
       log('debug', 'pause during transition elapsed=' + String(elapsed) + ' ' + stateText());
@@ -318,7 +358,8 @@
     try {
       var video = currentVideo();
       var status;
-      if (!inBackgroundCycle) { status = 'skip:not-in-cycle'; }
+      if (handoffActive()) { status = 'skip:handoff-active'; }
+      else if (!inBackgroundCycle) { status = 'skip:not-in-cycle'; }
       else if (!wasPlaying) { status = 'skip:not-was-playing'; }
       else if (!hiddenAt || Date.now() - hiddenAt > TRANSITION_WINDOW_MS) { status = 'skip:window-expired'; }
       else if (!video) { status = 'skip:no-video'; }
@@ -338,7 +379,10 @@
 
   /** True while the main video is actively playing (used by Swift at interruption start). */
   bg.isPlaying = function () {
-    try { return isPlaying(currentVideo()); } catch (e) { return false; }
+    try {
+      if (handoffActive()) { return handoffIsPlaying(); }
+      return isPlaying(currentVideo());
+    } catch (e) { return false; }
   };
 
   /**
@@ -347,6 +391,7 @@
    */
   bg.resumeAfterInterruption = function () {
     try {
+      if (handoffActive()) { return false; }
       var video = currentVideo();
       if (!video || isPlaying(video) || video.ended) { return false; }
       return tryPlay(video, 'interruption');

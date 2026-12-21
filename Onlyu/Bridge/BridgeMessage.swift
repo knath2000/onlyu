@@ -18,6 +18,8 @@ enum BridgeMessage: Equatable {
     case openWatch(videoId: String, href: String?)
     /// Watch web view back control → native dismisses the watch web view.
     case watchExit
+    /// Native AVPlayer audio-handoff spike (`native-audio.js`): URL candidate + playback sync.
+    case nativeAudio(NativeAudioMessage)
     case unknown(type: String)
 
     init?(body: Any) {
@@ -59,6 +61,8 @@ enum BridgeMessage: Equatable {
             )
         case "watchExit":
             self = .watchExit
+        case "nativeAudio":
+            self = .nativeAudio(NativeAudioMessage(dictionary: dictionary))
         default:
             self = .unknown(type: type)
         }
@@ -126,6 +130,57 @@ struct QueueCommand: Equatable {
         action = Action(rawValue: dictionary["action"] as? String ?? "") ?? .addLast
         video = QueueVideoInfo(dictionary: dictionary["video"] as? [String: Any]) ?? QueueVideoInfo(videoId: "")
         nowPlaying = QueueVideoInfo(dictionary: dictionary["nowPlaying"] as? [String: Any])
+    }
+}
+
+/// Messages from `native-audio.js` (feasibility spike) to `NativeAudioHandoff`.
+struct NativeAudioMessage: Equatable {
+    var action: String
+    var videoId: String?
+    var url: String?
+    var mimeType: String?
+    var itag: Int?
+    var bitrate: Int?
+    var duration: Double?
+    var title: String?
+    var userAgent: String?
+    var hasN: Bool?
+    var time: Double?
+    var playing: Bool?
+    var rate: Double?
+    var ended: Bool?
+    var apiKey: String?
+    var clientVersion: String?
+    var visitorData: String?
+    var hl: String?
+    var gl: String?
+
+    init(dictionary: [String: Any]) {
+        action = dictionary["action"] as? String ?? ""
+        videoId = dictionary["videoId"] as? String
+        url = dictionary["url"] as? String
+        mimeType = dictionary["mimeType"] as? String
+        itag = (dictionary["itag"] as? NSNumber)?.intValue
+        bitrate = (dictionary["bitrate"] as? NSNumber)?.intValue
+        duration = (dictionary["duration"] as? NSNumber)?.doubleValue
+        title = dictionary["title"] as? String
+        userAgent = dictionary["userAgent"] as? String
+        apiKey = dictionary["apiKey"] as? String
+        clientVersion = dictionary["clientVersion"] as? String
+        visitorData = dictionary["visitorData"] as? String
+        hl = dictionary["hl"] as? String
+        gl = dictionary["gl"] as? String
+        if let number = dictionary["hasN"] as? NSNumber { hasN = number.boolValue }
+        else if let flag = dictionary["hasN"] as? Bool { hasN = flag }
+        else { hasN = nil }
+        time = (dictionary["time"] as? NSNumber)?.doubleValue
+        if let number = dictionary["playing"] as? NSNumber { playing = number.boolValue }
+        else if let flag = dictionary["playing"] as? Bool { playing = flag }
+        else { playing = nil }
+        rate = (dictionary["rate"] as? NSNumber)?.doubleValue
+        if let number = dictionary["ended"] as? NSNumber { ended = number.boolValue }
+        else if let flag = dictionary["ended"] as? Bool { ended = flag }
+        else { ended = nil }
     }
 }
 

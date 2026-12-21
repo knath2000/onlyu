@@ -64,12 +64,21 @@ globalThis.addEventListener = (type, fn) => {
 globalThis.window.webkit = {
   messageHandlers: { onlyu: { postMessage: (message) => messages.push(message) } },
 };
+const handoffCalls = [];
+globalThis.__onlyuHandoff = {
+  activeFlag: false,
+  active() { return this.activeFlag; },
+  isPlaying() { return true; },
+  onLeaveForeground(wasPlaying) { handoffCalls.push(['leave', wasPlaying]); },
+  onEnterForeground(wasPlaying) { handoffCalls.push(['enter', wasPlaying]); },
+};
+const handoff = globalThis.__onlyuHandoff;
 
 vm.runInThisContext(code, { filename: 'background.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.4.5'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.4.8'),
   'scriptInstalled posted'
 );
 const bg = window.__onlyuBg;
@@ -105,6 +114,7 @@ for (const type of ['visibilitychange', 'webkitvisibilitychange', 'pagehide', 'f
   assert.ok((winListeners[type] || []).length >= 1, 'capture listener registered for ' + type);
 }
 assert.equal(bg.leaveForeground(), true, 'leaveForeground snapshots playing video');
+assert.deepEqual(handoffCalls[0], ['leave', true], 'audio-handoff leave hook called with snapshot');
 const event = fireSwallowed('visibilitychange');
 assert.equal(event.stopped, true, 'visibilitychange swallowed');
 assert.equal(bg.resume(), false, 'resume is a no-op while playing');
@@ -125,6 +135,7 @@ assert.ok(logs().some((m) => m.includes('pause during transition elapsed=')), 'p
 
 // --- 4. self-heal timer plays a silent system pause (no pause event) -----------
 bg.enterForeground();
+assert.ok(handoffCalls.some((c) => c[0] === 'enter' && c[1] === true), 'audio-handoff enter hook called');
 assert.equal(bg.leaveForeground(), true, 'cycle reopened');
 video.paused = true; // system pause with no DOM pause event
 const callsBeforeHeal = video.playCalls;
@@ -172,11 +183,11 @@ assert.equal(video.paused, true, 'self-heal leaves a paused-before-leave video a
 assert.equal(video.playCalls, callsBeforeIdle);
 assert.ok(logs().some((m) => m.includes('left foreground (not playing') === false)); // JS text differs: playing=false
 
-// --- 8. a user pause after the 1 s window is respected -------------------------
+// --- 8. a user pause after the 3 s window is respected -------------------------
 bg.enterForeground();
 video.paused = false;
 assert.equal(bg.leaveForeground(), true);
-await sleep(1300);
+await sleep(3200);
 video.paused = true;
 const callsBeforeLatePause = video.playCalls;
 firePause();
@@ -243,7 +254,7 @@ assert.equal(bg.resumeAfterInterruption(), false, 'no-op when already playing');
 bg.enterForeground();
 video.paused = false;
 assert.equal(bg.leaveForeground(), true);
-await sleep(1250); // background playback continues past the 1 s transition window
+await sleep(3100); // background playback continues past the 3 s transition window
 assert.equal(video.paused, false, 'still playing in the background');
 video.paused = true;
 firePause(); // app-return transition pause
@@ -256,7 +267,7 @@ assert.ok(logs().some((m) => m.includes('enterForeground: pause') && m.includes(
 bg.enterForeground();
 video.paused = false;
 assert.equal(bg.leaveForeground(), true);
-await sleep(1200);
+await sleep(3100);
 video.paused = true;
 firePause(); // user pressed pause on the Lock Screen / Dynamic Island
 await sleep(650); // then taps the card to open the app
@@ -283,6 +294,26 @@ assert.equal(bg.resume(), false, 'native resume() is a no-op after return to for
 await sleep(10);
 assert.ok(!logs().slice(logCountBeforeForegroundPause).some((m) => m.includes('pause during transition')), 'no transition-pause log for a foreground pause');
 assert.ok(!logs().slice(logCountBeforeForegroundPause).some((m) => m.includes('play-called') || m.includes('pause-net') || m.includes('self-heal')), 'no play() attempts logged for a foreground pause');
+
+// --- 9c. an active audio handoff suppresses the video resume paths -------------
+// On lock audio-handoff.js pauses the muted video itself and plays the audio element;
+// background.js must not call play() on the video or the self-heal/native retries fight it.
+bg.enterForeground();
+video.paused = false;
+handoff.activeFlag = true;
+assert.equal(bg.leaveForeground(), true, 'handoff cycle still snapshots playing video');
+video.paused = true;
+const callsBeforeHandoffPause = video.playCalls;
+firePause(); // the pause from handoff pausing the video itself
+assert.equal(video.paused, true, 'handoff active: pause net does not resume the video');
+assert.equal(bg.resume(), false, 'handoff active: native resume is skipped');
+assert.ok(logs().some((m) => m.includes('skip:handoff-active')), 'handoff skip status logged');
+assert.equal(bg.isPlaying(), true, 'isPlaying reports the shadow audio');
+await sleep(350);
+assert.equal(video.paused, true, 'handoff active: self-heal does not resume the video');
+assert.equal(video.playCalls, callsBeforeHandoffPause, 'no video play() calls during handoff');
+handoff.activeFlag = false;
+bg.enterForeground();
 
 // --- 10. passive in sub-frames / non-YouTube hosts ------------------------------
 bg.enterForeground();

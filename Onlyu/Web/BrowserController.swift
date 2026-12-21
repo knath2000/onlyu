@@ -43,6 +43,7 @@ final class BrowserController: NSObject {
     private let diagnostics: DiagnosticsStore
     private let scriptLoader = ScriptLoader()
     private var backgroundKeeper: BackgroundPlaybackKeeper!
+    private var nativeAudioHandoff: NativeAudioHandoff!
 
     init(diagnostics: DiagnosticsStore) {
         self.diagnostics = diagnostics
@@ -52,7 +53,15 @@ final class BrowserController: NSObject {
         super.init()
 
         // Background playback targets whichever web view currently owns the player.
-        backgroundKeeper = BackgroundPlaybackKeeper(webViewProvider: { [weak self] in self?.activePlaybackWebView }, diagnostics: diagnostics)
+        nativeAudioHandoff = NativeAudioHandoff(
+            webViewProvider: { [weak self] in self?.activePlaybackWebView },
+            diagnostics: diagnostics
+        )
+        backgroundKeeper = BackgroundPlaybackKeeper(
+            webViewProvider: { [weak self] in self?.activePlaybackWebView },
+            diagnostics: diagnostics,
+            nativeHandoff: nativeAudioHandoff
+        )
 
         let controller = configuration.userContentController
         controller.add(WeakScriptMessageHandler(self), name: WebViewConfigurationBuilder.bridgeName)
@@ -167,10 +176,108 @@ final class BrowserController: NSObject {
         let wv = ensureWatchWebView()
         currentWatchVideoId = videoId
         diagnostics.appendLog(script: "watch", level: "info", message: "open \(videoId) (\(source))")
+        // Home previews must not keep playing under the watch view: stop them BEFORE the watch
+        // page starts loading, including videos inside shadow roots / preview custom elements,
+        // and re-check briefly in case YouTube resumes or re-creates a preview.
+        stopBrowsePlayback(reason: "pre-watch")
+        stopBrowsePlayback(reason: "pre-watch+400ms", delay: 0.4)
+        stopBrowsePlayback(reason: "pre-watch+1200ms", delay: 1.2)
         wv.load(URLRequest(url: url))
         presentWatchFullscreen(animated: watchPresentation != .hidden)
-        // Home previews must not keep playing under the watch view.
-        webView.evaluateJavaScript("(function(){try{document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});}catch(e){}})()", completionHandler: nil)
+    }
+
+    private static let stopBrowsePlaybackJS = """
+    (function(){
+      try {
+        var videos = [];
+        var roots = [document];
+        var shadowRoots = 0;
+        var seen = 0;
+        while (roots.length && seen < 6000) {
+          var root = roots.shift();
+          var all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+          for (var i = 0; i < all.length && seen < 6000; i++) {
+            seen++;
+            var el = all[i];
+            if (el.tagName === 'VIDEO') { videos.push(el); }
+            if (el.shadowRoot) { shadowRoots++; roots.push(el.shadowRoot); }
+          }
+        }
+        var previews = document.querySelectorAll(
+          'ytm-video-preview, ytd-video-preview, ytm-shorts-player, #shorts-player, ' +
+          '#video-preview-container, #video-preview-portal'
+        );
+        var playingBefore = 0;
+        for (var b = 0; b < videos.length; b++) {
+          try { if (!videos[b].paused && !videos[b].ended) { playingBefore++; } } catch (e) {}
+        }
+        for (var p = 0; p < previews.length; p++) {
+          try { if (typeof previews[p].pause === 'function') { previews[p].pause(); } } catch (e) {}
+          try { if (typeof previews[p].stop === 'function') { previews[p].stop(); } } catch (e) {}
+        }
+        for (var k = 0; k < videos.length; k++) {
+          try {
+            videos[k].pause();
+            videos[k].muted = true;
+          } catch (e) {}
+        }
+        // Release the preview media (src/blob/MSE) so the browse WebContent process does not
+        // keep holding a media/audio session while the watch WebView goes audible.
+        for (var r = 0; r < videos.length; r++) {
+          try {
+            var sources = videos[r].querySelectorAll ? videos[r].querySelectorAll('source') : [];
+            for (var s = 0; s < sources.length; s++) { sources[s].remove(); }
+            videos[r].removeAttribute('src');
+            if (typeof videos[r].load === 'function') { videos[r].load(); }
+          } catch (e) {}
+        }
+        var main = document.querySelector('#movie_player');
+        try { if (main && typeof main.pauseVideo === 'function') { main.pauseVideo(); } } catch (e) {}
+        var playingAfter = 0;
+        var detail = [];
+        for (var m = 0; m < videos.length; m++) {
+          try {
+            if (!videos[m].paused && !videos[m].ended) { playingAfter++; }
+            if (m < 4) {
+              detail.push((videos[m].paused ? 'p' : 'P') + (videos[m].ended ? 'e' : '-') +
+                ':' + Math.round(Number(videos[m].currentTime) || 0) +
+                ':src=' + (videos[m].hasAttribute('src') ? '1' : '0') +
+                ':cs=' + String(videos[m].currentSrc || '').slice(-16) +
+                ':rs=' + String(videos[m].readyState));
+            }
+          } catch (e) {}
+        }
+        return 'videos=' + videos.length + ' playingBefore=' + playingBefore +
+          ' playingAfter=' + playingAfter + ' previews=' + previews.length +
+          ' shadowRoots=' + shadowRoots + ' main=' + (main ? 1 : 0) +
+          ' [' + detail.join(' | ') + ']';
+      } catch (e) { return 'error ' + e; }
+    })()
+    """
+
+    /// Runs `stopBrowsePlaybackJS` in the browse web view and logs what it found/stopped.
+    private func stopBrowsePlayback(reason: String, delay: Double = 0) {
+        Task { [weak self] in
+            if delay > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            }
+            guard let self else { return }
+            do {
+                let result = try await self.webView.evaluateJavaScript(Self.stopBrowsePlaybackJS)
+                let summary = String(describing: result ?? "-")
+                self.diagnostics.appendLog(
+                    script: "watch",
+                    level: "debug",
+                    message: "preview stop (\(reason)): \(String(summary.prefix(360)))"
+                )
+            } catch {
+                self.diagnostics.appendLog(
+                    script: "watch",
+                    level: "warn",
+                    message: "preview stop (\(reason)) failed: \(error.localizedDescription)"
+                )
+            }
+        }
     }
 
     private func presentWatchFullscreen(animated: Bool) {
@@ -245,6 +352,7 @@ final class BrowserController: NSObject {
     func dismissWatch(source: String) {
         guard let wv = watchWebView else { return }
         watchPresentation = .hidden
+        nativeAudioHandoff?.stop()
         wv.evaluateJavaScript("(function(){try{var p=document.getElementById('movie_player'); if(p&&p.pauseVideo)p.pauseVideo(); var v=document.querySelector('video'); if(v)v.pause();}catch(e){}})()", completionHandler: nil)
         wv.removeFromSuperview()
         watchWebView = nil
@@ -415,6 +523,8 @@ extension BrowserController: WKScriptMessageHandler {
             onQueueAdd?(command)
         case let .player(event):
             if fromWatch || watchWebView == nil { onPlayerEvent?(event) }
+        case let .nativeAudio(message):
+            if fromWatch { nativeAudioHandoff?.handle(message) }
         default:
             break
         }
