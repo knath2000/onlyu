@@ -19,6 +19,7 @@ class FakeVideo {
     this.currentTime = 12.5;
     this.duration = 600;
     this.playbackRate = 1;
+    this.muted = false;
     this.playCalls = 0;
     this.pauseCalls = 0;
   }
@@ -52,7 +53,7 @@ Object.defineProperty(globalThis, 'navigator', {
 });
 
 const playerResponse = {
-  videoDetails: { videoId: 'VIDEO1', title: 'Test Video', lengthSeconds: '600' },
+  videoDetails: { videoId: 'VIDEO1', title: 'Test Video', author: 'Test Channel', lengthSeconds: '600' },
   streamingData: {
     adaptiveFormats: [
       { itag: 137, mimeType: 'video/mp4; codecs="avc1"', bitrate: 2000000, url: 'https://example/video' },
@@ -75,7 +76,7 @@ globalThis.fetch = async (url) => {
 vm.runInThisContext(code, { filename: 'native-audio.js' });
 
 // --- Install / passive? --------------------------------------------------------
-assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'native-audio' && m.version === '0.1.0-spike'), 'scriptInstalled posted');
+assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'native-audio' && m.version === '0.2.1-spike'), 'scriptInstalled posted');
 assert.ok(hasLog('fetch hook installed'), 'fetch hook installed');
 const api = window.__onlyuNativeAudio;
 assert.ok(api && api.spike === true, '__onlyuNativeAudio exposed');
@@ -95,6 +96,7 @@ assert.equal(cand.mimeType, 'audio/mp4; codecs="mp4a.40.2"');
 assert.equal(cand.bitrate, 128000);
 assert.equal(cand.duration, 600);
 assert.equal(cand.title, 'Test Video');
+assert.equal(cand.channel, 'Test Channel', 'channel metadata forwarded for Now Playing');
 assert.equal(cand.hasN, true, 'n parameter flagged');
 assert.equal(cand.userAgent, 'TestAgent/1.0');
 assert.equal(native('candidate').length, 1, 'duplicate fetch response ignored');
@@ -132,15 +134,32 @@ assert.equal(lastSync.playing, true);
 assert.ok(Math.abs(lastSync.time - 33) < 1.0);
 assert.equal(api.active(), false, 'not prepared initially');
 window.__onlyuNativeAudio.setPrepared(true);
-assert.equal(api.active(), true, 'active once prepared');
-assert.equal(window.__onlyuHandoff.active(), true, 'background.js suppression shim active');
+assert.equal(api.status().prepared, true, 'prepared once native signals it');
+assert.equal(api.active(), false, 'prepared alone is not an active handoff');
+assert.equal(window.__onlyuHandoff.active(), false, 'background.js not suppressed before a handoff');
 assert.equal(window.__onlyuHandoff.isPlaying(), true, 'isPlaying reports web playing');
+video.currentTime = 33.25;
+video.paused = false;
+video.muted = false;
 window.__onlyuHandoff.onLeaveForeground(true);
 assert.ok(hasLog('hook LEAVE wasPlaying=true prepared=1'), 'leave hook log');
+assert.equal(api.active(), true, 'handoff active once the page yields');
+assert.equal(window.__onlyuHandoff.active(), true, 'background.js suppression shim active while yielded');
+const starts = native('handoffStart');
+assert.equal(starts.length, 1, 'handoffStart posted on leaving foreground');
+const start = starts[0];
+assert.equal(start.videoId, 'VIDEO2');
+assert.ok(Math.abs(start.time - 33.25) < 0.01, 'handoffStart carries the exact web clock');
+assert.equal(start.playing, true);
+assert.equal(start.rate, 1);
+assert.equal(video.muted, true, 'web video muted while native plays');
+assert.equal(video.paused, true, 'web video paused while native plays');
+assert.ok(hasLog('handoff yield time=33.25'), 'yield logged');
 window.__onlyuHandoff.onEnterForeground(true);
 assert.ok(hasLog('hook ENTER wasPlaying=true'), 'enter hook log');
+assert.equal(api.active(), false, 'handoff inactive after entering foreground');
 
-// --- 4. handoffReturn seeks and resumes the web video -------------------------
+// --- 4. handoffReturn seeks, restores mute and resumes the web video ----------
 video.currentTime = 90;
 video.paused = true;
 video.playbackRate = 1;
@@ -148,8 +167,67 @@ api.handoffReturn({ time: 42.5, playing: true, rate: 1.5 });
 await sleep(20);
 assert.ok(Math.abs(video.currentTime - 42.5) <= 0.05, 'video seeked to native clock');
 assert.equal(video.paused, false, 'video resumed');
+assert.equal(video.muted, false, 'web video unmuted on handoffReturn');
 assert.equal(video.playbackRate, 1.5, 'rate applied');
 assert.ok(hasLog('handoffReturn time=42.50 playing=1'), 'handoffReturn logged');
+assert.equal(native('handoffStart').length, 1, 'no extra handoffStart on return');
+
+// A previously-muted web video stays muted after handoffReturn.
+video.muted = true;
+video.paused = false;
+video.currentTime = 50;
+window.__onlyuHandoff.onLeaveForeground(true);
+assert.equal(native('handoffStart').length, 2, 'second handoffStart posted');
+api.handoffReturn({ time: 51, playing: true, rate: 1 });
+await sleep(10);
+assert.equal(video.muted, true, 'prior mute state restored');
+assert.equal(video.paused, false);
+video.muted = false;
+
+// Leaving the foreground while the web video is paused must not yield/mute it; the page
+// answers `handoffSkip` so native cancels its fallback unmute.
+video.paused = true;
+window.__onlyuHandoff.onLeaveForeground(false);
+assert.equal(native('handoffStart').length, 2, 'paused video does not post handoffStart');
+assert.equal(native('handoffSkip').length, 1, 'paused video posts handoffSkip');
+assert.equal(native('handoffSkip')[0].playing, false);
+assert.equal(video.muted, false, 'paused video not muted');
+
+// --- 4b. Lock races preparation: page still yields before setPrepared(true) ----
+api.setPrepared(false, 'not-ready-yet');
+video.paused = false;
+video.muted = false;
+video.currentTime = 60;
+window.__onlyuHandoff.onLeaveForeground(true);
+assert.equal(native('handoffStart').length, 3, 'yield posted even before native prepared');
+assert.ok(Math.abs(native('handoffStart')[2].time - 60) < 0.01, 'race handoffStart has exact clock');
+assert.equal(video.paused, true, 'web video paused while native prepares');
+assert.equal(video.muted, true, 'web video muted while native prepares');
+assert.equal(api.active(), true, 'handoff active while waiting for preparation');
+assert.equal(window.__onlyuHandoff.active(), true, 'old web path suppressed while page yielded');
+// Transient prepared=false during retry must not drop the yield state.
+api.setPrepared(true);
+assert.equal(api.active(), true, 'still active after native becomes prepared');
+assert.equal(video.muted, true, 'still muted after setPrepared(true)');
+api.handoffReturn({ time: 61, playing: true, rate: 1 });
+await sleep(10);
+assert.equal(video.muted, false, 'mute restored after raced handoff returns');
+assert.equal(video.paused, false, 'playback resumed after raced handoff returns');
+assert.ok(Math.abs(video.currentTime - 61) <= 0.05, 'seeked to native clock after raced handoff');
+assert.equal(api.active(), false, 'handoff inactive after return');
+
+// --- 4c. handoffReturn without a yield must not disturb playback --------------
+video.currentTime = 77;
+video.paused = false;
+video.muted = false;
+const playCallsBeforeNoYield = video.playCalls;
+api.handoffReturn({ time: 5, playing: false, rate: 0.5 });
+await sleep(10);
+assert.equal(video.currentTime, 77, 'no-yield handoffReturn does not seek');
+assert.equal(video.paused, false, 'no-yield handoffReturn does not pause');
+assert.equal(video.playCalls, playCallsBeforeNoYield, 'no-yield handoffReturn does not call play');
+assert.ok(hasLog('handoffReturn (no yield)'), 'no-yield return logged');
+
 api.setPrepared(false, 'stopped');
 assert.equal(api.active(), false, 'inactive after setPrepared false');
 assert.equal(window.__onlyuHandoff.active(), false);

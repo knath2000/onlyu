@@ -143,6 +143,7 @@ struct NativeAudioMessage: Equatable {
     var bitrate: Int?
     var duration: Double?
     var title: String?
+    var channel: String?
     var userAgent: String?
     var hasN: Bool?
     var time: Double?
@@ -164,6 +165,7 @@ struct NativeAudioMessage: Equatable {
         bitrate = (dictionary["bitrate"] as? NSNumber)?.intValue
         duration = (dictionary["duration"] as? NSNumber)?.doubleValue
         title = dictionary["title"] as? String
+        channel = dictionary["channel"] as? String
         userAgent = dictionary["userAgent"] as? String
         apiKey = dictionary["apiKey"] as? String
         clientVersion = dictionary["clientVersion"] as? String

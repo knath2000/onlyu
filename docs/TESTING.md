@@ -148,6 +148,25 @@ minimize are documented in PLAN.md "Why not single-webview" — they failed beca
 destroys the watch player when leaving `/watch` for home. Do not test those paths; the Stage 2
 dual-webview flow above replaces them.
 
+## 9. Native AVPlayer handoff & lock-screen Now Playing (v0.9.9, build 37) — ✅ confirmed on device 2026-12-20
+
+**Confirmed on the phone by the user on 2026-12-20 (build 37, `native-audio.js` v0.2.1-spike, `background.js` v0.5.0; user: "Awesome job that seemed to work").** The device log from that run:
+
+- handoff yield at `webT=1.86`; native `seek finished target=1.86`; `now playing: exclusive audio session ok (handoff) (category=Playback/MoviePlayback options=exclusive live=exclusive activated=1)` while the page was already muted/paused.
+- `handoff LEAVE unmuted playerT=1.86 webT=1.86 delta=-1ms rate=1.0 tcs=playing sessionOK=1 ... loaded=[0.00+370.36]` — native actually playing immediately.
+- Every 500 ms tick stayed `options=exclusive live=exclusive` and `playerT` advanced under lock: `1.95 → 2.57 → 3.62 → 4.67`.
+- Unlock: `handoff ENTER playerT=4.99`, `didBecomeActive (audio session restored to inactive mixable, wasExclusive=1)`, `handoffReturn time=4.99 playing=1`, `video.play resolved t=4.99` — web playback resumed at the native clock.
+
+This confirms the build 36 failure (native `playerT` frozen at 2.75 for the whole lock) is fixed: the exclusive category upgrade no longer stalls AVPlayer, WebKit did not reclaim the session during this run, and the web video hands back at the native clock. Lock-screen pause/play/scrub (`remote pause/play/seek` log lines) has **not** been separately exercised in a device log yet; the commands stay installed and the 500 ms refresh re-adds them.
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 9.1 | Play a video (including unmuting just before playback starts), lock the screen | Audio continues; diagnostics shows `handoff LEAVE unmuted ... tcs=playing sessionOK=1`, then `handoff tick ... tcs=playing ... playerT` rising with `session=... options=exclusive live=exclusive` every ~1 s |
+| 9.2 | Look at the lock screen while audio plays | Title, channel, advancing scrubber and pause glyph are shown (Now Playing owned by Onlyu, not WebKit) |
+| 9.3 | Pause, play, and scrub from the lock screen | Diagnostics logs `remote pause`, `remote play`, or `remote seek`; native audio follows; Now Playing state flips to paused/playing |
+| 9.4 | Unlock the phone | Diagnostics logs `now playing cleared`, `handoff ENTER playerT=…`, `didBecomeActive (audio session restored to inactive mixable, wasExclusive=1)`, `handoffReturn time=… playing=1`; web video resumes at the native clock without an audio interruption and foreground audio keeps working |
+| 9.5 | Lock while the AVPlayer item is still preparing, or when the native player fails/stalls | Native queues the page yield until `readyToPlay`, or aborts (`handoff ABORT reason=not-ready|native-not-playing`); `background.js` resumes the web video; no silence and no double audio |
+
 ## 7. Smoke test for the weekly re-sign
 
 1. Play the first ad-test video; confirm a few minutes of uninterrupted playback.

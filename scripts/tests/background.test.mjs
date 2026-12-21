@@ -97,7 +97,7 @@ vm.runInThisContext(code, { filename: 'background.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.4.9'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.5.0'),
   'scriptInstalled posted'
 );
 const bg = window.__onlyuBg;
@@ -331,7 +331,12 @@ assert.equal(bg.isPlaying(), true, 'isPlaying reports the shadow audio');
 await sleep(350);
 assert.equal(video.paused, true, 'handoff active: self-heal does not resume the video');
 assert.equal(video.playCalls, callsBeforeHandoffPause, 'no video play() calls during handoff');
+// v0.5.0: the heal timer is kept alive during a handoff (healTick returns early while
+// active) so an abort / lock race that never arms the handoff can still recover the web video.
 handoff.activeFlag = false;
+await sleep(350);
+assert.equal(video.paused, false, 'handoff aborted: self-heal timer resumes the web video');
+assert.ok(video.playCalls > callsBeforeHandoffPause, 'self-heal issued play() after handoff aborted');
 bg.enterForeground();
 
 // --- 9d. ghost playing: paused=false but media clock frozen -> stall watchdog kicks ----

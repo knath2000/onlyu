@@ -97,6 +97,20 @@ final class BackgroundPlaybackKeeper {
         ) { [weak self] note in
             Task { @MainActor in self?.handleInterruption(note) }
         })
+        observers.append(center.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            Task { @MainActor in self?.handleRouteChange(note) }
+        })
+        observers.append(center.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleMediaServicesReset() }
+        })
     }
 
     deinit {
@@ -118,8 +132,8 @@ final class BackgroundPlaybackKeeper {
     private func handleWillResignActive() {
         let activated = PlaybackAudioSession.activate()
         let session = audioSessionStatus(activated)
-        // Unmute the already-playing native AVPlayer synchronously before evaluating JS /
-        // letting WebKit's own willResignActive pause reach the web process.
+        // Latch the handoff synchronously (the page yield + handoffStart message drives the
+        // actual seek/unmute, including when the AVPlayer item is not ready yet).
         nativeHandoff?.willResignActive()
         Task { [weak self] in
             guard let self else { return }
@@ -140,13 +154,18 @@ final class BackgroundPlaybackKeeper {
         // non-mixed main-process session interrupted WebKit's audio when the watch video
         // unmuted (audio interruption .began -> WebKit paused the video). Activation happens
         // on willResignActive / didEnterBackground and after interruptions end.
+        // Mute/pause the native player and ask the page to re-sync before WebKit returns.
+        nativeHandoff?.didBecomeActive()
+        // Drop any exclusive handoff session and return to the inactive mixable baseline so
+        // WebKit's foreground audio is not interrupted and the lock screen Now Playing is
+        // handed back to the web video.
+        let wasExclusive = PlaybackAudioSession.isExclusive
+        PlaybackAudioSession.restoreForeground()
         diagnostics.appendLog(
             script: "background",
             level: "debug",
-            message: "didBecomeActive (audio session left inactive in foreground)"
+            message: "didBecomeActive (audio session restored to inactive mixable, wasExclusive=\(wasExclusive ? 1 : 0))"
         )
-        // Mute/pause the native player and ask the page to re-sync before WebKit returns.
-        nativeHandoff?.didBecomeActive()
         Task { [weak self] in
             guard let self else { return }
             _ = await self.evaluateBool(Self.enterForegroundJS)
@@ -222,7 +241,28 @@ final class BackgroundPlaybackKeeper {
         // is unnecessary and would leave it active while the user is back in the foreground.
     }
 
-    // MARK: Audio-session interruptions
+    // MARK: Audio-session interruptions / route changes
+
+    private func handleRouteChange(_ note: Notification) {
+        let raw = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) ?? 0
+        let reason = AVAudioSession.RouteChangeReason(rawValue: raw).map(String.init(describing:)) ?? String(raw)
+        let detail = "audio route change reason=\(reason) (\(raw)) session=\(PlaybackAudioSession.statusText())"
+        Log.background.debug("\(detail, privacy: .public)")
+        diagnostics.appendLog(script: "background", level: "debug", message: detail)
+    }
+
+    private func handleMediaServicesReset() {
+        let detail = "audio media services reset; session before=\(PlaybackAudioSession.statusText())"
+        Log.background.info("\(detail, privacy: .public)")
+        diagnostics.appendLog(script: "background", level: "info", message: detail)
+        // Re-assert the session we intended (exclusive during a native handoff, otherwise the
+        // background baseline). A native handoff's own refresh loop also re-asserts each tick.
+        if PlaybackAudioSession.isExclusive {
+            PlaybackAudioSession.activateExclusive()
+        } else {
+            PlaybackAudioSession.activate()
+        }
+    }
 
     private func handleInterruption(_ note: Notification) {
         guard let info = note.userInfo,

@@ -20,7 +20,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.9';
+  var VERSION = '0.5.0';
 
   function post(payload) {
     try {
@@ -315,7 +315,9 @@
       (transitionPause ? ' (system pause ' + String(now - lastPauseAt) + ' ms before resign)' : '') +
       ' ' + stateText());
     notifyHandoff('onLeaveForeground', wasPlaying);
-    if (handoffActive()) { stopHealTimer(); }
+    // Keep the heal timer alive even when a handoff is active: healTick() returns immediately
+    // while handoffActive() is true, but if the handoff aborts / never arms (lock race with
+    // native player preparation) the timer must still be there to recover the web video.
     return wasPlaying;
   };
 

@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import MediaPlayer
 import UIKit
 import WebKit
 
@@ -27,6 +28,7 @@ final class NativeAudioHandoff {
     private var failObserver: NSObjectProtocol?
     private var errorLogObserver: NSObjectProtocol?
     private var accessLogObserver: NSObjectProtocol?
+    private var stallObserver: NSObjectProtocol?
     private var pendingCandidates: [PendingCandidate] = []
     private var pendingVideoId: String?
     private var readinessTask: Task<Void, Never>?
@@ -51,6 +53,36 @@ final class NativeAudioHandoff {
     private var altTask: Task<Void, Never>?
     private var altVideoId: String?
     private let startedAt = Date()
+
+    // Handoff yield: the page pauses + mutes the web video and posts `handoffStart` with its
+    // exact clock; native waits for that (short fallback) before seeking + unmuting.
+    private var pendingHandoff = false
+    private var handoffFallbackTask: Task<Void, Never>?
+    private var handoffTimeoutTask: Task<Void, Never>?
+    // Left-foreground session state: latched even when the item is not ready yet, so a lock
+    // that races preparation can still hand off once `markPrepared` fires.
+    private var leftForeground = false
+    private var wasPlayingAtLeave = false
+    private var pageYielded = false
+    private var handoffQueuedTime: Double?
+    private var handoffQueuedRate: Double?
+    private var handoffAborted = false
+
+    // Lock-screen Now Playing ownership while the native player is the audible source.
+    private var mediaTitle = ""
+    private var mediaChannel = ""
+    private var mediaDuration: Double = 0
+    private var nowPlayingPublished = false
+    private var nowPlayingLoggedState: Bool?
+    private var nowPlayingRefreshTask: Task<Void, Never>?
+    private var remoteCommandTokens: [(MPRemoteCommand, Any)] = []
+    // Build 37 handoff watchdog: tracks real AVPlayer progress so a stalled/paused native
+    // player aborts back to the web video instead of leaving the user with silence.
+    private var handoffProgressAt: Date?
+    private var handoffLastPlayerTime: Double = 0
+    private var handoffLastKickAt: Date?
+    private var handoffLastTickLogAt: Date = .distantPast
+    private var handoffLastTcs: String = "-"
 
     private lazy var altSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -82,13 +114,50 @@ final class NativeAudioHandoff {
             prepare(videoId: videoId, url: url, message: message)
         case "altRequest":
             requestAlternatePlayer(videoId: message.videoId ?? "", info: message)
+        case "handoffStart":
+            guard let incomingId = message.videoId, incomingId == videoId else {
+                log("handoffStart ignored video mismatch incoming=\(message.videoId ?? "-") current=\(videoId ?? "-")", level: "warn")
+                return
+            }
+            let time = message.time ?? lastWebTime
+            let rate = max(0.25, min(4, message.rate ?? lastWebRate))
+            lastWebTime = time
+            lastWebRate = rate
+            lastWebPlaying = true
+            pageYielded = true
+            handoffQueuedTime = time
+            handoffQueuedRate = rate
+            log("handoffStart received webT=\(fmt(time)) rate=\(rate) prepared=\(prepared ? 1 : 0) left=\(leftForeground ? 1 : 0)")
+            if prepared {
+                handoffTimeoutTask?.cancel()
+                handoffTimeoutTask = nil
+                beginHandoff(at: time, rate: rate, source: "page")
+            } else if leftForeground {
+                log("handoffStart queued until native player ready")
+            }
+        case "handoffSkip":
+            cancelHandoffTasks()
+            pendingHandoff = false
+            inHandoff = false
+            pageYielded = false
+            handoffQueuedTime = nil
+            handoffQueuedRate = nil
+            handoffAborted = leftForeground
+            lastWebPlaying = false
+            lastWebEnded = message.ended ?? lastWebEnded
+            if let player, player.rate != 0 { player.pause() }
+            restoreMixableIfExclusive(reason: "handoffSkip")
+            log("handoff LEAVE page reports not playing (ended=\(lastWebEnded ? 1 : 0)); native stays muted")
         case "sync":
             guard let incomingId = message.videoId, incomingId == videoId else { return }
+            // During a left-foreground session / handoff the page reports its muted/paused web
+            // element; that must not overwrite playback intent or steer the native player.
+            if inHandoff || pendingHandoff || leftForeground { return }
             lastWebTime = message.time ?? lastWebTime
             lastWebRate = max(0.25, min(4, message.rate ?? lastWebRate))
             lastWebPlaying = message.playing ?? false
             lastWebEnded = message.ended ?? false
-            if !inHandoff { applySync() }
+            applySync()
         default:
             break
         }
@@ -102,6 +171,23 @@ final class NativeAudioHandoff {
         }
         readinessTask?.cancel()
         readinessTask = nil
+        if !leftForeground {
+            cancelHandoffTasks()
+            pendingHandoff = false
+            inHandoff = false
+            pageYielded = false
+            handoffQueuedTime = nil
+            handoffQueuedRate = nil
+            handoffAborted = false
+            wasPlayingAtLeave = false
+        } else {
+            handoffFallbackTask?.cancel()
+            handoffFallbackTask = nil
+            pendingHandoff = false
+        }
+        mediaTitle = message.title ?? ""
+        mediaChannel = message.channel ?? ""
+        mediaDuration = message.duration ?? 0
         self.videoId = videoId
         log("candidate video=\(videoId) itag=\(message.itag ?? 0) mime=\(message.mimeType ?? "-") " +
             "bitrate=\(message.bitrate ?? 0) host=\(url.host ?? "-") n=\(message.hasN == true ? 1 : 0) " +
@@ -175,6 +261,16 @@ final class NativeAudioHandoff {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in self?.logAccessLog(prefix: "accessLog-entry", itemOverride: nil) }
         }
+        stallObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemPlaybackStalled,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let item = self.item else { return }
+                self.log("playback STALLED [\(self.statusSnapshot(item)) session=\(PlaybackAudioSession.statusText())]", level: "warn")
+            }
+        }
         log("player created muted status snapshot \(statusSnapshot(item))")
         scheduleReadinessCheck(item: item, delay: 2.0, label: "timeout+2s")
     }
@@ -219,8 +315,30 @@ final class NativeAudioHandoff {
         prepared = true
         let duration = item.duration.seconds
         setPagePrepared(true)
-        log("prepared duration=\(fmt(duration)) playerT=\(fmt(player?.currentTime().seconds ?? 0))")
-        applySync()
+        log("prepared duration=\(fmt(duration)) playerT=\(fmt(player?.currentTime().seconds ?? 0)) " +
+            "left=\(leftForeground ? 1 : 0) queued=\(handoffQueuedTime.map { fmt($0) } ?? "-") " +
+            "aborted=\(handoffAborted ? 1 : 0)")
+        if leftForeground {
+            if handoffAborted {
+                if let player, player.rate != 0 { player.pause() }
+                log("prepared during leave after handoff abort; staying muted")
+            } else if let queuedTime = handoffQueuedTime {
+                handoffTimeoutTask?.cancel()
+                handoffTimeoutTask = nil
+                log("prepared during leave with queued page yield webT=\(fmt(queuedTime)); starting handoff")
+                beginHandoff(at: queuedTime, rate: handoffQueuedRate ?? lastWebRate, source: "queued")
+            } else if wasPlayingAtLeave {
+                // The page's handoffStart may still be in flight; wait for it with the fallback.
+                inHandoff = true
+                pendingHandoff = true
+                scheduleFallbackUnmute()
+            } else {
+                if let player, player.rate != 0 { player.pause() }
+                log("prepared during leave with no playing handoff; staying muted")
+            }
+        } else {
+            applySync()
+        }
     }
 
     private func scheduleReadinessCheck(item: AVPlayerItem, delay: Double, label: String) {
@@ -333,7 +451,13 @@ final class NativeAudioHandoff {
                 log("alt: all candidates failed for video=\(videoId ?? "-")", level: "warn")
                 pendingVideoId = nil
             }
+            if leftForeground && !handoffAborted {
+                abortPendingHandoff(reason: "player-failed")
+            }
             stopPlayer(reason: wasPrepared ? detail : nil)
+            if !leftForeground && wasPrepared {
+                setPagePrepared(false, reason: detail)
+            }
         }
     }
 
@@ -400,6 +524,10 @@ final class NativeAudioHandoff {
     private func stopPlayer(reason: String?) {
         readinessTask?.cancel()
         readinessTask = nil
+        handoffFallbackTask?.cancel()
+        handoffFallbackTask = nil
+        pendingHandoff = false
+        endNowPlaying()
         statusObservation?.invalidate()
         statusObservation = nil
         playerStatusObservation?.invalidate()
@@ -408,10 +536,12 @@ final class NativeAudioHandoff {
         if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
         if let errorLogObserver { NotificationCenter.default.removeObserver(errorLogObserver) }
         if let accessLogObserver { NotificationCenter.default.removeObserver(accessLogObserver) }
+        if let stallObserver { NotificationCenter.default.removeObserver(stallObserver) }
         endObserver = nil
         failObserver = nil
         errorLogObserver = nil
         accessLogObserver = nil
+        stallObserver = nil
         player?.pause()
         player?.isMuted = true
         player = nil
@@ -428,7 +558,18 @@ final class NativeAudioHandoff {
     func stop() {
         cancelAltRequest()
         clearPendingCandidates()
+        if pageYielded {
+            evaluateHandoffReturn(time: lastWebTime, playing: false, rate: lastWebRate)
+        }
+        cancelHandoffTasks()
         stopPlayer(reason: "watch-closed")
+        PlaybackAudioSession.restoreForeground()
+        leftForeground = false
+        pageYielded = false
+        handoffQueuedTime = nil
+        handoffQueuedRate = nil
+        handoffAborted = false
+        wasPlayingAtLeave = false
         videoId = nil
         lastWebPlaying = false
         lastWebEnded = false
@@ -443,7 +584,7 @@ final class NativeAudioHandoff {
     // MARK: Foreground sync (web is master, native player is muted)
 
     private func applySync() {
-        guard prepared, !inHandoff, let player, let item, item.status == .readyToPlay else { return }
+        guard prepared, !inHandoff, !pendingHandoff, !leftForeground, let player, let item, item.status == .readyToPlay else { return }
         player.isMuted = true
         if lastWebEnded || !lastWebPlaying {
             if player.rate != 0 { player.pause() }
@@ -451,13 +592,17 @@ final class NativeAudioHandoff {
             let now = Date()
             let playerTime = player.currentTime().seconds
             let drift = playerTime - lastWebTime
-            if playerTime.isFinite, lastWebTime.isFinite, abs(drift) > 0.5,
-               now.timeIntervalSince1970 - lastSeekAt > 1.0 {
+            // Build 37: avoid re-seeking the muted player every ~0.5-1 s (that kept restarting
+            // its media pipeline right up to lock time). Use a wider drift window and non-zero
+            // tolerance for these muted foreground syncs; only the handoff seek is zero-tolerance.
+            if playerTime.isFinite, lastWebTime.isFinite, abs(drift) > 1.5,
+               now.timeIntervalSince1970 - lastSeekAt > 1.5 {
                 lastSeekAt = now.timeIntervalSince1970
+                let slop = CMTime(seconds: 0.25, preferredTimescale: 600)
                 player.seek(
                     to: CMTime(seconds: max(0, lastWebTime), preferredTimescale: 600),
-                    toleranceBefore: .zero,
-                    toleranceAfter: .zero
+                    toleranceBefore: slop,
+                    toleranceAfter: slop
                 )
                 log("sync seek webT=\(fmt(lastWebTime)) playerT=\(fmt(playerTime)) delta=\(msText(drift))")
             }
@@ -476,62 +621,280 @@ final class NativeAudioHandoff {
 
     private func itemEnded() {
         guard let player else { return }
+        let wasInHandoff = inHandoff
         prepared = false
-        if inHandoff {
+        player.pause()
+        if wasInHandoff {
             log("ended during handoff playerT=\(fmt(player.currentTime().seconds)) (no auto-advance in spike)")
+            inHandoff = false
+            resetHandoffWatchdog()
+            endNowPlaying()
+            restoreMixableIfExclusive(reason: "ended")
+            let duration = item?.duration.seconds ?? 0
+            let time = (duration.isFinite && duration > 0) ? duration : lastWebTime
+            let payload = "{\"time\":\(time),\"playing\":false,\"rate\":\(lastWebRate)}"
+            evaluate("(function(){try{var a=window.__onlyuNativeAudio;" +
+                "if(a&&a.handoffReturn)a.handoffReturn(\(payload));}catch(e){}})()")
         } else {
             log("ended playerT=\(fmt(player.currentTime().seconds))")
+            if nowPlayingPublished { publishNowPlayingInfo(rate: 0) }
         }
-        player.pause()
         setPagePrepared(false, reason: "ended")
     }
 
     // MARK: Lifecycle handoff (called synchronously by BackgroundPlaybackKeeper)
 
-    /// Called on willResignActive, before the async JS leaveForeground evaluation. The player
-    /// is already playing muted in sync, so unmuting here should be gapless.
+    /// Called on willResignActive, before the async JS leaveForeground evaluation. Native no
+    /// longer unmutes immediately: the page's leaveForeground() hook pauses/mutes the web video
+    /// and posts `handoffStart` with the exact clock, and only then is the native player seeked
+    /// and unmuted (never both audible at once). A short fallback unmutes at the last synced
+    /// time if the page never answers.
     func willResignActive() {
+        cancelHandoffTasks()
+        leftForeground = true
+        wasPlayingAtLeave = lastWebPlaying && !lastWebEnded
+        pageYielded = false
+        handoffQueuedTime = nil
+        handoffQueuedRate = nil
+        handoffAborted = false
+        pendingHandoff = false
+        inHandoff = false
         guard prepared, let player, let item, item.status == .readyToPlay else {
-            log("leave: native player not prepared")
+            let snapshot = item.map { statusSnapshot($0) } ?? "no-player"
+            log("leave: native player not ready (prepared=\(prepared ? 1 : 0)); will hand off when ready [\(snapshot)]")
+            if wasPlayingAtLeave {
+                scheduleHandoffTimeout(milliseconds: 1800, reason: "not-ready")
+            }
             return
         }
-        inHandoff = true
-        let playerTime = player.currentTime().seconds
-        if lastWebPlaying && !lastWebEnded {
-            player.isMuted = false
-            if player.rate == 0 {
-                player.playImmediately(atRate: Float(lastWebRate))
-            }
-            log("handoff LEAVE unmuted playerT=\(fmt(playerTime)) webT=\(fmt(lastWebTime)) " +
-                "delta=\(msText(playerTime - lastWebTime)) rate=\(player.rate)")
+        if wasPlayingAtLeave {
+            inHandoff = true
+            pendingHandoff = true
+            let playerTime = player.currentTime().seconds
+            log("handoff LEAVE waiting for page yield playerT=\(fmt(playerTime)) webT=\(fmt(lastWebTime)) " +
+                "delta=\(msText(playerTime - lastWebTime))")
+            scheduleFallbackUnmute()
         } else {
+            inHandoff = true
             if player.rate != 0 { player.pause() }
             log("handoff LEAVE webPaused; native stays muted paused=\(player.rate == 0)")
         }
     }
 
-    /// Called synchronously on didBecomeActive before the web page is told to return.
-    func didBecomeActive() {
-        guard prepared, let player else {
-            inHandoff = false
+    private func cancelHandoffTasks() {
+        handoffFallbackTask?.cancel()
+        handoffFallbackTask = nil
+        handoffTimeoutTask?.cancel()
+        handoffTimeoutTask = nil
+    }
+
+    private func scheduleFallbackUnmute() {
+        handoffFallbackTask?.cancel()
+        handoffFallbackTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+            guard let self, !Task.isCancelled, self.pendingHandoff, self.leftForeground, !self.handoffAborted else { return }
+            self.log("handoff LEAVE page did not report yield; fallback unmute at webT=\(self.fmt(self.lastWebTime))", level: "warn")
+            self.beginHandoff(at: self.lastWebTime, rate: self.lastWebRate, source: "fallback")
+        }
+    }
+
+    private func scheduleHandoffTimeout(milliseconds: Int, reason: String) {
+        handoffTimeoutTask?.cancel()
+        handoffTimeoutTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(milliseconds)) } catch { return }
+            guard let self, !Task.isCancelled, self.leftForeground, !self.handoffAborted, !self.prepared else { return }
+            self.abortPendingHandoff(reason: reason)
+        }
+    }
+
+    /// If the handoff upgraded the session to exclusive, drop back to the active mixable
+    /// baseline (for web fallback while still backgrounded). No-op when not exclusive.
+    private func restoreMixableIfExclusive(reason: String) {
+        guard PlaybackAudioSession.isExclusive else { return }
+        PlaybackAudioSession.returnToMixableActive()
+        log("audio session: exclusive -> mixable (\(reason)) (\(PlaybackAudioSession.statusText()))")
+    }
+
+    /// Give the page back to the old web background path when the native player cannot take
+    /// over (not ready in time, failed, or the page yielded for a handoff that never started).
+    private func abortPendingHandoff(reason: String) {
+        guard leftForeground, !handoffAborted else { return }
+        cancelHandoffTasks()
+        let yielded = pageYielded
+        let wantPlaying = lastWebPlaying && !lastWebEnded
+        pendingHandoff = false
+        inHandoff = false
+        pageYielded = false
+        handoffQueuedTime = nil
+        handoffQueuedRate = nil
+        handoffAborted = true
+        resetHandoffWatchdog()
+        endNowPlaying()
+        restoreMixableIfExclusive(reason: "abort-\(reason)")
+        if let player {
+            player.isMuted = true
+            if player.rate != 0 { player.pause() }
+        }
+        log("handoff ABORT reason=\(reason) yielded=\(yielded ? 1 : 0) playing=\(wantPlaying ? 1 : 0) webT=\(fmt(lastWebTime))", level: "warn")
+        if yielded {
+            evaluateHandoffReturn(time: lastWebTime, playing: wantPlaying, rate: lastWebRate)
+        }
+        setPagePrepared(false, reason: "handoff-\(reason)")
+    }
+
+    /// Seek the muted native player to the web video's yielded clock, publish Now Playing, then
+    /// unmute + play at the same instant (zero-tolerance seek before unmuting avoids the old
+    /// ~0.5 s echo and ~1.5 s double-stream overlap).
+    private func beginHandoff(at time: Double, rate: Double, source: String) {
+        cancelHandoffTasks()
+        pendingHandoff = false
+        handoffQueuedTime = nil
+        handoffQueuedRate = nil
+        guard !handoffAborted, prepared, let player, let item, item.status == .readyToPlay else {
+            log("handoff begin ignored (prepared=\(prepared ? 1 : 0) aborted=\(handoffAborted ? 1 : 0))", level: "warn")
             return
         }
-        let wasHandoff = inHandoff
-        let playerTime = player.currentTime().seconds
-        player.isMuted = true
-        if player.rate != 0 { player.pause() }
+        inHandoff = true
+        if time.isFinite { lastWebTime = max(0, time) }
+        lastWebRate = max(0.25, min(4, rate))
+        let target = lastWebTime
+        let current = player.currentTime().seconds
+        let needsSeek = !current.isFinite || abs(current - target) > 0.03
+        // Install commands + publish the paused entry now; the exclusive session is upgraded in
+        // `unmuteAfterHandoffSeek` (after the seek) so the session switch cannot stall the seek
+        // / playback kick that immediately follows it.
+        installRemoteCommands()
+        publishNowPlayingInfo(rate: 0)
+        startNowPlayingRefresh()
+        if needsSeek {
+            player.seek(
+                to: CMTime(seconds: target, preferredTimescale: 600),
+                toleranceBefore: .zero,
+                toleranceAfter: .zero
+            ) { [weak self] finished in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.log("handoff LEAVE seek finished=\(finished ? 1 : 0) target=\(self.fmt(target)) source=\(source)")
+                    self.unmuteAfterHandoffSeek(target: target, source: source, needsSeek: true)
+                }
+            }
+        } else {
+            unmuteAfterHandoffSeek(target: target, source: source, needsSeek: false)
+        }
+    }
+
+    private func unmuteAfterHandoffSeek(target: Double, source: String, needsSeek: Bool) {
+        guard inHandoff, !pendingHandoff, prepared, let player, let item, item.status == .readyToPlay else {
+            log("handoff LEAVE unmute skipped (handoff ended) source=\(source)")
+            return
+        }
+        // Upgrade to the non-mixable session only now, after the page yielded and the seek
+        // finished, immediately before unmuting/playing (build 37).
+        let sessionOK = ensureExclusiveSession(reason: "handoff", alwaysLog: true)
+        player.isMuted = false
+        let rate = Float(lastWebRate)
+        kickNativePlayback(rate: rate, force: true)
+        let pt = player.currentTime().seconds
+        let effectiveRate = Double(player.rate) > 0 ? Double(player.rate) : lastWebRate
+        beginHandoffWatchdog(at: pt)
+        publishNowPlayingInfo(rate: effectiveRate)
+        log("handoff LEAVE unmuted playerT=\(fmt(pt)) webT=\(fmt(target)) delta=\(msText(pt - target)) " +
+            "rate=\(player.rate) tcs=\(tcsText(player.timeControlStatus)) sessionOK=\(sessionOK ? 1 : 0) " +
+            "source=\(source) seek=\(needsSeek ? 1 : 0) nowPlaying=1 [\(statusSnapshot(item))]")
+    }
+
+    /// Make sure the system session is the exclusive non-mixable category and active. Re-applies
+    /// the category / calls setActive(true) if WebKit reset or deactivated the shared session.
+    @discardableResult
+    private func ensureExclusiveSession(reason: String, alwaysLog: Bool) -> Bool {
+        let hadExclusiveCategory = PlaybackAudioSession.categoryIsExclusive
+        let ok = PlaybackAudioSession.activateExclusive()
+        if ok {
+            if alwaysLog {
+                log("now playing: exclusive audio session ok (\(reason)) (\(PlaybackAudioSession.statusText()))")
+            } else if !hadExclusiveCategory {
+                log("audio session: exclusive category was lost; re-asserted (\(reason)) (\(PlaybackAudioSession.statusText()))", level: "warn")
+            }
+        } else {
+            let detail = PlaybackAudioSession.lastErrorDescription ?? "unknown"
+            log("now playing: exclusive audio session FAILED (\(reason)) (\(detail))", level: "warn")
+        }
+        return ok
+    }
+
+    private func kickNativePlayback(rate: Float, force: Bool) {
+        guard let player else { return }
+        let needsKick = force
+            || player.timeControlStatus != .playing
+            || player.rate == 0
+            || abs(player.rate - rate) > 0.01
+        guard needsKick else { return }
+        player.playImmediately(atRate: rate)
+        handoffLastKickAt = Date()
+    }
+
+    private func beginHandoffWatchdog(at playerTime: Double) {
+        handoffProgressAt = Date()
+        handoffLastPlayerTime = playerTime.isFinite ? playerTime : lastWebTime
+        handoffLastKickAt = nil
+        handoffLastTickLogAt = .distantPast
+        handoffLastTcs = "-"
+    }
+
+    private func resetHandoffWatchdog() {
+        handoffProgressAt = nil
+        handoffLastKickAt = nil
+        handoffLastTickLogAt = .distantPast
+        handoffLastTcs = "-"
+    }
+
+    private func tcsText(_ status: AVPlayer.TimeControlStatus) -> String {
+        switch status {
+        case .playing: return "playing"
+        case .waitingToPlayAtSpecifiedRate: return "waiting"
+        case .paused: return "paused"
+        @unknown default: return "?"
+        }
+    }
+
+    /// Called synchronously on didBecomeActive before the web page is told to return.
+    func didBecomeActive() {
+        cancelHandoffTasks()
+        let yielded = pageYielded
+        let wasInHandoff = inHandoff
+        let hadPending = pendingHandoff || handoffQueuedTime != nil
+        let wantPlaying = lastWebPlaying && !lastWebEnded
+        let playerTime = player?.currentTime().seconds ?? lastWebTime
+        resetHandoffWatchdog()
+        endNowPlaying()
+        if let player {
+            player.isMuted = true
+            if player.rate != 0 { player.pause() }
+        }
+        leftForeground = false
+        pendingHandoff = false
         inHandoff = false
-        if wasHandoff {
-            let playing = lastWebPlaying && !lastWebEnded
-            log("handoff ENTER playerT=\(fmt(playerTime)) webWasPlaying=\(playing ? 1 : 0) " +
-                "webT=\(fmt(lastWebTime))")
-            let time = playerTime.isFinite ? playerTime : lastWebTime
-            let payload = "{\"time\":\(time),\"playing\":\(playing ? "true" : "false"),\"rate\":\(lastWebRate)}"
-            evaluate("(function(){try{var a=window.__onlyuNativeAudio;" +
-                "if(a&&a.handoffReturn)a.handoffReturn(\(payload));}catch(e){}})()")
+        pageYielded = false
+        handoffQueuedTime = nil
+        handoffQueuedRate = nil
+        handoffAborted = false
+        wasPlayingAtLeave = false
+        if yielded || wasInHandoff || hadPending {
+            let time = wasInHandoff && playerTime.isFinite ? playerTime : lastWebTime
+            log("handoff ENTER playerT=\(fmt(playerTime)) webWasPlaying=\(wantPlaying ? 1 : 0) " +
+                "webT=\(fmt(lastWebTime)) yielded=\(yielded ? 1 : 0) prepared=\(prepared ? 1 : 0)")
+            evaluateHandoffReturn(time: time, playing: wantPlaying, rate: lastWebRate)
         } else {
             log("active: not in handoff")
         }
+    }
+
+    private func evaluateHandoffReturn(time: Double, playing: Bool, rate: Double) {
+        let safeTime = time.isFinite ? max(0, time) : 0
+        let safeRate = rate.isFinite && rate > 0 ? rate : 1
+        let payload = "{\"time\":\(safeTime),\"playing\":\(playing ? "true" : "false"),\"rate\":\(safeRate)}"
+        evaluate("(function(){try{var a=window.__onlyuNativeAudio;" +
+            "if(a&&a.handoffReturn)a.handoffReturn(\(payload));}catch(e){}})()")
     }
 
     func resumeAfterInterruption() {
@@ -539,7 +902,216 @@ final class NativeAudioHandoff {
         guard inHandoff, lastWebPlaying, !lastWebEnded else { return }
         player.isMuted = false
         player.playImmediately(atRate: Float(lastWebRate))
+        publishNowPlayingInfo(rate: Double(player.rate))
         log("interruption: resumed native playerT=\(fmt(player.currentTime().seconds))")
+    }
+
+    // MARK: Lock-screen Now Playing + remote commands (handoff only)
+
+    private func installRemoteCommands(logInstall: Bool = true) {
+        guard remoteCommandTokens.isEmpty else { return }
+        UIApplication.shared.beginReceivingRemoteControlEvents()
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.isEnabled = true
+        let playToken = center.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.handleRemotePlay() }
+            return self == nil ? .commandFailed : .success
+        }
+        let pauseToken = center.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.handleRemotePause() }
+            return self == nil ? .commandFailed : .success
+        }
+        let toggleToken = center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.handleRemoteToggle() }
+            return self == nil ? .commandFailed : .success
+        }
+        let seekToken = center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let seek = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            let position = seek.positionTime
+            Task { @MainActor in self?.handleRemoteSeek(to: position) }
+            return self == nil ? .commandFailed : .success
+        }
+        remoteCommandTokens = [
+            (center.playCommand, playToken),
+            (center.pauseCommand, pauseToken),
+            (center.togglePlayPauseCommand, toggleToken),
+            (center.changePlaybackPositionCommand, seekToken)
+        ]
+        if logInstall { log("now playing: remote commands installed") }
+    }
+
+    /// Re-add our own targets (removing only our stored tokens) because WKWebView's media
+    /// handling can wipe remote-command targets / Now Playing state when its video pauses.
+    private func refreshRemoteCommands() {
+        guard !remoteCommandTokens.isEmpty else { return }
+        for (command, token) in remoteCommandTokens {
+            command.removeTarget(token)
+        }
+        remoteCommandTokens.removeAll()
+        installRemoteCommands(logInstall: false)
+    }
+
+    private func removeRemoteCommands() {
+        guard !remoteCommandTokens.isEmpty else { return }
+        for (command, token) in remoteCommandTokens {
+            command.removeTarget(token)
+        }
+        remoteCommandTokens.removeAll()
+        log("now playing: remote commands removed")
+    }
+
+    private func handleRemotePlay() {
+        guard inHandoff, prepared, let player else { return }
+        _ = ensureExclusiveSession(reason: "remote-play", alwaysLog: false)
+        player.isMuted = false
+        let rate = Float(lastWebRate)
+        lastWebPlaying = true
+        kickNativePlayback(rate: rate, force: true)
+        if handoffProgressAt == nil { beginHandoffWatchdog(at: player.currentTime().seconds) }
+        let effectiveRate = Double(player.rate) > 0 ? Double(player.rate) : lastWebRate
+        publishNowPlayingInfo(rate: effectiveRate)
+        log("remote play -> native playing t=\(fmt(player.currentTime().seconds)) tcs=\(tcsText(player.timeControlStatus))")
+    }
+
+    private func handleRemotePause() {
+        guard inHandoff, prepared, let player else { return }
+        player.pause()
+        lastWebPlaying = false
+        publishNowPlayingInfo(rate: 0)
+        log("remote pause -> native paused t=\(fmt(player.currentTime().seconds))")
+    }
+
+    private func handleRemoteToggle() {
+        guard let player else { return }
+        if player.rate != 0 {
+            handleRemotePause()
+        } else {
+            handleRemotePlay()
+        }
+    }
+
+    private func handleRemoteSeek(to time: Double) {
+        guard inHandoff, prepared, let player else { return }
+        let target = max(0, time)
+        player.seek(
+            to: CMTime(seconds: target, preferredTimescale: 600),
+            toleranceBefore: .zero,
+            toleranceAfter: .zero
+        )
+        lastWebTime = target
+        // Give the seek a fresh watchdog window (the player may briefly stall while seeking).
+        handoffProgressAt = Date()
+        handoffLastPlayerTime = target
+        handoffLastKickAt = nil
+        let effectiveRate = Double(player.rate) > 0 ? Double(player.rate) : (lastWebPlaying ? lastWebRate : 0)
+        publishNowPlayingInfo(rate: effectiveRate)
+        log("remote seek -> native t=\(fmt(target))")
+    }
+
+    private func publishNowPlayingInfo(rate: Double) {
+        guard let player else { return }
+        let current = player.currentTime().seconds
+        let elapsed = current.isFinite ? max(0, current) : max(0, lastWebTime)
+        let itemDuration = item?.duration.seconds ?? 0
+        let duration = (itemDuration.isFinite && itemDuration > 0) ? itemDuration : mediaDuration
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: mediaTitle.isEmpty ? (videoId ?? "Onlyu") : mediaTitle,
+            MPMediaItemPropertyPlaybackDuration: duration > 0 ? duration : max(elapsed, 0),
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
+            MPNowPlayingInfoPropertyPlaybackRate: rate,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: lastWebRate
+        ]
+        if !mediaChannel.isEmpty {
+            info[MPMediaItemPropertyArtist] = mediaChannel
+        }
+        let center = MPNowPlayingInfoCenter.default()
+        center.nowPlayingInfo = info
+        center.playbackState = rate > 0 ? .playing : .paused
+        nowPlayingPublished = true
+        let playingNow = rate > 0
+        if nowPlayingLoggedState != playingNow {
+            nowPlayingLoggedState = playingNow
+            log("now playing: published title=\"\(String(mediaTitle.prefix(40)))\" channel=\"\(String(mediaChannel.prefix(30)))\" " +
+                "duration=\(fmt(duration)) elapsed=\(fmt(elapsed)) rate=\(fmt(rate)) state=\(playingNow ? "playing" : "paused") " +
+                "session=\(PlaybackAudioSession.statusText())")
+        }
+    }
+
+    /// WebKit updates its own Now Playing entry when the web video pauses; reassert ours every
+    /// 500 ms while the handoff is active so the lock-screen scrubber/controls stay on native.
+    private func startNowPlayingRefresh() {
+        nowPlayingRefreshTask?.cancel()
+        nowPlayingRefreshTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                guard self.inHandoff, !self.pendingHandoff, self.prepared,
+                      let player = self.player, let item = self.item else { continue }
+                let now = Date()
+                // Re-assert the exclusive session every tick: WebKit's own background pause can
+                // reset the shared category or deactivate the session after we took it over.
+                _ = self.ensureExclusiveSession(reason: "tick", alwaysLog: false)
+
+                let tcs = player.timeControlStatus
+                let tcsLabel = self.tcsText(tcs)
+                let pt = player.currentTime().seconds
+                if self.handoffLastTcs != tcsLabel || now.timeIntervalSince(self.handoffLastTickLogAt) >= 1.0 {
+                    self.handoffLastTcs = tcsLabel
+                    self.handoffLastTickLogAt = now
+                    let age = self.handoffProgressAt.map { String(format: "%.1f", now.timeIntervalSince($0)) } ?? "-"
+                    self.log("handoff tick [\(self.statusSnapshot(item))] session=\(PlaybackAudioSession.statusText()) " +
+                        "wantPlaying=\(self.lastWebPlaying && !self.lastWebEnded ? 1 : 0) progressAge=\(age)")
+                }
+
+                let wantPlaying = self.lastWebPlaying && !self.lastWebEnded
+                if wantPlaying {
+                    let advanced = pt.isFinite && pt > self.handoffLastPlayerTime + 0.05
+                    if advanced {
+                        self.handoffLastPlayerTime = pt
+                        self.handoffProgressAt = now
+                    } else if tcs != .playing {
+                        let lastKick = self.handoffLastKickAt ?? .distantPast
+                        if now.timeIntervalSince(lastKick) >= 0.5 {
+                            self.log("handoff tick: native not playing (tcs=\(tcsLabel)); re-kicking playback", level: "warn")
+                            self.kickNativePlayback(rate: Float(self.lastWebRate), force: false)
+                        }
+                    }
+                    if let progressAt = self.handoffProgressAt, now.timeIntervalSince(progressAt) >= 2.0 {
+                        let age = String(format: "%.1f", now.timeIntervalSince(progressAt))
+                        self.log("handoff WATCHDOG abort: no native progress for \(age)s tcs=\(tcsLabel) " +
+                            "playerT=\(self.fmt(pt)) webT=\(self.fmt(self.lastWebTime))", level: "warn")
+                        self.abortPendingHandoff(reason: "native-not-playing")
+                        continue
+                    }
+                } else {
+                    // Paused by the user via remote command: no progress expected.
+                    self.handoffProgressAt = nil
+                    self.handoffLastPlayerTime = pt
+                }
+
+                let rate: Double
+                if player.rate != 0 {
+                    rate = Double(player.rate)
+                } else {
+                    rate = self.lastWebPlaying ? self.lastWebRate : 0
+                }
+                self.refreshRemoteCommands()
+                self.publishNowPlayingInfo(rate: rate)
+            }
+        }
+    }
+
+    private func endNowPlaying() {
+        nowPlayingRefreshTask?.cancel()
+        nowPlayingRefreshTask = nil
+        removeRemoteCommands()
+        guard nowPlayingPublished else { return }
+        let center = MPNowPlayingInfoCenter.default()
+        center.nowPlayingInfo = nil
+        center.playbackState = .stopped
+        nowPlayingPublished = false
+        nowPlayingLoggedState = nil
+        log("now playing cleared")
     }
 
     // MARK: Alternate InnerTube client URL extraction
@@ -725,6 +1297,7 @@ final class NativeAudioHandoff {
             let details = json["videoDetails"] as? [String: Any] ?? [:]
             let duration = doubleValue(details["lengthSeconds"])
             let title = String(details["title"] as? String ?? "")
+            let channel = String(details["author"] as? String ?? "")
             let headers: [String: String] = [
                 "User-Agent": client.userAgent,
                 "Referer": "https://www.youtube.com/",
@@ -753,6 +1326,7 @@ final class NativeAudioHandoff {
                     "bitrate": format.bitrate,
                     "duration": duration,
                     "title": title,
+                    "channel": channel,
                     "userAgent": client.userAgent,
                     "hasN": format.hasN
                 ])
