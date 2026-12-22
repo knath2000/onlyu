@@ -18,6 +18,10 @@ enum BridgeMessage: Equatable {
     case openWatch(videoId: String, href: String?)
     /// Watch web view back control → native dismisses the watch web view.
     case watchExit
+    /// Browse pivot-bar selection + avatar URL reported by `tab-bar.js`.
+    case tabState(active: String?, avatarURL: String?)
+    /// A page (watch logo/home link) asked native to switch to a tab, e.g. `home`.
+    case tabSelect(tab: String)
     /// Native AVPlayer audio-handoff spike (`native-audio.js`): URL candidate + playback sync.
     case nativeAudio(NativeAudioMessage)
     /// Phase 0 native AVPlayer video spike (`native-video.js`): player rect + overlay state.
@@ -63,6 +67,13 @@ enum BridgeMessage: Equatable {
             )
         case "watchExit":
             self = .watchExit
+        case "tabState":
+            self = .tabState(
+                active: dictionary["active"] as? String,
+                avatarURL: dictionary["avatarURL"] as? String
+            )
+        case "tabSelect":
+            self = .tabSelect(tab: dictionary["tab"] as? String ?? "")
         case "nativeAudio":
             self = .nativeAudio(NativeAudioMessage(dictionary: dictionary))
         case "nativeVideo":

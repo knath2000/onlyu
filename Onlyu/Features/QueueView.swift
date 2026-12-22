@@ -319,7 +319,7 @@ struct QueuePillView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Open queue, \(queue.positionText)")
             .accessibilityIdentifier("queue-pill")
-            .padding(.bottom, 66)
+            .padding(.bottom, 12)
             .transition(.opacity.combined(with: .scale(scale: 0.9)))
         }
     }

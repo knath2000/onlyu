@@ -13,6 +13,10 @@ final class BrowserModel: ObservableObject {
     @Published var isDiagnosticsPresented = false
     /// Presented by the queue pill / queue actions; drives `QueuePanelView` (Phase 5).
     @Published var isQueuePresented = false
+    /// Selected destination in the native pinned bottom tab bar (reported by `tab-bar.js`).
+    @Published var activeTab: OnlyuTab = .home
+    /// Signed-in avatar URL for the You tab, reported by the browse view's pivot bar.
+    @Published var avatarURL: URL?
 
     /// Guards against a duplicated `ended` event advancing the queue twice.
     private var lastEndedVideoId: String?
@@ -30,10 +34,23 @@ final class BrowserModel: ObservableObject {
         browser.onPlayerEvent = { [weak self] event in
             self?.handlePlayerEvent(event)
         }
+        browser.onTabState = { [weak self] active, avatar in
+            guard let self else { return }
+            if let active, let tab = OnlyuTab(rawValue: active), self.activeTab != tab {
+                self.activeTab = tab
+            }
+            let url = (avatar?.isEmpty == false) ? URL(string: avatar!) : nil
+            if self.avatarURL != url { self.avatarURL = url }
+        }
     }
 
     func reload() {
         browser.webView.reload()
+    }
+
+    /// Taps a destination in the native bottom tab bar.
+    func selectTab(_ tab: OnlyuTab) {
+        browser.selectTab(tab.rawValue)
     }
 
     // MARK: Phase 0 native video spike (diagnostics-only)

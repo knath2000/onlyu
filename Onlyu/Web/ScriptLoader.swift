@@ -30,6 +30,9 @@ struct ScriptLoader {
         Module(name: "miniplayer", injectionTime: .atDocumentEnd, forMainFrameOnly: true),
         // Stage 2 router: browse /watch taps → openWatch; watch back → watchExit (top frame only).
         Module(name: "watch-router", injectionTime: .atDocumentEnd, forMainFrameOnly: true),
+        // Native bottom tab bar support: hide YouTube's pivot bar, report tab/avatar state,
+        // select tabs through YouTube's own click handler (top frame only).
+        Module(name: "tab-bar", injectionTime: .atDocumentEnd, forMainFrameOnly: true),
     ]
 
     static var modules: [Module] {

@@ -78,7 +78,7 @@ function makePage({ hostname = 'm.youtube.com', pathname = '/', search = '', rol
   assert.equal(msg.videoId, 'abc123DEF45');
   assert.equal(msg.href, '/watch?v=abc123DEF45&pp=xyz');
   assert.equal(page.win.location.pathname, '/', 'browse URL untouched');
-  assert.ok(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'watch-router' && m.version === '0.1.0'));
+  assert.ok(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'watch-router' && m.version === '0.2.0'));
 }
 
 // 2. Browse role: absolute watch URL and other links
@@ -96,7 +96,8 @@ function makePage({ hostname = 'm.youtube.com', pathname = '/', search = '', rol
   assert.equal(page2.messages.some((m) => m.type === 'openWatch'), false);
 }
 
-// 3. Watch role: back control posts watchExit, /watch links pass, home link posts watchExit
+// 3. Watch role: back control posts watchExit; /watch links pass; home link and the top-left
+//    YouTube logo (a button inside ytm-home-logo) post tabSelect home.
 {
   const icon = new Node('path');
   const back = new Node('button', { 'aria-label': 'Back' }, [icon]);
@@ -113,8 +114,18 @@ function makePage({ hostname = 'm.youtube.com', pathname = '/', search = '', rol
   const home = new Node('a', { href: '/' });
   const evHome = page.click(home);
   assert.equal(evHome.defaultPrevented, true, 'home link swallowed');
-  assert.equal(page.messages.filter((m) => m.type === 'watchExit').length, 2);
-  assert.ok(page.logs().some((m) => /watch home link → watchExit/.test(m)));
+  assert.equal(page.messages.filter((m) => m.type === 'watchExit').length, 1);
+  assert.equal(page.messages.filter((m) => m.type === 'tabSelect' && m.tab === 'home').length, 1);
+  assert.ok(page.logs().some((m) => /watch home link → tabSelect home/.test(m)));
+
+  const logoIcon = new Node('path');
+  const logoButton = new Node('button', { 'aria-label': 'YouTube Home', class: 'mobile-topbar-header-endpoint', key: 'logo' }, [logoIcon]);
+  const logo = new Node('ytm-home-logo', {}, [logoButton]);
+  const evLogo = page.click(logoIcon);
+  assert.equal(evLogo.defaultPrevented, true, 'top-left logo swallowed');
+  assert.equal(evLogo.immediate, true, 'propagation stopped');
+  assert.equal(page.messages.filter((m) => m.type === 'tabSelect' && m.tab === 'home').length, 2);
+  assert.ok(page.logs().some((m) => /watch home logo → tabSelect home/.test(m)));
 }
 
 // 4. Watch role: browse tap interception is inactive

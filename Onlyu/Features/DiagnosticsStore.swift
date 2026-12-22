@@ -91,6 +91,12 @@ final class DiagnosticsStore: ObservableObject {
         case .watchExit:
             Log.log(script: "watch", level: "debug", message: "watchExit")
 
+        case let .tabState(active, avatarURL):
+            Log.log(script: "tabs", level: "debug", message: "tabState active=\(active ?? "-") avatar=\(avatarURL == nil ? "-" : "yes")")
+
+        case let .tabSelect(tab):
+            Log.log(script: "tabs", level: "debug", message: "tabSelect \(tab)")
+
         case .nativeAudio:
             // Native player logs its own events; sync messages are high-frequency, don't log them.
             break

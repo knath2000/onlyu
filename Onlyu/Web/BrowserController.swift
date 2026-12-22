@@ -39,6 +39,8 @@ final class BrowserController: NSObject {
     var onPlayerEvent: ((PlayerEvent) -> Void)?
     /// Set by `BrowserModel`: the user tapped "Play next in queue" / "Play last in queue".
     var onQueueAdd: ((QueueCommand) -> Void)?
+    /// Set by `BrowserModel`: selected tab + avatar URL changed in the browse view.
+    var onTabState: ((String?, String?) -> Void)?
 
     private let diagnostics: DiagnosticsStore
     private let scriptLoader = ScriptLoader()
@@ -307,7 +309,8 @@ final class BrowserController: NSObject {
     /// Rounded 16:9 card corners matching the YouTube app miniplayer.
     static let miniplayerCornerRadius: CGFloat = 18
 
-    /// Frame of the miniplayer card in root-view coordinates (bottom-right above the tab bar).
+    /// Frame of the miniplayer card in root-view coordinates (bottom-right, just above the
+    /// native tab bar — the root view itself already sits above the bar).
     func miniplayerCardFrame() -> CGRect {
         let bounds = rootView.bounds
         let insets = rootView.safeAreaInsets
@@ -315,7 +318,7 @@ final class BrowserController: NSObject {
         let width = landscape ? min(bounds.width * 0.34, 280) : min(bounds.width * 0.58, 300)
         let height = width * 9 / 16
         let right = max(12, insets.right)
-        let bottom = 64 + insets.bottom
+        let bottom = 12 + max(0, insets.bottom)
         return CGRect(x: bounds.width - right - width, y: bounds.height - bottom - height, width: width, height: height)
     }
 
@@ -355,6 +358,44 @@ final class BrowserController: NSObject {
             }
         )
         diagnostics.appendLog(script: "watch", level: "info", message: "expanded watch view (\(source))")
+    }
+
+    // MARK: Native bottom tab bar
+
+    static let validTabs: Set<String> = ["home", "shorts", "subscriptions", "you"]
+
+    /// Switches destination from the native bottom bar (or the watch view's home logo).
+    /// While a video is full-screen, first shrink it into the miniplayer card so playback
+    /// continues, then switch the untouched browse view to the chosen tab.
+    func selectTab(_ rawTab: String) {
+        var tab = rawTab.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if tab == "subs" { tab = "subscriptions" }
+        guard Self.validTabs.contains(tab) else { return }
+        diagnostics.appendLog(script: "tabs", level: "info", message: "select \(tab)")
+        if watchWebView != nil, watchPresentation == .fullscreen {
+            enterMiniplayer()
+            // If the watch page cannot enter the card (loading/ended/no player), do not leave
+            // a full-screen watch view covering the newly selected tab: dismiss it shortly.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+                guard let self else { return }
+                if self.watchPresentation == .fullscreen {
+                    self.dismissWatch(source: "tab-\(tab)")
+                }
+            }
+        }
+        selectBrowseTab(tab)
+    }
+
+    private func selectBrowseTab(_ tab: String) {
+        let js = "(function(){try{return !!(window.__onlyuTabs && window.__onlyuTabs.select(\(Self.jsString(tab))))}catch(e){return false}})()"
+        webView.evaluateJavaScript(js) { [weak self] result, error in
+            guard let self else { return }
+            if let error {
+                self.diagnostics.appendLog(script: "tabs", level: "warn", message: "select \(tab) failed: \(error.localizedDescription)")
+            } else if (result as? Bool) != true {
+                self.diagnostics.appendLog(script: "tabs", level: "warn", message: "select \(tab): tab-bar.js unavailable or pivot item missing")
+            }
+        }
     }
 
     /// Dismisses the watch web view and reveals the untouched browse web view underneath.
@@ -690,6 +731,10 @@ extension BrowserController: WKScriptMessageHandler {
             openWatch(videoId: videoId, href: href, source: "browse-tap")
         case .watchExit:
             dismissWatch(source: "watch-back")
+        case let .tabState(active, avatarURL):
+            if !fromWatch { onTabState?(active, avatarURL) }
+        case let .tabSelect(tab):
+            selectTab(tab)
         case let .miniplayer(state, action):
             if state == "active" {
                 collapseWatchToMiniplayer()

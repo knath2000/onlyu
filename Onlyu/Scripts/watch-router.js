@@ -12,7 +12,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.1.0';
+  var VERSION = '0.2.0';
   var SCRIPT = 'watch-router';
 
   function post(payload) {
@@ -119,6 +119,25 @@
     try { if (typeof event.stopImmediatePropagation === 'function') { event.stopImmediatePropagation(); } } catch (e3) { /* ignore */ }
   }
 
+  // The direct-loaded watch page's top-left YouTube logo is a <button> inside
+  // <ytm-home-logo>, not an anchor with href="/". Catch it here so it switches to the
+  // native Home tab instead of navigating the watch web view to `/`.
+  function findHomeLogo(event) {
+    var n = event && event.target;
+    while (n && n.nodeType === 1) {
+      try {
+        var tag = String(n.tagName || '').toUpperCase();
+        var cls = String(n.className || '');
+        var label = String((n.getAttribute && (n.getAttribute('aria-label') || n.getAttribute('title'))) || '');
+        if (tag === 'YTM-HOME-LOGO' || /mobile-topbar-header-endpoint/.test(cls) ||
+            /^youtube home$/i.test(label.trim())) { return n; }
+        if (tag === 'YTM-MOBILE-TOPBAR-RENDERER' || tag === 'YTM-TOPBAR') { return null; }
+      } catch (e) { /* ignore */ }
+      n = n.parentElement;
+    }
+    return null;
+  }
+
   function onWatchClick(event) {
     if (role !== 'watch') { return; }
     var back = findBackControl(event);
@@ -128,7 +147,14 @@
       log('info', 'watch back → watchExit');
       return;
     }
-    // The watch page's own Home/logo link (or any non-video link to `/`) should reveal browse
+    var logo = findHomeLogo(event);
+    if (logo) {
+      swallow(event);
+      post({ type: 'tabSelect', tab: 'home' });
+      log('info', 'watch home logo → tabSelect home');
+      return;
+    }
+    // Any non-video link to `/` in the watch view should switch to the native Home tab
     // instead of navigating this web view to home.
     var target = event && event.target;
     var anchor = null;
@@ -146,8 +172,8 @@
     var url = parseHref(anchor);
     if (url && url.pathname === '/' && !/[?&]v=/.test(String(url.search || ''))) {
       swallow(event);
-      post({ type: 'watchExit' });
-      log('info', 'watch home link → watchExit');
+      post({ type: 'tabSelect', tab: 'home' });
+      log('info', 'watch home link → tabSelect home');
     }
   }
 

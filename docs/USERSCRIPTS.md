@@ -882,11 +882,46 @@ start by `WebViewConfigurationBuilder`, "browse" or "watch"; falls back to URL p
 - **Watch role:** walks the click target ancestors for a back control (any element whose
   `aria-label`/`title` is exactly Back / Go back / Navigate back, or a button/anchor/yt-button-
   shape/role=button whose class matches `back[-_](button|icon|arrow)`), and for a Home/logo
-  anchor whose pathname is `/` (no `v` param). Either is swallowed and posts
-  `{ type: "watchExit" }` (`watch back → watchExit` / `watch home link → watchExit`). `/watch`
-  links inside the watch view are left to YouTube's SPA.
-- Off-host and sub-frames post only `scriptInstalled` (`watch-router v0.1.0`).
+  control: the direct-loaded watch top bar's top-left `<ytm-home-logo> > button[aria-label="YouTube Home"]`
+  (a button, not an anchor) or any `/` link with no `v` param. Back is swallowed and posts
+  `{ type: "watchExit" }` (`watch back → watchExit`); the logo/home control is swallowed and
+  posts `{ type: "tabSelect", tab: "home" }` (`watch home logo → tabSelect home` /
+  `watch home link → tabSelect home`), which native routes through the same miniplayer +
+  browse-tab switch as the bottom bar. `/watch` links inside the watch view are left to
+  YouTube's SPA.
+- Off-host and sub-frames post only `scriptInstalled` (`watch-router v0.2.0`).
 - Harness: `node scripts/tests/watch-router.test.mjs Onlyu/Scripts/watch-router.js`.
+
+---
+
+## 8b. `tab-bar.js` — injected at document end, top YouTube frame only
+
+Supports the native pinned bottom bar (`OnlyuTabBar.swift`) mirroring YouTube's Home / Shorts /
+Subscriptions / You pivot bar on every page, including the watch view (which has no pivot bar of
+its own on m.youtube.com). Version `0.1.0`.
+
+- **Hides YouTube's pivot bar in both roles** with `<style id="onlyu-tabbar-style">`:
+  `ytm-pivot-bar-renderer { opacity: 0 !important; pointer-events: none !important; }` and
+  neutralises `[has-pivot-bar="true"] ytm-app { padding-bottom: 0 !important; }`. It must stay
+  laid out (not `display: none`) because YouTube lazy-loads the signed-in avatar `<img>` in the
+  You tab only when the bar has a layout box; with `display: none` the avatar URL is empty.
+- **Browse role:**
+  - Reads the selected tab from the real pivot bar (`ytm-pivot-bar-item-renderer [role="tab"]`
+    with `aria-selected="true"`) and maps classes `pivot-w2w` Home, `pivot-shorts` Shorts,
+    `pivot-subs` Subscriptions, `pivot-you` You (fallback: label text, then route pathname).
+  - Reads the You avatar URL from `ytm-pivot-bar-item-renderer .pivot-you img`.
+  - Posts `{ type: "tabState", active, avatarURL }` when either changes (1 s reconcile loop plus
+    `yt-navigate-finish`/`yt-page-data-updated`/`popstate`/`hashchange` and a MutationObserver
+    scoped to the pivot bar only).
+  - Exposes `window.__onlyuTabs.select(key)` (`subs` alias accepted): finds the real
+    `.pivot-<class>[role="tab"]` element and calls `.click()`, so YouTube's own handler does an
+    SPA navigation with no reload. Logs `tab select <key> (was <old>)`; if the selection did not
+    move after 700 ms it retries the click on the outer `ytm-pivot-bar-item-renderer`; logs a
+    warning when no pivot item exists.
+- **Watch role:** hides any pivot bar, never posts `tabState`; `select()` returns false because
+  the browse view owns navigation. The watch top-left logo is handled by `watch-router.js`.
+- Off-host and sub-frames post only `scriptInstalled`. Harness:
+  `node scripts/tests/tab-bar.test.mjs Onlyu/Scripts/tab-bar.js`.
 
 ---
 
