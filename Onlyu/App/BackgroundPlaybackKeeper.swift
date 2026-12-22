@@ -45,6 +45,8 @@ final class BackgroundPlaybackKeeper {
     private let webViewProvider: () -> WKWebView?
     private let diagnostics: DiagnosticsStore
     private let nativeHandoff: NativeAudioHandoff?
+    /// Lock-screen remote commands while the web `<video>` (not the native handoff) is audible.
+    private let webFallbackRemote: WebFallbackRemoteControl?
 
     private var observers: [NSObjectProtocol] = []
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
@@ -60,6 +62,13 @@ final class BackgroundPlaybackKeeper {
         self.webViewProvider = webViewProvider
         self.diagnostics = diagnostics
         self.nativeHandoff = nativeHandoff
+        self.webFallbackRemote = nativeHandoff.map {
+            WebFallbackRemoteControl(
+                webViewProvider: webViewProvider,
+                diagnostics: diagnostics,
+                nativeHandoff: $0
+            )
+        }
 
         let center = NotificationCenter.default
         observers.append(center.addObserver(
@@ -144,6 +153,12 @@ final class BackgroundPlaybackKeeper {
                 level: "debug",
                 message: "willResignActive \(session) playing=\(playing)"
             )
+            // Web-fallback lock-screen controls: if the native handoff arms later its own
+            // handlers take over (this controller declines while the handoff is active); if the
+            // handoff aborts / never arms, these are the only route for a lock-screen pause.
+            if playing {
+                self.webFallbackRemote?.install()
+            }
         }
     }
 
@@ -156,6 +171,7 @@ final class BackgroundPlaybackKeeper {
         // on willResignActive / didEnterBackground and after interruptions end.
         // Mute/pause the native player and ask the page to re-sync before WebKit returns.
         nativeHandoff?.didBecomeActive()
+        webFallbackRemote?.uninstall()
         // Drop any exclusive handoff session and return to the inactive mixable baseline so
         // WebKit's foreground audio is not interrupted and the lock screen Now Playing is
         // handed back to the web video.

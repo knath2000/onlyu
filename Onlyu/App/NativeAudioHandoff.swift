@@ -76,6 +76,10 @@ final class NativeAudioHandoff {
     private var nowPlayingLoggedState: Bool?
     private var nowPlayingRefreshTask: Task<Void, Never>?
     private var remoteCommandTokens: [(MPRemoteCommand, Any)] = []
+    // Build 41: only downgrade to the mixable baseline if the handoff itself upgraded the
+    // session. The web-fallback remote controller also uses the exclusive session now and must
+    // keep it when a pending handoff aborts without ever starting.
+    private var handoffUpgradedSession = false
     // Build 37 handoff watchdog: tracks real AVPlayer progress so a stalled/paused native
     // player aborts back to the web video instead of leaving the user with silence.
     private var handoffProgressAt: Date?
@@ -98,6 +102,10 @@ final class NativeAudioHandoff {
     }
 
     var isPrepared: Bool { prepared }
+
+    /// True while the native player actually owns lock-screen playback (handoff begun or
+    /// pending). The web-fallback remote controller stands down while this is true.
+    var isHandoffActive: Bool { inHandoff || pendingHandoff }
 
     // MARK: Page messages
 
@@ -211,6 +219,13 @@ final class NativeAudioHandoff {
         mediaChannel = message.channel ?? ""
         mediaDuration = message.duration ?? 0
         self.videoId = videoId
+        // Tell the page about candidates native found itself (alternate InnerTube client probe):
+        // without this the page's `hasCandidate` check only knew about URLs it posted itself and
+        // reported candidate=0 on leave even though native had prepared a candidate.
+        let candidateIdJS = jsString(videoId)
+        let candidateItag = message.itag ?? 0
+        evaluate("(function(){try{var a=window.__onlyuNativeAudio;" +
+            "if(a&&a.nativeCandidate)a.nativeCandidate(\(candidateIdJS),\(candidateItag));}catch(e){}})()")
         log("candidate video=\(videoId) itag=\(message.itag ?? 0) mime=\(message.mimeType ?? "-") " +
             "bitrate=\(message.bitrate ?? 0) host=\(url.host ?? "-") n=\(message.hasN == true ? 1 : 0) " +
             "headers=\(useHeaders ? 1 : 0)")
@@ -229,6 +244,22 @@ final class NativeAudioHandoff {
             asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         } else {
             asset = AVURLAsset(url: url)
+        }
+        // Diagnostics for candidates whose AVPlayerItem stays `.unknown` (alt-client URLs):
+        // log what AVFoundation thinks of the asset itself.
+        let preflightHost = url.host ?? "-"
+        let preflightItag = message.itag ?? 0
+        Task { [weak self] in
+            do {
+                let playable = try await asset.load(.isPlayable)
+                let duration = try await asset.load(.duration)
+                let durSec = duration.seconds
+                self?.log("asset preflight host=\(preflightHost) itag=\(preflightItag) " +
+                    "playable=\(playable ? 1 : 0) duration=\(durSec.isFinite ? String(format: "%.1f", durSec) : "-")")
+            } catch {
+                self?.log("asset preflight host=\(preflightHost) itag=\(preflightItag) failed: \(error.localizedDescription)",
+                          level: "warn")
+            }
         }
         let item = AVPlayerItem(asset: asset)
         let player = AVPlayer(playerItem: item)
@@ -387,6 +418,20 @@ final class NativeAudioHandoff {
             return
         }
         if label == "timeout+2s" {
+            // The item stayed `.unknown` (no failed status, so playerFailed never ran) while
+            // alternate candidates (e.g. the same URL without custom headers) are queued.
+            // Dump AVFoundation logs and try the next candidate before giving up.
+            logItemLogs(prefix: "readiness timeout+2s errorLog", itemOverride: item)
+            logAccessLog(prefix: "readiness timeout+2s accessLog", itemOverride: item)
+            if let next = pendingCandidates.first {
+                pendingCandidates.removeFirst()
+                log("readiness timeout+2s: retrying next candidate \(next.label) " +
+                    "itag=\(next.message.itag ?? 0) headers=\(next.useHeaders ? 1 : 0) " +
+                    "remaining=\(pendingCandidates.count)", level: "warn")
+                stopPlayer(reason: nil)
+                prepare(videoId: next.videoId, url: next.url, message: next.message, useHeaders: next.useHeaders)
+                return
+            }
             log("not prepared after readiness checks (\(statusSnapshot(item)))", level: "warn")
         } else {
             scheduleReadinessCheck(item: item, delay: 1.2, label: "timeout+2s")
@@ -586,6 +631,7 @@ final class NativeAudioHandoff {
         }
         cancelHandoffTasks()
         stopPlayer(reason: "watch-closed")
+        handoffUpgradedSession = false
         PlaybackAudioSession.restoreForeground()
         leftForeground = false
         pageYielded = false
@@ -735,7 +781,12 @@ final class NativeAudioHandoff {
     /// If the handoff upgraded the session to exclusive, drop back to the active mixable
     /// baseline (for web fallback while still backgrounded). No-op when not exclusive.
     private func restoreMixableIfExclusive(reason: String) {
-        guard PlaybackAudioSession.isExclusive else { return }
+        guard handoffUpgradedSession else { return }
+        guard PlaybackAudioSession.isExclusive else {
+            handoffUpgradedSession = false
+            return
+        }
+        handoffUpgradedSession = false
         PlaybackAudioSession.returnToMixableActive()
         log("audio session: exclusive -> mixable (\(reason)) (\(PlaybackAudioSession.statusText()))")
     }
@@ -835,6 +886,7 @@ final class NativeAudioHandoff {
         let hadExclusiveCategory = PlaybackAudioSession.categoryIsExclusive
         let ok = PlaybackAudioSession.activateExclusive()
         if ok {
+            handoffUpgradedSession = true
             if alwaysLog {
                 log("now playing: exclusive audio session ok (\(reason)) (\(PlaybackAudioSession.statusText()))")
             } else if !hadExclusiveCategory {
@@ -892,6 +944,7 @@ final class NativeAudioHandoff {
         let playerTime = player?.currentTime().seconds ?? lastWebTime
         resetHandoffWatchdog()
         endNowPlaying()
+        handoffUpgradedSession = false
         if let player {
             player.isMuted = true
             if player.rate != 0 { player.pause() }

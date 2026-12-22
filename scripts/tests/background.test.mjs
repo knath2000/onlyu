@@ -97,7 +97,7 @@ vm.runInThisContext(code, { filename: 'background.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.5.1'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.5.2'),
   'scriptInstalled posted'
 );
 const bg = window.__onlyuBg;
@@ -384,6 +384,66 @@ await sleep(320);
 assert.equal(video.playCalls, callsAfterGiveUp, 'no kicks after give-up');
 bg.enterForeground();
 video.frozen = false;
+
+// --- 9f. lock-screen remote pause inside the 3 s window is respected ------------
+// Device log 16:07 (build 38, web fallback): a lock-screen pause under 1.5 s after lock
+// produced no DOM pause at all (no native remote handler installed), and the pause the page
+// did see at 2637 ms was WebKit's late system pause. webFallbackRemoteControl now calls
+// remotePause(), which marks an explicit user pause the transition logic must never undo.
+bg.enterForeground();
+video.paused = false;
+assert.equal(bg.leaveForeground(), true, 'remote pause cycle snapshots playing');
+video.paused = true;
+firePause(); // WebKit's system pause, undone by the pause net
+await sleep(10);
+assert.equal(video.paused, false, 'system pause resumed before the remote press');
+const callsBeforeRemotePause = video.playCalls;
+assert.equal(bg.remotePause(), true, 'remotePause pauses the video');
+await sleep(20);
+assert.equal(video.paused, true, 'remote pause stays paused');
+await sleep(350); // self-heal ticks must not undo it
+assert.equal(video.paused, true, 'remote pause respected by self-heal timer');
+assert.equal(video.playCalls, callsBeforeRemotePause, 'no play() after remote pause');
+assert.equal(bg.resume(), false, 'native resume() refuses after remote pause');
+assert.ok(logs().some((m) => m.includes('skip:user-paused')), 'skip:user-paused logged');
+assert.ok(logs().some((m) => m.includes('pause after remote user pause -> respected')), 'remote pause classified as user');
+bg.enterForeground();
+assert.equal(video.paused, true, 'returning to the foreground leaves the remote-paused video paused');
+
+// --- 9g. a remote pause right before returning is not undone by return-resume ---
+bg.enterForeground();
+video.paused = false;
+assert.equal(bg.leaveForeground(), true);
+assert.equal(bg.remotePause(), true);
+await sleep(20); // pause event lands within the 500 ms return tolerance
+assert.equal(video.paused, true);
+const callsBeforeReturnRemotePaused = video.playCalls;
+bg.enterForeground();
+assert.equal(video.paused, true, 'remote pause before return is NOT undone');
+assert.equal(video.playCalls, callsBeforeReturnRemotePaused, 'no play() on return for a remote pause');
+
+// --- 9h. remote play / toggle resumes (and restarts the watchdog) --------------
+bg.enterForeground();
+video.paused = false;
+assert.equal(bg.leaveForeground(), true);
+assert.equal(bg.remotePause(), true);
+await sleep(20);
+const callsBeforeRemotePlay = video.playCalls;
+assert.equal(bg.remotePlay(), true, 'remotePlay issues play()');
+await sleep(20);
+assert.equal(video.paused, false, 'remote play resumes the video');
+assert.ok(video.playCalls > callsBeforeRemotePlay, 'play() called for remote play');
+await sleep(350);
+assert.equal(video.paused, false, 'self-heal keeps it playing after remote play');
+assert.equal(bg.remoteToggle(), true, 'remoteToggle pauses while playing');
+await sleep(20);
+assert.equal(video.paused, true, 'toggle paused the video');
+assert.equal(bg.remoteToggle(), true, 'remoteToggle plays while paused');
+await sleep(20);
+assert.equal(video.paused, false, 'toggle resumed the video');
+assert.equal(bg.remoteSeek(12.5), true, 'remoteSeek sets currentTime');
+assert.equal(video.currentTime, 12.5, 'remoteSeek applied');
+bg.enterForeground();
 
 // --- 10. passive in sub-frames / non-YouTube hosts ------------------------------
 bg.enterForeground();

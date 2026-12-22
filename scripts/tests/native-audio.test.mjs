@@ -76,7 +76,7 @@ globalThis.fetch = async (url) => {
 vm.runInThisContext(code, { filename: 'native-audio.js' });
 
 // --- Install / passive? --------------------------------------------------------
-assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'native-audio' && m.version === '0.2.3-spike'), 'scriptInstalled posted');
+assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'native-audio' && m.version === '0.2.5-spike'), 'scriptInstalled posted');
 assert.ok(hasLog('fetch hook installed'), 'fetch hook installed');
 const api = window.__onlyuNativeAudio;
 assert.ok(api && api.spike === true, '__onlyuNativeAudio exposed');
@@ -197,28 +197,56 @@ assert.equal(native('handoffSkip').length, 1, 'paused video posts handoffSkip');
 assert.equal(native('handoffSkip')[0].playing, false);
 assert.equal(video.muted, false, 'paused video not muted');
 
-// --- 4b. Lock races preparation: page still yields before setPrepared(true) ----
+// --- 4b. Lock races preparation (build 41): do NOT yield until native is ready ------
+// Device log 16:28 (build 40): yielding at leave while the AVPlayerItem was still `.unknown`
+// left both sources silent for ~2 s and the web clock froze after the abort. The page now
+// keeps the web video playing and yields only when native reports prepared=true.
 api.setPrepared(false, 'not-ready-yet');
 video.paused = false;
 video.muted = false;
 video.currentTime = 60;
 window.__onlyuHandoff.onLeaveForeground(true);
-assert.equal(native('handoffStart').length, 3, 'yield posted even before native prepared');
-assert.ok(Math.abs(native('handoffStart')[2].time - 60) < 0.01, 'race handoffStart has exact clock');
-assert.equal(video.paused, true, 'web video paused while native prepares');
-assert.equal(video.muted, true, 'web video muted while native prepares');
-assert.equal(api.active(), true, 'handoff active while waiting for preparation');
-assert.equal(window.__onlyuHandoff.active(), true, 'old web path suppressed while page yielded');
-// Transient prepared=false during retry must not drop the yield state.
+assert.equal(native('handoffStart').length, 2, 'no yield before native is prepared');
+assert.equal(video.paused, false, 'web video keeps playing while native prepares');
+assert.equal(video.muted, false, 'web video stays unmuted while native prepares');
+assert.equal(api.active(), false, 'handoff not active while native is not ready');
+assert.equal(window.__onlyuHandoff.active(), false, 'old web path stays in control while native prepares');
+assert.ok(hasLog('handoff pending native readiness; web stays playing'), 'pending readiness logged');
+assert.equal(api.status().pendingYieldVideoId, 'VIDEO2', 'pending yield remembers the video');
+// The item becomes ready while still backgrounded: now yield at the live web clock.
+video.currentTime = 61.5;
 api.setPrepared(true);
-assert.equal(api.active(), true, 'still active after native becomes prepared');
-assert.equal(video.muted, true, 'still muted after setPrepared(true)');
-api.handoffReturn({ time: 61, playing: true, rate: 1 });
+assert.equal(native('handoffStart').length, 3, 'yield posted once native is prepared');
+assert.ok(Math.abs(native('handoffStart')[2].time - 61.5) < 0.01, 'deferred handoffStart has exact clock');
+assert.equal(video.paused, true, 'web video paused only once native is ready');
+assert.equal(video.muted, true, 'web video muted only once native is ready');
+assert.equal(api.active(), true, 'handoff active after readiness-gated yield');
+assert.equal(window.__onlyuHandoff.active(), true, 'old web path suppressed while page yielded');
+api.handoffReturn({ time: 62, playing: true, rate: 1 });
 await sleep(10);
 assert.equal(video.muted, false, 'mute restored after raced handoff returns');
 assert.equal(video.paused, false, 'playback resumed after raced handoff returns');
-assert.ok(Math.abs(video.currentTime - 61) <= 0.05, 'seeked to native clock after raced handoff');
+assert.ok(Math.abs(video.currentTime - 62) <= 0.05, 'seeked to native clock after raced handoff');
 assert.equal(api.active(), false, 'handoff inactive after return');
+
+// --- 4b-ii. native never becomes ready: abort returns without pausing the web video ------
+api.setPrepared(false, 'never-ready');
+video.paused = false;
+video.muted = false;
+video.currentTime = 70;
+const startsBeforeNeverReady = native('handoffStart').length;
+const playCallsBeforeNeverReady = video.playCalls;
+window.__onlyuHandoff.onLeaveForeground(true);
+assert.equal(native('handoffStart').length, startsBeforeNeverReady, 'no yield for a never-ready player');
+api.setPrepared(false, 'handoff-not-ready');
+api.handoffReturn({ time: 70, playing: true, rate: 1 });
+await sleep(10);
+assert.equal(video.paused, false, 'web video never paused during the pending handoff');
+assert.equal(video.muted, false, 'web video never muted during the pending handoff');
+assert.equal(video.playCalls, playCallsBeforeNeverReady, 'no extra play() needed after abort');
+assert.equal(api.status().pendingYieldVideoId, '', 'pending yield cleared by abort');
+assert.ok(hasLog('handoffReturn (no yield)'), 'abort return logged as no-yield');
+window.__onlyuHandoff.onEnterForeground(true);
 
 // --- 4c. handoffReturn without a yield must not disturb playback --------------
 video.currentTime = 77;
@@ -282,6 +310,7 @@ globalThis.location.href = 'https://m.youtube.com/watch?v=VIDEO5';
 window.ytInitialPlayerResponse = directResponse;
 await sleep(320);
 assert.equal(api.status().candidatePostedVideoId, 'VIDEO5', 'posted candidate recorded for VIDEO5');
+api.setPrepared(true, 'ready-for-transaction', 'VIDEO5'); // build 41: yield requires readiness
 const handoffStartsFor5 = () => native('handoffStart').filter((m) => m.videoId === 'VIDEO5');
 
 // Rejection -> immediate rollback to the web player.

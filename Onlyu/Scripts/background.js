@@ -16,11 +16,12 @@
 //      Dynamic Island tap pauses media as the app activates) is undone if the video was
 //      playing in the background; a pause made earlier is respected.
 //   5. Native API on window.__onlyuBg: leaveForeground(), enterForeground(), resume(),
-//      isPlaying(), resumeAfterInterruption().
+//      isPlaying(), resumeAfterInterruption(), remotePause(), remotePlay(), remoteToggle(),
+//      remoteSeek(t).
 (function () {
   'use strict';
 
-  var VERSION = '0.5.1';
+  var VERSION = '0.5.2';
 
   function post(payload) {
     try {
@@ -124,6 +125,13 @@
   var wasPlaying = false;
   var healTimer = null;
   var resumeAttempts = 0;
+  // Explicit user pause from the lock screen / Control Center / Dynamic Island (delivered by
+  // WebFallbackRemoteControl or the native handoff). A remote command never reaches the page
+  // as a touch/click, so it cannot be told apart from the system transition pause by timing;
+  // this flag makes the pause-net, self-heal, native resume and return-to-foreground resume
+  // respect the user's press immediately, even inside the 3 s transition window (v0.5.2).
+  var userPausedInCycle = false;
+  var lastRemotePauseAt = 0;
 
   function currentVideo() {
     return document.querySelector('video.html5-main-video') || document.querySelector('video');
@@ -217,6 +225,7 @@
 
   function healTick() {
     if (handoffActive()) { return; }
+    if (userPausedInCycle) { stopHealTimer(); return; }
     if (!inBackgroundCycle || !wasPlaying || !hiddenAt) { stopHealTimer(); return; }
     var now = Date.now();
     var elapsed = now - hiddenAt;
@@ -271,7 +280,7 @@
     // Re-issue play on the next task so the pause event from our own pause() drains first
     // (the pause listener ignores it); play() alone on a paused=false element is a no-op.
     setTimeout(function () {
-      if (!inBackgroundCycle || !wasPlaying || handoffActive()) { return; }
+      if (!inBackgroundCycle || !wasPlaying || handoffActive() || userPausedInCycle) { return; }
       if (currentVideo() !== video || !video.paused || video.ended) { return; }
       tryPlay(video, 'stall-kick');
     }, 0);
@@ -296,6 +305,8 @@
   bg.leaveForeground = function () {
     var now = Date.now();
     hiddenAt = now;
+    userPausedInCycle = false;
+    lastRemotePauseAt = 0;
     var startVideo = currentVideo();
     var startTime = Number(startVideo && startVideo.currentTime);
     stallLastTime = isFinite(startTime) ? startTime : 0;
@@ -336,6 +347,7 @@
     var wasPlayingInCycle = wasCycle && wasPlaying;
     var video = wasPlayingInCycle ? currentVideo() : null;
     var resumeOnReturn = !!(
+      !userPausedInCycle &&
       video && video.paused && !video.ended &&
       lastPauseAt && now - lastPauseAt <= FOREGROUND_PAUSE_TOLERANCE_MS
     );
@@ -343,6 +355,8 @@
     inBackgroundCycle = false;
     hiddenAt = 0;
     wasPlaying = false;
+    userPausedInCycle = false;
+    lastRemotePauseAt = 0;
     stallLastTime = 0;
     stallLastProgressAt = 0;
     stallLastKickAt = 0;
@@ -421,6 +435,11 @@
       }
 
       lastPauseAt = Date.now();
+      if (userPausedInCycle) {
+        log('debug', 'pause after remote user pause -> respected ' + stateText());
+        stopHealTimer();
+        return;
+      }
       if (handoffActive()) {
         log('debug', 'pause during handoff -> ignored by background.js ' + stateText());
         return;
@@ -444,6 +463,73 @@
   // 4. Native API
   // ===========================================================================
 
+  // Lock-screen / Control Center remote commands (v0.5.2). Called by native
+  // WebFallbackRemoteControl (web fallback) or NativeAudioHandoff (exclusive handoff). They
+  // mark an explicit user intent so the transition-pause logic never overrides a remote press.
+  bg.remotePause = function () {
+    var video = currentVideo();
+    userPausedInCycle = true;
+    lastRemotePauseAt = Date.now();
+    stopHealTimer();
+    if (!video || video.ended) {
+      log('info', 'remote pause -> no active video; explicit user pause recorded');
+      return false;
+    }
+    var wasPlaying = isPlaying(video);
+    if (!video.paused) {
+      try { video.pause(); } catch (e) {
+        log('warn', 'remote pause: video.pause() threw (' + e + ')');
+        return false;
+      }
+    }
+    log('info', 'remote pause -> ' + (wasPlaying ? 'paused video' : 'already paused') +
+      ' (explicit user pause; transition undo disabled) ' + stateText());
+    return true;
+  };
+
+  bg.remotePlay = function () {
+    var video = currentVideo();
+    if (!video || video.ended) {
+      log('info', 'remote play -> no playable video ' + stateText());
+      return false;
+    }
+    userPausedInCycle = false;
+    lastRemotePauseAt = 0;
+    var ok = tryPlay(video, 'remote-play');
+    if (ok) {
+      var t = Number(video.currentTime);
+      stallLastTime = isFinite(t) ? t : 0;
+      stallLastProgressAt = Date.now();
+      stallLastKickAt = 0;
+      if (inBackgroundCycle && wasPlaying) { startHealTimer(); }
+    }
+    log('info', 'remote play -> ' + (ok ? 'play() called' : 'not started') + ' ' + stateText());
+    return ok;
+  };
+
+  bg.remoteToggle = function () {
+    var video = currentVideo();
+    if (isPlaying(video)) { return bg.remotePause(); }
+    return bg.remotePlay();
+  };
+
+  bg.remoteSeek = function (time) {
+    var video = currentVideo();
+    var target = Number(time);
+    if (!video || !isFinite(target) || target < 0) { return false; }
+    try {
+      video.currentTime = target;
+      stallLastTime = target;
+      stallLastProgressAt = Date.now();
+      stallLastKickAt = 0;
+      log('info', 'remote seek -> t=' + target.toFixed(2) + ' ' + stateText());
+      return true;
+    } catch (e) {
+      log('warn', 'remote seek threw (' + e + ')');
+      return false;
+    }
+  };
+
   /**
    * Called from Swift on didEnterBackgroundNotification (immediately, then every 150 ms for
    * about 1 s). Only undoes a pause that belongs to the foreground→background transition;
@@ -458,6 +544,7 @@
       var video = currentVideo();
       var status;
       if (handoffActive()) { status = 'skip:handoff-active'; }
+      else if (userPausedInCycle) { status = 'skip:user-paused'; }
       else if (!inBackgroundCycle) { status = 'skip:not-in-cycle'; }
       else if (!wasPlaying) { status = 'skip:not-was-playing'; }
       else if (!hiddenAt || Date.now() - hiddenAt > TRANSITION_WINDOW_MS) { status = 'skip:window-expired'; }
