@@ -144,7 +144,10 @@ function makePage({ role = 'watch', pathname = '/', search = '', hostname = 'm.y
   assert.ok(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'watch-lifecycle'));
   page.doc.fire('yt-navigate-finish');
   assert.equal(page.messages.filter((m) => m.type === 'watchShell' && m.state === 'ready').length, 1, 'shell ready reported');
+  assert.equal(page.messages.filter((m) => m.type === 'watchShell' && m.state === 'router').length, 1, 'router-ready signal reported');
   assert.equal(page.win.__onlyuWatch.state().spaReady, true);
+  assert.equal(page.win.__onlyuWatch.state().routerReady, true);
+  assert.ok(page.logMessages().some((m) => m === 'perf router-ready document'), 'router-ready perf event emitted');
 }
 
 // 2. Navigate on the retained page: synthetic /watch anchor, no reload. Route/UI/playing/frame
@@ -285,6 +288,30 @@ function makePage({ role = 'watch', pathname = '/', search = '', hostname = 'm.y
   await sleep(2800);
   assert.ok(page.locationAssignments.includes('/watch?v=FALLBACK123'), 'falls back to a hard navigation');
   assert.ok(page.stage('fallback-hard', 'tok-fallback'), 'fallback stage reported');
+}
+
+// 8. Settle vs router-ready: the 900 ms initial settle marks the shell ready but does NOT
+//    emit router-ready; a later real router event emits the separate `router` signal anyway.
+{
+  const page = makePage({ role: 'watch', pathname: '/', search: '' });
+  await sleep(1000);
+  assert.equal(page.messages.filter((m) => m.type === 'watchShell' && m.state === 'ready').length, 1, 'settle fallback reports ready');
+  assert.equal(page.win.__onlyuWatch.state().spaReady, true);
+  assert.equal(page.win.__onlyuWatch.state().routerReady, false, 'settle timer is not router-ready');
+  assert.equal(page.messages.filter((m) => m.type === 'watchShell' && m.state === 'router').length, 0, 'no router signal before a router event');
+
+  page.doc.fire('yt-page-data-updated');
+  assert.equal(page.messages.filter((m) => m.type === 'watchShell' && m.state === 'ready').length, 1, 'ready not repeated');
+  assert.equal(page.messages.filter((m) => m.type === 'watchShell' && m.state === 'router').length, 1, 'router signal emitted after settle');
+  const routerMsg = page.messages.find((m) => m.type === 'watchShell' && m.state === 'router');
+  assert.equal(routerMsg.reason, 'page-data');
+  assert.equal(routerMsg.href, 'https://m.youtube.com/');
+  assert.equal(page.win.__onlyuWatch.state().routerReady, true);
+  assert.ok(page.logMessages().some((m) => m === 'perf router-ready page-data'), 'router-ready perf event emitted');
+
+  // A second router event does not spam the signal.
+  page.doc.fire('yt-navigate-finish');
+  assert.equal(page.messages.filter((m) => m.type === 'watchShell' && m.state === 'router').length, 1, 'router signal emitted once');
 }
 
 console.log('watch-lifecycle.js harness: all checks passed');

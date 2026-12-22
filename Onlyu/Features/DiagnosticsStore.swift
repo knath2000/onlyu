@@ -37,6 +37,7 @@ final class DiagnosticsStore: ObservableObject {
     @Published private(set) var contentRules: ContentRuleState = .pending
     @Published private(set) var lastBridgeMessageAt: Date?
     @Published private(set) var nativeVideoStatus: String = "idle"
+    @Published private(set) var watchPrewarmStatus: String = "idle"
 
     let startedAt = Date()
 
@@ -140,6 +141,10 @@ final class DiagnosticsStore: ObservableObject {
         nativeVideoStatus = status
     }
 
+    func setWatchPrewarmStatus(_ status: String) {
+        watchPrewarmStatus = status
+    }
+
     func appendLog(script: String, level: String, message: String) {
         logs.append(LogEntry(date: Date(), script: script, level: level, message: message))
         if logs.count > Self.maxLogs {
@@ -164,6 +169,7 @@ final class DiagnosticsStore: ObservableObject {
         lines.append("App: \(AppInfo.versionString)")
         lines.append("Session started: \(Self.timestampFormatter.string(from: startedAt))")
         lines.append("Content rules: \(contentRulesDescription)")
+        lines.append("Watch prewarm: \(watchPrewarmStatus)")
         lines.append("Native video spike: \(nativeVideoStatus)")
         lines.append("Page loads finished: \(pageFinishedCount)")
         lines.append("Current URL: \(currentURL ?? "-")")

@@ -155,6 +155,27 @@ Use a normal long-form video (not a Short, not made-for-kids). The build 27 top-
 
 **Device confirmation (2026-12-22):** the user confirmed the faster watch opening and synchronized reveal flow works on the phone ("So far everything so good"). Rows 8.13–8.13b are confirmed by normal use; the memory-warning release path in 8.14 remains a code-path check unless explicitly observed in Diagnostics.
 
+### First-open watch prewarm (Step 4) — device-tested in normal use, full matrix pending
+
+**Device feedback (2026-12-22):** the user reported the first-open prewarm flow **"Seems to work better"** on the phone. The remaining rows below (cellular transfer, Low Data Mode, env overrides, immediate-tap/background/memory-warning edge cases, and timing comparison) are still pending explicit device checks.
+
+Prewarm runs automatically on Wi-Fi and cellular after browse settles (~1.7 s) and loads only a hidden YouTube home shell (never a video). When ready, the **first** watch open uses the retained SPA path; a tap before/during prewarm cancels it and hard-loads normally. Diagnostics snapshot shows `Watch prewarm: <state>`. `ONLYU_WATCH_PREWARM=0` disables, `ONLYU_WATCH_PREWARM=1` forces prewarm in Low Data Mode whenever the network is satisfied.
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 8.16 | Cold launch on Wi-Fi, wait for home to settle (~2 s), open the first video | Diagnostics logs `prewarm scheduled (delay=1.7s, network=wifi, constrained=0)`, `prewarm start (home shell)`, then `prewarm ready in Nms`; the first open logs `route via retained watch page` and **no** `document load`; `ready <id> in Nms` first-open timing improves vs cold load; snapshot shows `Watch prewarm: ready` |
+| 8.16a | Cold launch on cellular, wait to settle, open the first video | Prewarm runs automatically (`network=cellular`); first open uses the SPA path (no `document load`) and `prewarm ready` appears; note the shell resource count/bytes in Web Inspector |
+| 8.16b | Low Data Mode on cellular, cold launch | Logs `prewarm skipped (low-data-mode)`, snapshot `Watch prewarm: skipped (low-data-mode)`, no extra watch web view; first open cold-loads normally |
+| 8.16c | `ONLYU_WATCH_PREWARM=1` in Low Data Mode/cellular | Prewarm schedules and reaches ready (`constrained=1`); first open uses the SPA path |
+| 8.16d | `ONLYU_WATCH_PREWARM=0` | No active prewarm scheduling/start/extra web view; logs `prewarm skipped (disabled)`; snapshot `Watch prewarm: disabled`; first open cold-loads normally |
+| 8.16e | Tap a video immediately after launch (before/while prewarm is scheduled) | Logs `prewarm cancelled (user-open)`; no prewarm starts afterward; video opens normally |
+| 8.16f | Tap while the hidden home shell is still loading | Target hard-loads immediately into the watch view; no stale warm-shell `watchShell`/commit attaches to or reveals the target request; cover/reveal follows the normal flow |
+| 8.16g | Background the app during scheduled/loading | Scheduled: `prewarm cancelled (background)`, no new prewarm starts. Loading: no new prewarm starts after return; timeout/release cleans up the hidden shell if it did not become ready |
+| 8.16h | Trigger a memory warning after `prewarm ready` | Logs `released prewarm shell (memory-warning)`, snapshot `Watch prewarm: released`; next open cold-loads; no immediate restart that launch |
+| 8.16i | Browse home normally after prewarm ready (no video open) | No hidden audio or video prefetch, no home UI/interaction regression, acceptable scroll performance |
+| 8.16j | Compare first-open timings (record `ready <id>` and route/UI/video/frame breakdown) | Cold open vs Wi-Fi prewarm vs cellular prewarm recorded; if cellular shell transfer is significant, follow the prewarm-only content-rule mitigation in the Step 4 plan (do not block YouTube API/player scripts or `googlevideo`) |
+| 8.16k | Launch with `ONLYU_WATCH_PERF=1` and inspect diagnostics | Existing perf timestamps plus `watch-lifecycle perf router-ready …` appear; `ONLYU_WATCH_PREWARM=0` still skips prewarm under perf |
+
 **Historical (v0.9.5–v0.9.8, superseded):** single-webview attempts to navigate back to home on
 minimize are documented in PLAN.md "Why not single-webview" — they failed because YouTube's SPA
 destroys the watch player when leaving `/watch` for home. Do not test those paths; the Stage 2

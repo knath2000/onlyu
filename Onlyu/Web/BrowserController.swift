@@ -1,3 +1,4 @@
+import Network
 import UIKit
 import WebKit
 
@@ -105,9 +106,10 @@ final class BrowserRootView: UIView {
 /// Owns the two Stage 2 web views and routes navigation/playback between them:
 ///  - `webView` (browse): stays on m.youtube.com browsing pages. Taps on /watch links are
 ///    intercepted by watch-router.js and reported as `openWatch`, so browse is never navigated.
-///  - `watchWebView`: created on demand, hard-loaded on its first video, and retained (hidden
-///    and suspended) after dismiss. Later opens navigate inside the existing YouTube document
-///    via `watch-lifecycle.js` and a native loading cover gates the reveal. It is presented
+///  - `watchWebView`: prewarmed as a hidden home shell after browse settles (when policy allows),
+///    otherwise hard-loaded on its first video, and retained (hidden and suspended) after
+///    dismiss. Later opens navigate inside the existing YouTube document via
+///    `watch-lifecycle.js` and a native loading cover gates the reveal. It is presented
 ///    full-screen over browse, or resized by Swift to the miniplayer card frame. Expanding,
 ///    collapsing and dismissing never navigate or destroy the retained document (unless a
 ///    memory warning releases it).
@@ -158,6 +160,75 @@ final class BrowserController: NSObject {
     private var pendingWatch: PendingWatchRequest?
     private var watchRequestSerial = 0
     private var watchCover: WatchLoadingCoverView?
+
+    /// Tracks a hard navigation from native. The old document's delayed `watchShell` message
+    /// must not be mistaken for the newly loading document's readiness, so shell events are
+    /// ignored from load() until the new document commits.
+    private var watchHardLoadPendingCommit = false
+    /// Set when the page-level SPA router falls back to a `location.href` hard navigation
+    /// (which native cannot capture as a WKNavigation).
+    private var watchFallbackNavigationPending = false
+    /// Navigation handles returned by `WKWebView.load` for the prewarm shell and the current
+    /// hard-loaded target, kept separate so a late cancelled prewarm commit/failure can never
+    /// reset or reveal a target watch request.
+    private var prewarmNavigation: WKNavigation?
+    private var targetNavigation: WKNavigation?
+
+    /// First-open prewarm state machine. Automatic attempt once per launch, on Wi-Fi and
+    /// cellular alike, unless Low Data Mode (default) or `ONLYU_WATCH_PREWARM=0` disables it.
+    private enum PrewarmState: Equatable {
+        case idle
+        case scheduled
+        case loading
+        case ready
+        case released
+        case failed
+        case cancelled(String)
+        case disabled
+        case skipped(String)
+
+        var diagnosticsText: String {
+            switch self {
+            case .idle: return "idle"
+            case .scheduled: return "scheduled"
+            case .loading: return "loading"
+            case .ready: return "ready"
+            case .released: return "released"
+            case .failed: return "failed"
+            case .disabled: return "disabled"
+            case let .cancelled(reason): return "cancelled (\(reason))"
+            case let .skipped(reason): return "skipped (\(reason))"
+            }
+        }
+    }
+
+    private var prewarmState: PrewarmState = .idle {
+        didSet { diagnostics.setWatchPrewarmStatus(prewarmState.diagnosticsText) }
+    }
+    /// True once a user open has taken over the prewarmed view/document, so a later memory
+    /// warning is reported as releasing the retained watch view rather than the prewarm shell.
+    private var prewarmViewConsumed = false
+    private var prewarmStartedAt: Date?
+    private var prewarmDelayToken: UUID?
+    private var prewarmTimeoutToken: UUID?
+    private var prewarmMonitorID: UUID?
+    private var prewarmPathMonitor: NWPathMonitor?
+    private var prewarmNetworkKind = "wifi"
+    private var prewarmNetworkSatisfied = false
+    private var prewarmNetworkConstrained = false
+    private var prewarmPolicyReceived = false
+
+    private static let prewarmDelay: TimeInterval = 1.7
+    private static let prewarmTimeout: TimeInterval = 10.0
+
+    /// `ONLYU_WATCH_PREWARM=0` always disables prewarm; `=1` forces it whenever the network is
+    /// satisfied, even in Low Data Mode. Unset uses the automatic policy.
+    private var prewarmOverride: Bool? {
+        guard let raw = ProcessInfo.processInfo.environment["ONLYU_WATCH_PREWARM"] else { return nil }
+        if raw == "0" { return false }
+        if raw == "1" { return true }
+        return nil
+    }
 
     /// Set by `BrowserModel`: presents the hidden diagnostics sheet.
     var onHiddenDiagnosticsGesture: (() -> Void)?
@@ -217,6 +288,12 @@ final class BrowserController: NSObject {
             name: UIApplication.didReceiveMemoryWarningNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppDidEnterBackground),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
         loadStartPage()
     }
 
@@ -229,14 +306,28 @@ final class BrowserController: NSObject {
     }
 
     @objc private func handleMemoryWarning() {
+        if prewarmState == .scheduled {
+            cancelPrewarm(reason: "memory-warning")
+            return
+        }
         guard watchPresentation == .hidden, watchWebView != nil else { return }
         releaseRetainedWatchView(reason: "memory-warning")
     }
 
+    @objc private func handleAppDidEnterBackground() {
+        if prewarmState == .scheduled {
+            cancelPrewarm(reason: "background")
+        }
+    }
+
     /// Frees the hidden watch document under memory pressure. The next open cold-loads again.
+    /// Also handles a prewarm-only hidden shell (no video open yet).
     private func releaseRetainedWatchView(reason: String) {
         guard let wv = watchWebView, watchPresentation == .hidden else { return }
+        let prewarmOnly = !prewarmViewConsumed && currentWatchVideoId == nil &&
+            (prewarmState == .loading || prewarmState == .ready)
         cancelPendingWatch()
+        stopPrewarmTimersAndMonitor()
         watchCover?.endLoading()
         watchCover?.removeFromSuperview()
         wv.evaluateJavaScript("(function(){try{if(window.__onlyuWatch&&window.__onlyuWatch.suspend)window.__onlyuWatch.suspend();}catch(e){}})()", completionHandler: nil)
@@ -247,7 +338,18 @@ final class BrowserController: NSObject {
         watchDocumentReady = false
         watchSpaReady = false
         watchHardLoadPendingCommit = false
-        diagnostics.appendLog(script: "watch", level: "info", message: "released retained watch view (\(reason))")
+        watchFallbackNavigationPending = false
+        prewarmNavigation = nil
+        targetNavigation = nil
+        if prewarmOnly {
+            prewarmState = .released
+            diagnostics.appendLog(script: "watch", level: "info", message: "released prewarm shell (\(reason))")
+        } else {
+            if prewarmState == .ready || prewarmState == .loading {
+                prewarmState = .released
+            }
+            diagnostics.appendLog(script: "watch", level: "info", message: "released retained watch view (\(reason))")
+        }
     }
 
     private func configure(_ wv: WKWebView, role: String) {
@@ -327,9 +429,9 @@ final class BrowserController: NSObject {
     }
 
     /// Opens a video in the watch web view and presents it full-screen over the untouched
-    /// browse web view. The first open hard-loads the document; after the document reports its
-    /// SPA router ready, later opens navigate inside the retained watch page (no reload). A
-    /// native cover is shown until the lifecycle probe reports the page is ready to reveal.
+    /// browse web view. A ready prewarm (or retained document) SPA-navigates; a cancelled
+    /// prewarm or cold open hard-loads the document. A native cover is shown until the
+    /// lifecycle probe reports the page is ready to reveal.
     func openWatch(videoId: String,
                    href: String? = nil,
                    title: String? = nil,
@@ -341,6 +443,7 @@ final class BrowserController: NSObject {
             expandWatch(source: "reopen-\(source)")
             return
         }
+        handlePrewarmUserOpen()
         let url: URL
         if let href, href.hasPrefix("/watch"),
            let built = URL(string: href, relativeTo: URL(string: "https://m.youtube.com"))?.absoluteURL {
@@ -366,12 +469,226 @@ final class BrowserController: NSObject {
                           source: source)
     }
 
-    // MARK: Watch navigation coordinator (retained document + reveal gate)
+    // MARK: First-open watch prewarm
 
-    /// Tracks a hard navigation from native. The old document's delayed `watchShell` message
-    /// must not be mistaken for the newly loading document's readiness, so shell events are
-    /// ignored from load() until the new document commits.
-    private var watchHardLoadPendingCommit = false
+    /// A user open suppresses/consumes prewarm immediately: a scheduled timer is cancelled,
+    /// a loading home shell is cancelled so the coordinator hard-loads the target in the same
+    /// web view, and a ready shell is marked consumed (the coordinator SPA-navigates it).
+    private func handlePrewarmUserOpen() {
+        switch prewarmState {
+        case .idle:
+            prewarmState = .cancelled("user-open")
+            diagnostics.appendLog(script: "watch", level: "info", message: "prewarm cancelled (user-open)")
+        case .scheduled, .loading:
+            cancelPrewarm(reason: "user-open")
+            prewarmViewConsumed = true
+        case .ready:
+            prewarmViewConsumed = true
+        case .released, .failed, .cancelled, .disabled, .skipped:
+            break
+        }
+    }
+
+    /// Triggered from the browse web view's `didFinish` only. One automatic attempt per
+    /// launch: any state other than `idle` is terminal for prewarm.
+    private func schedulePrewarmAttempt() {
+        guard prewarmState == .idle else { return }
+        if let override = prewarmOverride, !override {
+            skipPrewarm(reason: "disabled")
+            return
+        }
+        guard UIApplication.shared.applicationState == .active else {
+            skipPrewarm(reason: "background")
+            return
+        }
+        prewarmPolicyReceived = false
+        prewarmNetworkSatisfied = false
+        prewarmNetworkConstrained = false
+        let monitor = NWPathMonitor()
+        let id = UUID()
+        prewarmMonitorID = id
+        prewarmPathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async {
+                guard let self, self.prewarmMonitorID == id else { return }
+                if !self.prewarmPolicyReceived {
+                    self.prewarmPolicyReceived = true
+                    self.evaluatePrewarmPolicy(path: path)
+                } else {
+                    self.handlePrewarmPathChange(path: path)
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "Onlyu.watch-prewarm.path"))
+    }
+
+    private func evaluatePrewarmPolicy(path: NWPath) {
+        guard prewarmState == .idle else {
+            stopPrewarmMonitor()
+            return
+        }
+        guard UIApplication.shared.applicationState == .active else {
+            skipPrewarm(reason: "background")
+            return
+        }
+        guard path.status == .satisfied else {
+            skipPrewarm(reason: "offline")
+            return
+        }
+        let constrained = path.isConstrained
+        if constrained, prewarmOverride != true {
+            skipPrewarm(reason: "low-data-mode")
+            return
+        }
+        prewarmNetworkSatisfied = true
+        prewarmNetworkConstrained = constrained
+        prewarmNetworkKind = Self.prewarmNetworkKind(path)
+        prewarmState = .scheduled
+        let delayText = String(format: "%.1f", Self.prewarmDelay)
+        diagnostics.appendLog(
+            script: "watch",
+            level: "info",
+            message: "prewarm scheduled (delay=\(delayText)s, network=\(prewarmNetworkKind), constrained=\(constrained ? 1 : 0))"
+        )
+        let token = UUID()
+        prewarmDelayToken = token
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.prewarmDelay) { [weak self] in
+            guard let self, self.prewarmDelayToken == token else { return }
+            self.prewarmDelayToken = nil
+            self.startPrewarmIfStillValid()
+        }
+    }
+
+    private func handlePrewarmPathChange(path: NWPath) {
+        prewarmNetworkSatisfied = path.status == .satisfied
+        prewarmNetworkConstrained = path.isConstrained
+        prewarmNetworkKind = Self.prewarmNetworkKind(path)
+        switch prewarmState {
+        case .scheduled:
+            if path.status != .satisfied {
+                skipPrewarm(reason: "offline")
+            } else if path.isConstrained, prewarmOverride != true {
+                skipPrewarm(reason: "low-data-mode")
+            }
+        case .loading:
+            if path.status != .satisfied {
+                failPrewarm(reason: "offline")
+            }
+        default:
+            break
+        }
+    }
+
+    private static func prewarmNetworkKind(_ path: NWPath) -> String {
+        if path.usesInterfaceType(.cellular) { return "cellular" }
+        if path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) { return "wifi" }
+        return "other"
+    }
+
+    private func startPrewarmIfStillValid() {
+        guard prewarmState == .scheduled else { return }
+        guard UIApplication.shared.applicationState == .active else {
+            cancelPrewarm(reason: "background")
+            return
+        }
+        guard prewarmNetworkSatisfied else {
+            skipPrewarm(reason: "offline")
+            return
+        }
+        if prewarmNetworkConstrained, prewarmOverride != true {
+            skipPrewarm(reason: "low-data-mode")
+            return
+        }
+        let wv = ensureWatchWebView()
+        // Place the hidden shell below the opaque browse view: it stays a real, full-size
+        // viewport for YouTube's router/layout but is completely covered by browse.
+        if wv.superview === rootView {
+            rootView.insertSubview(wv, belowSubview: webView)
+        }
+        wv.frame = rootView.bounds
+        watchPresentation = .hidden
+        currentWatchVideoId = nil
+        watchDocumentReady = false
+        watchSpaReady = false
+        watchHardLoadPendingCommit = false
+        watchFallbackNavigationPending = false
+        prewarmViewConsumed = false
+        prewarmStartedAt = Date()
+        prewarmState = .loading
+        diagnostics.appendLog(script: "watch", level: "info", message: "prewarm start (home shell)")
+        prewarmNavigation = wv.load(URLRequest(url: Self.startURL))
+        let token = UUID()
+        prewarmTimeoutToken = token
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.prewarmTimeout) { [weak self] in
+            guard let self, self.prewarmTimeoutToken == token, self.prewarmState == .loading else { return }
+            self.prewarmTimeoutToken = nil
+            let elapsed = Int(Date().timeIntervalSince(self.prewarmStartedAt ?? Date()) * 1000)
+            self.diagnostics.appendLog(script: "watch", level: "warn", message: "prewarm timeout in \(elapsed)ms")
+            self.failPrewarm(reason: "timeout")
+        }
+    }
+
+    private func cancelPrewarm(reason: String) {
+        guard prewarmState == .scheduled || prewarmState == .loading else { return }
+        stopPrewarmTimersAndMonitor()
+        prewarmState = .cancelled(reason)
+        diagnostics.appendLog(script: "watch", level: "info", message: "prewarm cancelled (\(reason))")
+    }
+
+    private func skipPrewarm(reason: String) {
+        stopPrewarmTimersAndMonitor()
+        if reason == "disabled" {
+            prewarmState = .disabled
+        } else {
+            prewarmState = .skipped(reason)
+        }
+        diagnostics.appendLog(script: "watch", level: "info", message: "prewarm skipped (\(reason))")
+    }
+
+    private func failPrewarm(reason: String) {
+        guard prewarmState == .loading else { return }
+        stopPrewarmTimersAndMonitor()
+        watchDocumentReady = false
+        watchSpaReady = false
+        prewarmNavigation = nil
+        targetNavigation = nil
+        watchHardLoadPendingCommit = false
+        watchFallbackNavigationPending = false
+        if watchPresentation == .hidden, currentWatchVideoId == nil, let wv = watchWebView {
+            wv.stopLoading()
+            wv.removeFromSuperview()
+            watchWebView = nil
+        }
+        prewarmState = .failed
+        diagnostics.appendLog(script: "watch", level: "warn", message: "prewarm failed (\(reason))")
+    }
+
+    private func finishPrewarmReady(reason: String?, href: String?) {
+        guard prewarmState == .loading else { return }
+        let elapsed = Int(Date().timeIntervalSince(prewarmStartedAt ?? Date()) * 1000)
+        prewarmState = .ready
+        watchDocumentReady = true
+        watchSpaReady = true
+        prewarmViewConsumed = false
+        stopPrewarmTimersAndMonitor()
+        diagnostics.appendLog(script: "watch", level: "info", message: "prewarm ready in \(elapsed)ms")
+        diagnostics.appendLog(script: "watch", level: "debug", message: "SPA ready (router \(reason ?? "-")) \(href ?? "-")")
+    }
+
+    private func stopPrewarmTimersAndMonitor() {
+        prewarmDelayToken = nil
+        prewarmTimeoutToken = nil
+        stopPrewarmMonitor()
+    }
+
+    private func stopPrewarmMonitor() {
+        prewarmMonitorID = nil
+        prewarmPathMonitor?.pathUpdateHandler = nil
+        prewarmPathMonitor?.cancel()
+        prewarmPathMonitor = nil
+    }
+
+    // MARK: Watch navigation coordinator (retained document + reveal gate)
 
     private func cancelPendingWatch() {
         pendingWatch = nil
@@ -444,8 +761,9 @@ final class BrowserController: NSObject {
         watchDocumentReady = false
         watchSpaReady = false
         watchHardLoadPendingCommit = true
+        watchFallbackNavigationPending = false
         diagnostics.appendLog(script: "watch", level: "debug", message: "document load \(request.videoId)")
-        wv.load(URLRequest(url: request.url))
+        targetNavigation = wv.load(URLRequest(url: request.url))
     }
 
     /// The new document is ready; arm the token on the route it already loaded so autoplay and
@@ -527,6 +845,8 @@ final class BrowserController: NSObject {
             watchDocumentReady = false
             watchSpaReady = false
             watchHardLoadPendingCommit = true
+            watchFallbackNavigationPending = true
+            targetNavigation = nil
         case "failed":
             diagnostics.appendLog(script: "watch", level: "warn", message: "readiness probe ended early for \(videoId ?? request.videoId); revealing")
             maybeRevealWatch(force: true)
@@ -536,7 +856,35 @@ final class BrowserController: NSObject {
     }
 
     private func handleWatchShell(state: String, reason: String?, href: String?) {
-        guard state == "ready" else { return }
+        switch state {
+        case "ready":
+            // The 900 ms settle fallback is enough for a directly loaded watch document, but
+            // the prewarmed home shell requires the stronger router-ready signal below.
+            if prewarmState == .loading { return }
+            applyWatchShellReady(reason: reason, href: href)
+        case "router":
+            if prewarmState == .loading, pendingWatch == nil {
+                finishPrewarmReady(reason: reason, href: href)
+                return
+            }
+            if let request = pendingWatch, request.hardLoaded, !request.attached {
+                // Direct hard-loads may use the router signal early as well; the target-id
+                // check on the shell href rejects any stale cancelled-prewarm message.
+                let shellVideoId = href.flatMap { URL(string: $0) }.flatMap { Self.videoId(from: $0) }
+                guard shellVideoId == request.videoId else {
+                    diagnostics.appendLog(script: "watch", level: "debug", message: "ignored stale shell router \(href ?? "-") while waiting for \(request.videoId)")
+                    return
+                }
+                applyWatchShellReady(reason: "router \(reason ?? "-")", href: href)
+            } else if prewarmState == .ready || prewarmState == .loading {
+                // Already handled by finishPrewarmReady/ready settle; nothing more to do.
+            }
+        default:
+            return
+        }
+    }
+
+    private func applyWatchShellReady(reason: String?, href: String?) {
         if let request = pendingWatch, request.hardLoaded, !request.attached {
             // A hard-loaded request is attached only to the document already sitting at its
             // target video. This rejects any late shell message from the document being replaced.
@@ -1030,22 +1378,45 @@ extension BrowserController: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        // A watch document has committed. SPA routes never reach this delegate method, so
-        // reaching here while a request was marked attached means a hard navigation occurred
-        // (including a page-level fallback whose stage message may have been lost on unload).
         if webView === watchWebView {
-            watchHardLoadPendingCommit = false
-            if let request = pendingWatch {
-                request.attached = false
-                request.hardLoaded = true
-                watchDocumentReady = false
-                watchSpaReady = false
+            // A prewarm navigation that commits after it was cancelled/superseded must never
+            // clear the target's pending-commit guard or reset its request.
+            if let prewarmNav = prewarmNavigation, navigation === prewarmNav {
+                if prewarmState == .loading {
+                    watchHardLoadPendingCommit = false
+                } else {
+                    diagnostics.appendLog(script: "watch", level: "debug", message: "ignored stale prewarm commit")
+                }
+                return
             }
+            // Only the stored target navigation clears/resets the current target request.
+            if let targetNav = targetNavigation, navigation === targetNav {
+                watchHardLoadPendingCommit = false
+                watchFallbackNavigationPending = false
+                if let request = pendingWatch {
+                    request.attached = false
+                    request.hardLoaded = true
+                    watchDocumentReady = false
+                    watchSpaReady = false
+                }
+                return
+            }
+            // Page-level SPA fallback does `location.href = ...` itself; `handleWatchStage`
+            // already marked the request hard-loaded, so this commit only lifts the guard.
+            if watchFallbackNavigationPending, pendingWatch != nil {
+                watchFallbackNavigationPending = false
+                watchHardLoadPendingCommit = false
+                return
+            }
+            diagnostics.appendLog(script: "watch", level: "debug", message: "ignored unexpected watch commit")
         }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         diagnostics.notePageFinished(url: webView.url?.absoluteString)
+        if webView === self.webView {
+            schedulePrewarmAttempt()
+        }
         if webView === watchWebView, let url = webView.url,
            url.host?.contains("youtube.com") == true, url.path == "/watch",
            let videoId = Self.videoId(from: url) {
@@ -1053,12 +1424,27 @@ extension BrowserController: WKNavigationDelegate {
         }
     }
 
+    private func handleWatchNavigationFailure(navigation: WKNavigation?, error: Error) {
+        if let prewarmNav = prewarmNavigation, navigation === prewarmNav {
+            if prewarmState == .loading {
+                diagnostics.appendLog(script: "watch", level: "warn", message: "prewarm navigation failed: \(error.localizedDescription)")
+                failPrewarm(reason: "navigation-failed")
+            } else {
+                diagnostics.appendLog(script: "watch", level: "debug", message: "ignored stale prewarm navigation failure")
+            }
+            return
+        }
+        guard pendingWatch != nil else { return }
+        watchHardLoadPendingCommit = false
+        watchFallbackNavigationPending = false
+        maybeRevealWatch(force: true)
+    }
+
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         Log.web.error("navigation failed: \(error.localizedDescription, privacy: .public)")
         diagnostics.appendLog(script: "web", level: "error", message: "navigation failed: \(error.localizedDescription)")
-        if webView === watchWebView, pendingWatch != nil {
-            watchHardLoadPendingCommit = false
-            maybeRevealWatch(force: true)
+        if webView === watchWebView {
+            handleWatchNavigationFailure(navigation: navigation, error: error)
         }
     }
 
@@ -1069,9 +1455,8 @@ extension BrowserController: WKNavigationDelegate {
         if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 { return }
         Log.web.error("provisional navigation failed: \(error.localizedDescription, privacy: .public)")
         diagnostics.appendLog(script: "web", level: "error", message: "load failed: \(error.localizedDescription)")
-        if webView === watchWebView, pendingWatch != nil {
-            watchHardLoadPendingCommit = false
-            maybeRevealWatch(force: true)
+        if webView === watchWebView {
+            handleWatchNavigationFailure(navigation: navigation, error: error)
         }
     }
 }

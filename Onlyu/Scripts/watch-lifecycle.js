@@ -140,6 +140,7 @@
   // ===========================================================================
 
   var spaReady = false;
+  var routerReady = false;
   var lastRouteId = '';
 
   function markSpaReady(reason) {
@@ -147,6 +148,16 @@
     spaReady = true;
     post({ type: 'watchShell', state: 'ready', reason: reason, href: hrefNow() });
     perf('spa-ready', reason);
+  }
+
+  // Stronger readiness signal: YouTube actually fired a router/data event. This is emitted
+  // even when the 900 ms settle fallback already marked spaReady, because the prewarmed home
+  // shell needs proof that its SPA router is usable, not just that 900 ms elapsed.
+  function markRouterReady(reason) {
+    if (routerReady) { return; }
+    routerReady = true;
+    post({ type: 'watchShell', state: 'router', reason: reason, href: hrefNow() });
+    perf('router-ready', reason);
   }
 
   function reportRoute(id) {
@@ -442,9 +453,16 @@
 
   function handleRouteFinish(reason) {
     markSpaReady(reason || 'route-finish');
+    markRouterReady(reason || 'route-finish');
     var id = routeVideoId();
     if (id) { reportRoute(id); }
     if (pending) { onRouteReadyForPending(pending, reason || 'route-finish'); }
+  }
+
+  function handlePageDataUpdated(reason) {
+    markSpaReady(reason || 'page-data');
+    markRouterReady(reason || 'page-data');
+    if (pending) { onRouteReadyForPending(pending, reason || 'page-data'); }
   }
 
   function handleMediaEvent(event) {
@@ -484,8 +502,8 @@
   registerOn(window, 'yt-navigate-start', function () { handleRouteStart('window'); }, true);
   registerOn(document, 'yt-navigate-finish', function () { handleRouteFinish('document'); }, true);
   registerOn(window, 'yt-navigate-finish', function () { handleRouteFinish('window'); }, true);
-  registerOn(document, 'yt-page-data-updated', function () { markSpaReady('page-data'); if (pending) { onRouteReadyForPending(pending, 'page-data'); } }, true);
-  registerOn(window, 'yt-page-data-updated', function () { markSpaReady('page-data'); if (pending) { onRouteReadyForPending(pending, 'page-data'); } }, true);
+  registerOn(document, 'yt-page-data-updated', function () { handlePageDataUpdated('page-data'); }, true);
+  registerOn(window, 'yt-page-data-updated', function () { handlePageDataUpdated('page-data'); }, true);
   registerOn(document, 'play', handleMediaEvent, true);
   registerOn(document, 'playing', handleMediaEvent, true);
   registerOn(document, 'loadeddata', handleMediaEvent, true);
@@ -510,6 +528,7 @@
       return {
         version: VERSION,
         spaReady: spaReady,
+        routerReady: routerReady,
         hidden: hidden,
         routeVideoId: routeVideoId(),
         href: hrefNow(),

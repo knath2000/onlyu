@@ -934,6 +934,11 @@ On the watch role it:
 
 - Reports `{ type: "watchShell", state: "ready", reason, href }` when YouTube's router is usable
   (initial `yt-navigate-finish` / `yt-page-data-updated`, with a 900 ms settle fallback).
+  Also reports `{ type: "watchShell", state: "router", reason, href }` on the first real
+  `yt-navigate-finish` / `yt-page-data-updated` event, emitted even if the settle `ready`
+  signal already fired earlier. Native prewarm readiness requires this `router` signal; direct
+  watch hard-loads keep the `ready` attach/fallback behaviour. `state()` exposes both `spaReady`
+  and `routerReady`.
   Reports route changes as `{ type: "watchRoute", videoId, href }`.
 - Exposes `window.__onlyuWatch.navigate(id, token)` — same-document navigation via a synthetic
   `/watch?v=` anchor; replaying the current id seeks to 0 and calls `playVideo()`. If the URL has
@@ -949,7 +954,7 @@ On the watch role it:
   most 8 `playVideo()` nudges inside a 4.5 s window and stops once playback starts or the video
   has advanced past 0.5 s; a later user pause is never overridden.
 - With `window.__onlyuWatchPerf` (`ONLYU_WATCH_PERF=1` at launch), logs
-  `watch-lifecycle perf <event> …` timestamps to Diagnostics.
+  `watch-lifecycle perf <event> …` timestamps to Diagnostics, including `perf router-ready`.
 - Harness: `node scripts/tests/watch-lifecycle.test.mjs Onlyu/Scripts/watch-lifecycle.js`.
 
 ---
