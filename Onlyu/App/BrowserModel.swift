@@ -36,6 +36,20 @@ final class BrowserModel: ObservableObject {
         browser.webView.reload()
     }
 
+    // MARK: Phase 0 native video spike (diagnostics-only)
+
+    func runNativeVideoSpike(mode: String, videoId: String) {
+        browser.runNativeVideoSpike(mode: mode, videoId: videoId)
+    }
+
+    func stopNativeVideoSpike() {
+        browser.stopNativeVideoSpike()
+    }
+
+    func nativeVideoSpikeVideoId() -> String {
+        browser.nativeVideoSpikeVideoId()
+    }
+
     // MARK: Queue (Phase 5)
 
     private func handleQueueAdd(_ command: QueueCommand) {

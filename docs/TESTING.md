@@ -119,7 +119,7 @@ Sleep timer rows 5.14–5.16 are implemented in the Phase 5 follow-up; the queue
 
 ## 8. Miniplayer & top-controls portal — Stage 2 dual-webview (v0.9.9, build 32) — ✅ confirmed on device
 
-Use a normal long-form video (not a Short, not made-for-kids). The build 27 top-controls portal checks remain valid inside the watch web view. **The full Stage 2 flow was confirmed working on the phone by the user on 2026-12-20 (build 32).** `fullscreen.js` v0.2.7 (controls auto-hide, rows 8.0–8.0c) was installed on the phone and accepted by the user on 2026-12-20. **The YouTube-app-style card and play/pause glyph fix (`miniplayer.js` v0.7.0 + v0.7.1, rows 8.3–8.5) were installed and confirmed working by the user on 2026-12-20.** **The paused-video chevron entry and in-card resume (`miniplayer.js` v0.7.2, row 8.4a) were installed and confirmed working by the user on 2026-12-20 (user: "Awesome job that worked great"); the ended/cued refusal in row 8.4b is covered by harness §3 but has not been separately confirmed on device.**
+Use a normal long-form video (not a Short, not made-for-kids). The build 27 top-controls portal checks remain valid inside the watch web view. **The full Stage 2 flow was confirmed working on the phone by the user on 2026-12-20 (build 32).** `fullscreen.js` v0.2.7 (controls auto-hide, rows 8.0–8.0c) was installed on the phone and accepted by the user on 2026-12-20. **The YouTube-app-style card and play/pause glyph fix (`miniplayer.js` v0.7.0 + v0.7.1, rows 8.3–8.5) were installed and confirmed working by the user on 2026-12-20.** **The paused-video chevron entry and in-card resume (`miniplayer.js` v0.7.2, row 8.4a) were installed and confirmed working by the user on 2026-12-20 (user: "Awesome job that worked great"); the ended/cued refusal in row 8.4b is covered by harness §3 but has not been separately confirmed on device.** **Watch-page scroll-away (`miniplayer.js` v0.7.3 + v0.7.5, row 8.9b) was installed and confirmed working by the user on 2026-12-21 (user: "Awesome job that worked"): the player and the "All / From channel / Related / For you" chips row both scroll out of view with the page; v0.7.4 was a wrong-selector attempt (inner chip-bar) superseded by v0.7.5.**
 
 | # | Step | Expected |
 | --- | --- | --- |
@@ -140,8 +140,9 @@ Use a normal long-form video (not a Short, not made-for-kids). The build 27 top-
 | 8.7 | While in full-screen watch, tap YouTube's back arrow (or swipe from the left screen edge) | `watch back → watchExit` / `dismissed (watch-back|edge-back)`; the watch web view is dismissed and home is still exactly as left (no reload, same scroll) |
 | 8.8 | In full-screen watch, tap a related video | It plays inside the same watch web view (`/watch?v=…`); minimizing from it still works as in 8.3 |
 | 8.9 | Swipe down on the video, on comments, and on the feed | Nothing minimises; scrolling and double-tap seek behave as before |
+| 8.9b | In full-screen watch with a video playing, scroll down through the title, description, "All / From channel / Related / For you" chips row and comments, then back up | The player (with its chevron/top controls) and the chips row move up and out of view with the page instead of staying pinned at the top; comments can be read at the top of the screen; scrolling back up restores them; playback continues throughout. Shorts stay pinned, and the miniplayer card stays pinned bottom-right after entering via the chevron and when expanded again |
 | 8.10 | With the card open: rotate, background the app for 30 s, enter PiP if possible | Card re-anchors (frame recalculated on layout), audio continues, no crash |
-| 8.11 | Diagnostics | `miniplayer v0.7.2`, `watch-router v0.1.0`, `fullscreen v0.2.7` installed (install counts double because both web views inject the scripts); logs include `browse tap → openWatch …`, `open … (browse-tap)`, `miniplayer card frame WxH`, `expanded watch view (miniplayer-expand)`, `dismissed (… )`; top-control portal logs as in 8.0–8.1 |
+| 8.11 | Diagnostics | `miniplayer v0.7.5`, `watch-router v0.1.0`, `fullscreen v0.2.7` installed (install counts double because both web views inject the scripts); logs include `browse tap → openWatch …`, `open … (browse-tap)`, `miniplayer card frame WxH`, `expanded watch view (miniplayer-expand)`, `dismissed (… )`; top-control portal logs as in 8.0–8.1 |
 
 **Historical (v0.9.5–v0.9.8, superseded):** single-webview attempts to navigate back to home on
 minimize are documented in PLAN.md "Why not single-webview" — they failed because YouTube's SPA
@@ -179,6 +180,38 @@ This confirms the build 36 failure (native `playerT` frozen at 2.75 for the whol
 | 10.2 | Force a rejected/mismatched handoff or remove the ack | Page logs `handoff rejected by native reason=…` or `handoff ack timeout …`, then `handoff rollback (…) -> restoring web video`; video resumes unmuted and `__onlyuHandoff.active()` is false |
 | 10.3 | Lock during AVPlayer preparation with a real candidate | `handoffStart queued until native player ready` → `handoff accepted by native` → handoff starts; if it aborts, `handoffReturn` restores playback |
 | 10.4 | Return to the foreground during an unreturned yield | Page logs `enter foreground with unreturned yield` and restores mute + playback; no stuck paused/muted player |
+
+## 11. Native AVPlayer video player — Phase 0 spike (2026-12-21) — ❌ NO-GO, DORMANT
+
+**Status 2026-12-21: NO-GO, dormant.** Phase 0/0.1/0.2 results: Test L/L2 native mechanics + overlay passed; page response is SABR-only for adaptive formats; the only direct muxed URL is itag 18 (360p, `n=1`) returns HTTP 403 with cookies and from page JS; 11/11 alternate clients rejected (`LOGIN_REQUIRED`/400/403/UNPLAYABLE). The diagnostics section and `native-video.js` injection are hidden unless Onlyu is launched with `ONLYU_NATIVE_VIDEO_SPIKE=1`. The checklist below is kept for reference only.
+
+To re-enable the dormant spike: launch with `ONLYU_NATIVE_VIDEO_SPIKE=1` (e.g. `ONLYU_NATIVE_VIDEO_SPIKE=1 scripts/run-device.sh` or the Xcode scheme environment), then open a video and use three-finger double-tap Diagnostics.
+
+Open a normal video in the watch view, then open Diagnostics (three-finger double tap) and use the
+**Native video spike (Phase 0)** section. Close the sheet to watch native playback; reopen
+Diagnostics to stop it. Results appear in Recent logs and Copy diagnostics.
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 11.1 | Run **Probe formats** on a normal video | Status changes to `probe done`; logs show one `alt client=<name> status=… serverAbr=… audio=… videoAvc=… muxed=…` line per client with format summaries, then `probe client=… http=206/200` and a `WIN` line for the chosen muxed/video/audio formats |
+| 11.2 | Run **Test A: muxed MP4** and close the sheet | Native video appears in the exact player rect with audio; the web `<video>` pixels are hidden; diagnostics logs `overlay mount`, `rect …`, `build muxed item`, `item status=ready`, `play called`, `tcs=playing`, then `tick` lines every ~1 s with advancing `t`, `observed` bitrate and `dropped` frames |
+| 11.3 | Tap **Stop native / restore web** (reopen diagnostics) | Logs `spike stop`, `overlay exit restoreWeb=1`, `overlay unmount`; the normal YouTube web player is visible again, unmuted and playing where it was before the spike (or paused if it was paused) |
+| 11.4 | Run **Test B: H.264 video + AAC audio (composition)**, close the sheet | Logs `build adaptive composition …`, `item status=ready`, `play called`, `tcs=playing`, ticking `t` and audio + video visible; seek/rotation/overlay check while running if possible |
+| 11.5 | Run **Run A then B (15s each)** | A plays ~15s then `result advanced=1`; B starts and plays ~15s then `both-done`; sheet shows status transitions; no double audio |
+| 11.6 | While native overlay is active, lock the screen / background | `native-audio.js` logs `hook LEAVE skipped: native video overlay active` (audio handoff stands down); no second AVPlayer unmutes; native playback behavior is recorded for the Phase 0 report |
+| 11.7 | A video with no direct URL / SABR-only / live stream | Logs `muxed: no playable…`, `adaptive: no playable…`, or client `FAILED` lines; spike stops cleanly and restores the web player with no stuck paused/muted video |
+| 11.8 | Diagnostics scripts | `native-video v0.1.0-spike` (and `native-audio v0.2.3-spike`) installed in the watch view; `native-video` logs appear in Recent logs |
+
+| 11.9 | Run **Probe formats** again after Phase 0.1 | Logs include `cookie check total=… relevant=… headerBytes=… domains=… pageLoggedIn=… sessionIndex=…`, `nvideo: page formats …` / `page response … serverAbr=… audioMp4=… videoAvc=… muxed=…`, plus `alt client=WEB` (using the page's own `INNERTUBE_CONTEXT`), `MWEB`, `TVHTML5_SIMPLY_EMBEDDED_PLAYER`, `ANDROID_TESTSUITE` lines |
+| 11.10 | Run **Test L: local clip (muxed MP4)** and close the sheet | A 15 s colour-bar clip with a 440 Hz tone plays visibly in the player rect through the transparent watch web view; logs show `local test start … mux=1 videoOnly=1 audioOnly=1`, `local muxed item built`, `item status=ready`, `tcs=playing`, ticking `t`; after 15 s `local-done` restores the web player |
+| 11.11 | Run **Test L2: local clip (video+audio composition)** | Logs `composition built local bundled video+audio`, `item status=ready`, `tcs=playing`, visible video + audio, then `local-done` restores web |
+| 11.12 | While Test L is playing, tap/pause/scroll in the watch view | The native layer remains aligned in the rect; web video stays hidden while active; stop/restore returns to YouTube's web player |
+
+| 11.13 | Run **Probe formats** after Phase 0.2 | Logs show `page direct url client=PAGE itag=18 … keys=[…]` (query parameter names only), `page fetch probe trigger/started id=…`, then `page fetch probe result id=… ok=0/1 http=… host=… keys=[…] bytes=… contentType=…`; native probe lines show `probe client=PAGE itag=18 … mode=headers http=… cookie=1 keys=[…]` (previously cookie=0) |
+| 11.14 | Compare `page fetch probe result` vs native `probe client=PAGE … mode=headers` for itag 18 | Both should show the same HTTP status if headers/cookie are the issue; if page fetch is 206 but native is 403, the page's browser fetch context/headers differ; if both 403, the URL needs nsig/PoToken and direct playback is blocked |
+
+**Phase 0 go/no-go (fill after device run):** record whether Test A and/or Test B played, seeked,
+locked, achieved acceptable quality/throughput, and whether the overlay/touch surface worked.
 
 ## 7. Smoke test for the weekly re-sign
 

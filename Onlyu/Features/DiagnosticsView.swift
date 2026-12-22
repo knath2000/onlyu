@@ -7,9 +7,14 @@ import UIKit
 struct DiagnosticsView: View {
     @ObservedObject var store: DiagnosticsStore
     let onReload: () -> Void
+    let onNativeVideoSpike: (String, String) -> Void
+    let onNativeVideoSpikeStop: () -> Void
+    let currentVideoId: () -> String
 
     @Environment(\.dismiss) private var dismiss
     @State private var didCopy = false
+    @State private var spikeVideoId = ""
+    @State private var didPrefillSpikeVideoId = false
 
     var body: some View {
         NavigationStack {
@@ -17,12 +22,22 @@ struct DiagnosticsView: View {
                 appSection
                 scriptsSection
                 if !store.stats.isEmpty { statsSection }
+                if NativeVideoSpikeFeature.isEnabled {
+                    nativeVideoSpikeSection
+                }
                 navigationSection
                 logsSection
             }
             .listStyle(.insetGrouped)
             .navigationTitle("Diagnostics")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                if !didPrefillSpikeVideoId {
+                    didPrefillSpikeVideoId = true
+                    let current = currentVideoId()
+                    if !current.isEmpty { spikeVideoId = current }
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Close") { dismiss() }
@@ -92,6 +107,55 @@ struct DiagnosticsView: View {
         }
     }
 
+    private var nativeVideoSpikeSection: some View {
+        Section {
+            HStack {
+                Text("Status").font(.callout)
+                Spacer()
+                Text(store.nativeVideoStatus)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(Color.secondary)
+                    .multilineTextAlignment(.trailing)
+            }
+            HStack {
+                TextField("Video id", text: $spikeVideoId)
+                    .font(.callout.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Use current") {
+                    spikeVideoId = currentVideoId()
+                }
+                .font(.caption)
+                .buttonStyle(.borderless)
+            }
+            Button("Probe formats (log only)") {
+                onNativeVideoSpike("probe", spikeVideoId)
+            }
+            Button("Test A: muxed MP4 (direct AVPlayer)") {
+                onNativeVideoSpike("muxed", spikeVideoId)
+            }
+            Button("Test B: H.264 video + AAC audio (composition)") {
+                onNativeVideoSpike("adaptive", spikeVideoId)
+            }
+            Button("Run A then B (15s each)") {
+                onNativeVideoSpike("both", spikeVideoId)
+            }
+            Button("Test L: local clip (muxed MP4, 15s)") {
+                onNativeVideoSpike("local-muxed", spikeVideoId)
+            }
+            Button("Test L2: local clip (video+audio composition, 15s)") {
+                onNativeVideoSpike("local-composition", spikeVideoId)
+            }
+            Button("Stop native / restore web", role: .destructive) {
+                onNativeVideoSpikeStop()
+            }
+        } header: {
+            Text("Native video spike (Phase 0)")
+        } footer: {
+            Text("Open a video first, then run here. Test L/L2 use the bundled synthetic clip (no YouTube extraction) to validate the native layer. Close this sheet to watch; reopen with the three-finger double tap to stop. Results are in Recent logs / Copy diagnostics.")
+        }
+    }
+
     private var navigationSection: some View {
         Section("Navigation") {
             VStack(alignment: .leading, spacing: 2) {
@@ -144,6 +208,12 @@ struct DiagnosticsView: View {
 }
 
 #Preview {
-    DiagnosticsView(store: DiagnosticsStore(), onReload: {})
-        .preferredColorScheme(.dark)
+    DiagnosticsView(
+        store: DiagnosticsStore(),
+        onReload: {},
+        onNativeVideoSpike: { _, _ in },
+        onNativeVideoSpikeStop: {},
+        currentVideoId: { "" }
+    )
+    .preferredColorScheme(.dark)
 }

@@ -31,9 +31,15 @@ struct ContentView: View {
                 .preferredColorScheme(.dark)
             }
             .sheet(isPresented: $model.isDiagnosticsPresented) {
-                DiagnosticsView(store: model.diagnostics) {
-                    model.reload()
-                }
+                DiagnosticsView(
+                    store: model.diagnostics,
+                    onReload: { model.reload() },
+                    onNativeVideoSpike: { mode, videoId in
+                        model.runNativeVideoSpike(mode: mode, videoId: videoId)
+                    },
+                    onNativeVideoSpikeStop: { model.stopNativeVideoSpike() },
+                    currentVideoId: { model.nativeVideoSpikeVideoId() }
+                )
                 .preferredColorScheme(.dark)
             }
     }

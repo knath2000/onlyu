@@ -113,3 +113,9 @@ These confirm the split: the **web-native wrapper** gets ad-free playback, sign-
 - Stack Overflow: "WKwebview does not allow video being played in the background" (id 79585537); WebKit bug 198277 (background audio for web apps)
 - GitHub: `Arthurdotself/Youtube-no-ads`, `SysAdminDoc/YoutubeAdblock`, `milika/SmartTubeIOS`, `yattee/yattee`, `biolend83/tubehaus`
 - yt-dlp community docs on player clients, PoToken and SABR
+
+---
+
+## 8. Post-implementation confirmation (2026-12-21)
+
+Phase 0 of the hybrid native `AVPlayer` experiment confirmed this conclusion on the device: the native player/composition/overlay mechanics work with a bundled clip, but YouTube's own page response was SABR-only for adaptive formats (no direct URLs), the only direct muxed URL (itag 18, 360p) returned HTTP 403 even from inside the page with cookies, and all 11 alternate InnerTube clients returned `LOGIN_REQUIRED` / HTTP 400 / 403 / UNPLAYABLE despite a signed-in session. Native AVPlayer video extraction is therefore recorded as **no-go**; the web player remains the primary engine and the spike code is dormant behind `ONLYU_NATIVE_VIDEO_SPIKE=1`. See `docs/PLAN.md` Phase 0 results.

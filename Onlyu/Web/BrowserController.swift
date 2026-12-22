@@ -44,6 +44,7 @@ final class BrowserController: NSObject {
     private let scriptLoader = ScriptLoader()
     private var backgroundKeeper: BackgroundPlaybackKeeper!
     private var nativeAudioHandoff: NativeAudioHandoff!
+    private var nativeVideoSpike: NativeVideoSpike!
 
     init(diagnostics: DiagnosticsStore) {
         self.diagnostics = diagnostics
@@ -62,6 +63,13 @@ final class BrowserController: NSObject {
             diagnostics: diagnostics,
             nativeHandoff: nativeAudioHandoff
         )
+        nativeVideoSpike = NativeVideoSpike(
+            webViewProvider: { [weak self] in self?.watchWebView },
+            diagnostics: diagnostics
+        )
+        nativeVideoSpike.onOverlayChange = { [weak self] active in
+            self?.nativeVideoOverlayChanged(active)
+        }
 
         let controller = configuration.userContentController
         controller.add(WeakScriptMessageHandler(self), name: WebViewConfigurationBuilder.bridgeName)
@@ -162,6 +170,7 @@ final class BrowserController: NSObject {
     /// the untouched browse web view. If the same video is already minimized, expands instead.
     func openWatch(videoId: String, href: String? = nil, source: String = "browse") {
         guard Self.isValidVideoId(videoId) else { return }
+        nativeVideoSpike?.stop(restoreWeb: false, log: "open-watch")
         if currentWatchVideoId == videoId, watchPresentation == .miniplayer {
             expandWatch(source: "reopen-\(source)")
             return
@@ -351,6 +360,7 @@ final class BrowserController: NSObject {
     /// Dismisses the watch web view and reveals the untouched browse web view underneath.
     func dismissWatch(source: String) {
         guard let wv = watchWebView else { return }
+        nativeVideoSpike?.stop(restoreWeb: false, log: "watch-closed")
         watchPresentation = .hidden
         nativeAudioHandoff?.stop()
         wv.evaluateJavaScript("(function(){try{var p=document.getElementById('movie_player'); if(p&&p.pauseVideo)p.pauseVideo(); var v=document.querySelector('video'); if(v)v.pause();}catch(e){}})()", completionHandler: nil)
@@ -373,6 +383,177 @@ final class BrowserController: NSObject {
         case .hidden:
             break
         }
+        nativeVideoSpike?.refreshOverlayRect()
+    }
+
+    // MARK: Phase 0 native AVPlayer video spike (hybrid overlay)
+
+    /// Makes the watch web view transparent over the native player surface while the spike
+    /// runs, and restores the opaque black watch view on stop/fallback.
+    private func nativeVideoOverlayChanged(_ active: Bool) {
+        guard let wv = watchWebView else { return }
+        let surface = nativeVideoSpike.surfaceView
+        if active {
+            if surface.superview !== rootView {
+                rootView.insertSubview(surface, belowSubview: wv)
+            }
+            surface.isHidden = false
+            wv.isOpaque = false
+            wv.backgroundColor = .clear
+            wv.scrollView.isOpaque = false
+            wv.scrollView.backgroundColor = .clear
+            wv.layer.backgroundColor = UIColor.clear.cgColor
+            diagnostics.appendLog(script: "native-video", level: "info", message: "overlay mount: watch view transparent, surface below watch view")
+        } else {
+            surface.isHidden = true
+            surface.removeFromSuperview()
+            wv.isOpaque = true
+            wv.backgroundColor = .black
+            wv.scrollView.isOpaque = true
+            wv.scrollView.backgroundColor = .black
+            wv.layer.backgroundColor = UIColor.black.cgColor
+            diagnostics.appendLog(script: "native-video", level: "info", message: "overlay unmount: watch view restored opaque")
+        }
+    }
+
+    private func handleNativeVideoMessage(_ message: NativeVideoMessage) {
+        if message.action == "urlProbe" {
+            let url = message.url.flatMap { URL(string: $0) }
+            let keys = Self.queryKeys(url)
+            let host = url?.host ?? "-"
+            let http = message.http ?? 0
+            let ok = message.ok == true
+            diagnostics.appendLog(
+                script: "native-video",
+                level: ok ? "info" : "warn",
+                message: "page fetch probe result id=\(message.probeId ?? "-") ok=\(ok ? 1 : 0) http=\(http) " +
+                    "status=\(message.statusText?.isEmpty == false ? message.statusText! : "-") " +
+                    "host=\(host) keys=[\(keys)] bytes=\(message.bytes ?? 0) " +
+                    "contentType=\(String((message.contentType ?? "-").prefix(36))) " +
+                    "contentRange=\(String((message.contentRange ?? "-").prefix(36)))" +
+                    ((message.error?.isEmpty == false) ? " error=\(message.error!)" : "")
+            )
+            return
+        }
+        guard message.action == "rect" else { return }
+        guard let wv = watchWebView else { return }
+        let viewportW = message.viewportWidth ?? Double(wv.bounds.width)
+        let viewportH = message.viewportHeight ?? Double(wv.bounds.height)
+        let scaleX = viewportW > 1 ? wv.bounds.width / CGFloat(viewportW) : 1
+        let scaleY = viewportH > 1 ? wv.bounds.height / CGFloat(viewportH) : 1
+        let x = wv.frame.minX + CGFloat(message.x ?? 0) * scaleX
+        let y = wv.frame.minY + CGFloat(message.y ?? 0) * scaleY
+        let width = CGFloat(message.width ?? 0) * scaleX
+        let height = CGFloat(message.height ?? 0) * scaleY
+        guard message.found == true, width > 1, height > 1 else {
+            diagnostics.appendLog(script: "native-video", level: "warn",
+                                  message: "rect not found video=\(message.videoId ?? "-") viewport=\(Int(viewportW))x\(Int(viewportH))")
+            return
+        }
+        let frame = CGRect(x: x, y: y, width: width, height: height)
+        nativeVideoSpike.surfaceView.frame = frame
+        nativeVideoSpike.surfaceView.isHidden = false
+        diagnostics.appendLog(script: "native-video", level: "info",
+                              message: "rect video=\(message.videoId ?? "-") css=\(Int(message.width ?? 0))x\(Int(message.height ?? 0)) " +
+                                  "at(\(Int(message.x ?? 0)),\(Int(message.y ?? 0))) -> root=\(Int(x)),\(Int(y)),\(Int(width)),\(Int(height)) " +
+                                  "viewport=\(Int(viewportW))x\(Int(viewportH)) dpr=\(String(format: "%.1f", message.dpr ?? 1))")
+    }
+
+    func nativeVideoSpikeVideoId() -> String {
+        currentWatchVideoId ?? ""
+    }
+
+    func runNativeVideoSpike(mode: String, videoId: String) {
+        guard NativeVideoSpikeFeature.isEnabled else {
+            diagnostics.setNativeVideoStatus("dormant (Phase 0 no-go; launch with ONLYU_NATIVE_VIDEO_SPIKE=1)")
+            diagnostics.appendLog(script: "native-video", level: "warn",
+                                  message: "spike is dormant after Phase 0 no-go (ONLYU_NATIVE_VIDEO_SPIKE=1 enables it)")
+            return
+        }
+        let trim = videoId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let testMode = NativeVideoSpike.TestMode(rawValue: mode) else {
+            diagnostics.setNativeVideoStatus("error: unknown mode \(mode)")
+            return
+        }
+        guard let wv = watchWebView else {
+            diagnostics.setNativeVideoStatus("error: open a video first")
+            diagnostics.appendLog(script: "native-video", level: "warn",
+                                  message: "spike refused: no watch page — open a video before running")
+            return
+        }
+        // Local synthetic clip tests do not resolve YouTube streams, so they only need the
+        // watch page as an overlay host (no valid video id required).
+        if testMode == .localMuxed || testMode == .localComposition {
+            let id = trim.isEmpty ? (currentWatchVideoId ?? "local") : trim
+            let context = NativeVideoSpike.Context(
+                videoId: id, apiKey: "", clientVersion: "", visitorData: "", hl: "", gl: "", userAgent: ""
+            )
+            nativeVideoSpike.start(mode: testMode, videoId: id, context: context)
+            return
+        }
+        guard Self.isValidVideoId(trim) else {
+            diagnostics.setNativeVideoStatus("error: invalid video id")
+            diagnostics.appendLog(script: "native-video", level: "warn", message: "spike refused: invalid video id \"\(trim)\"")
+            return
+        }
+        let script = "(function(){try{var n=window.__onlyuNativeVideo;if(!n||!n.context)return '';return JSON.stringify(n.context());}catch(e){return '';}})()"
+        wv.evaluateJavaScript(script) { [weak self] result, error in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let error {
+                    self.diagnostics.setNativeVideoStatus("error: page context failed")
+                    self.diagnostics.appendLog(script: "native-video", level: "warn",
+                                               message: "spike context failed: \(error.localizedDescription)")
+                    return
+                }
+                let jsonText = result as? String ?? ""
+                guard let data = jsonText.data(using: .utf8),
+                      let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                    self.diagnostics.setNativeVideoStatus("error: native-video.js not ready")
+                    self.diagnostics.appendLog(script: "native-video", level: "warn",
+                                               message: "spike refused: window.__onlyuNativeVideo.context() returned empty (page still loading?)")
+                    return
+                }
+                let context = NativeVideoSpike.Context(
+                    videoId: dict["videoId"] as? String ?? "",
+                    apiKey: dict["apiKey"] as? String ?? "",
+                    clientVersion: dict["clientVersion"] as? String ?? "",
+                    visitorData: dict["visitorData"] as? String ?? "",
+                    hl: dict["hl"] as? String ?? "",
+                    gl: dict["gl"] as? String ?? "",
+                    userAgent: dict["userAgent"] as? String ?? "",
+                    loggedIn: Self.describeJSONScalar(dict["loggedIn"]),
+                    sessionIndex: Self.describeJSONScalar(dict["sessionIndex"]),
+                    pageContext: dict["pageContext"] as? [String: Any],
+                    pageFormats: dict["pageFormats"] as? [String: Any]
+                )
+                if let pageId = dict["videoId"] as? String, !pageId.isEmpty,
+                   !trim.isEmpty, pageId != trim {
+                    self.diagnostics.appendLog(script: "native-video", level: "warn",
+                                               message: "spike requested video=\(trim) but page video=\(pageId) (overlay will use page rect)")
+                }
+                self.nativeVideoSpike.start(mode: testMode, videoId: trim, context: context)
+            }
+        }
+    }
+
+    func stopNativeVideoSpike() {
+        nativeVideoSpike?.stop(restoreWeb: true, log: "ui-stop")
+    }
+
+    private static func queryKeys(_ url: URL?) -> String {
+        guard let url,
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let items = components.queryItems, !items.isEmpty else { return "-" }
+        return items.map(\.name).sorted().joined(separator: ",")
+    }
+
+    private static func describeJSONScalar(_ value: Any?) -> String {
+        guard let value else { return "-" }
+        if let flag = value as? Bool { return flag ? "true" : "false" }
+        if let number = value as? NSNumber { return number.stringValue }
+        if let text = value as? String, !text.isEmpty { return text }
+        return "-"
     }
 
     // MARK: Hidden diagnostics gesture (three-finger double tap)
@@ -525,6 +706,8 @@ extension BrowserController: WKScriptMessageHandler {
             if fromWatch || watchWebView == nil { onPlayerEvent?(event) }
         case let .nativeAudio(message):
             if fromWatch { nativeAudioHandoff?.handle(message) }
+        case let .nativeVideo(message):
+            if fromWatch { handleNativeVideoMessage(message) }
         default:
             break
         }

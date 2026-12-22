@@ -1,7 +1,7 @@
 # Onlyu — Implementation Plan
 
 Status: **Phases 0–2 done on device** (Phase 1 v0.2.0; Phase 2 v0.3.1 ad blocking, header fix, confirmed working by the user). **Phase 3 implemented (v0.4.0; v0.4.1–v0.4.3 fixes after device tests)** — header "Open App" pill hidden (v0.4.1, confirmed fixed). Background auto-resume: v0.4.2 logs showed the lock sequence on device — the system pause event fires ~41 ms BEFORE `willResignActive` reaches JS, and a stale cycle opened earlier by a swallowed `blur` had already expired, so `leaveForeground()` opened a fresh cycle and snapshotted "not playing" (the 150 ms tolerance only ran in the other branch). v0.4.3 (`background.js` v0.4.1): `leaveForeground()` always opens a fresh cycle at `willResignActive`, with a 1 s pre-pause tolerance (a pause up to 1 s before leaving counts as the system transition pause). Harnesses green, v0.4.3 (8) fixed auto-resume (user-confirmed); v0.4.4 (9) fixes pause-on-return auto-resuming. Verification pending. Next: verify Phase 3 on device, then Phase 4. **v0.7.0 (build 21): high-resolution playback stutter fix** — native hardware-decode requirement for VP9/AV1 plus `codec-guard.js` fallback, and injected-script hot-path throttling; harnesses green, installed on the iPhone, device verification pending. **v0.8.0 (build 22): >1080p restored and confirmed smooth on device** — the v0.7.0 VP9 requirement was reverted (WebKit hardware-decodes VP9 on iOS since iOS 26.2's public supplemental-decoder opt-in), `codec-guard.js` v0.2.0 only keeps software 10-bit VP9 out, and AV1 stays hardware-only. See "Playback smoothness & scripting overhead" below and ARCHITECTURE §3.
-Last updated: 2026-12-20 (v0.9.9 Stage 2 dual-webview miniplayer confirmed on device; `fullscreen.js` v0.2.7 playback-controls auto-hide accepted by the user; `miniplayer.js` v0.7.0 YouTube-app-style card — video + two big translucent pause/close circles only, all watch chrome hidden, 18pt opaque rounded card — and v0.7.1 play/pause glyph fix (tracked card video/player, state-derived glyph, document-capture media listeners) both **confirmed working on device** by the user; `miniplayer.js` v0.7.2 chevron on paused videos + in-card Play resume **confirmed working on device** by the user; ended/cued refusal covered by harness §3).
+Last updated: 2026-12-21 (`miniplayer.js` v0.7.3–v0.7.5 watch player + watch-next chips row now scroll away with the page in the full-screen watch view, **confirmed on device**; Phase 0 native video spike recorded no-go and left dormant; 2026-12-20: v0.9.9 Stage 2 dual-webview miniplayer confirmed on device; `fullscreen.js` v0.2.7 playback-controls auto-hide accepted by the user; `miniplayer.js` v0.7.0 YouTube-app-style card — video + two big translucent pause/close circles only, all watch chrome hidden, 18pt opaque rounded card — and v0.7.1 play/pause glyph fix (tracked card video/player, state-derived glyph, document-capture media listeners) both **confirmed working on device** by the user; `miniplayer.js` v0.7.2 chevron on paused videos + in-card Play resume **confirmed working on device** by the user; ended/cued refusal covered by harness §3).
 
 ## 1. Goal
 
@@ -232,6 +232,7 @@ How the reference apps do it:
   player a body-level `#player-container-id.sticky-player`.
 
 Implemented (single web view, chrome-only entry point as of v0.9.2):
+- [x] `miniplayer.js` v0.7.3–v0.7.5: **watch page scrolls like a document — ✅ confirmed working on device 2026-12-21** (user: "Awesome job that worked"). v0.7.3 restores YouTube's base in-flow geometry for the body-level `#player-container-id.sticky-player` (`position: absolute; top: 48px; height: auto`, inline scroll-time `top/height/transform` neutralised, `header-in-player` → `top: 0`), so the player and its top-controls portal/chevron scroll under the header and out of view while playback continues. v0.7.4 tried to unpin the separate “All / From channel / Related / For you” chips row but targeted the inner `ytm-chip-cloud-renderer.chip-bar`, which never carries the pinned classes, and had no effect (user screenshot showed the row still pinned). v0.7.5 targets the real outer `ytm-related-chip-cloud-renderer` from YouTube's mobile bundle/stylesheet, forces it `position: static; height: auto; opacity: 1; pointer-events: auto; transform: none; z-index: auto`, and neutralises `.related-chips-slot-wrapper` / `.slot-open` `translateY(-48px)`, making the row an always-visible in-flow row at the top of the related section that scrolls with the page. Both rules are scoped `html:not(.onlyu-miniplayer) body:not(.page-shorts)` so the card and Shorts keep their pinning. No native changes. Harness `miniplayer.test.mjs` §12b; manual check TESTING 8.9b.
 - [x] `miniplayer.js` v0.7.2: **chevron works on paused videos** — replaced the "must be playing" entry gate with `canEnterMiniplayer()` (allows playing/paused/buffering, refuses ended/cued/unstarted with `not-playable`). Entry never calls `play()`/`pause()`, so the paused frame stays paused and the card renders its Play glyph from the real `<video>` state; the existing card button resumes via `player.playVideo()` / `video.play()`. No native changes. Harness §3 + §3b added; installed and **confirmed working on device 2026-12-20** (user: "Awesome job that worked great"; TESTING 8.4a confirmed; 8.4b ended/cued refusal covered by harness §3).
 - [x] `miniplayer.js` v0.7.0 + v0.7.1 + `BrowserController` card chrome: **YouTube-app-style card — video + two big buttons** — mirrors the YouTube app miniplayer: solid opaque black 16:9 card with 18pt continuous corners; all watch-page chrome hidden in card mode (`#player-control-overlay`, `.player-controls-content`, the Onlyu top-controls portal, `.ytp-miniplayer-ui`, sibling overlays) including over `fullscreen.js`'s `:has()`/portal rules; two 33vh translucent dark circle buttons (pause/play top-left, close top-right, large white glyphs) in a fixed body-level layer above the player. Learned: (1) the old card-mode hide rule also matched `.onlyu-miniplayer-controls`, so the buttons never showed; (2) desktop `.ytp-*` selectors do not hide the mobile watch chrome; (3) the card is only reliably driven by its tracked `state.cardPlayer`/`state.cardVideo` — `getMainPlayer()` selectors (e.g. `sticky-player`) can stop matching; (4) the `<video>` element is authoritative for the play/pause glyph and document-level capture media listeners survive video replacement. Harness §12b–e added; **confirmed working on device 2026-12-20** (user: "Awesome job!").
 - [x] v0.9.9 (build 32) + `miniplayer.js` v0.6.1: **card-tap expand fix** — removed the `.onlyu-miniplayer-tap` overlay (below YouTube's overlay touch surface); replaced with a window-capture tap detector that expands on card-body taps only and leaves autoplay/CC/gear/pause/play/close/menu taps untouched. Harness updated; installed and **confirmed working on device 2026-12-20**
@@ -260,6 +261,7 @@ Implemented (single web view, chrome-only entry point as of v0.9.2):
 (10) Role bootstrap (`window.__onlyuRole` at document start) lets the same injected scripts behave differently in the browse and watch web views; scripts now install twice (once per web view), and diagnostics show combined install counts.
 (11) Watch page back: direct-loaded `/watch` has no useful history, so watch-router.js swallows Back/Home controls and posts `watchExit`; native also adds a left-edge pan and cancels history back/forward leaving `/watch`. Confirmed working on device (build 32).
 (12) Playback-controls visibility must have a single owner (`fullscreen.js` v0.2.7). Forcing `.player-controls-content` visible to keep the portal alive inadvertently kept YouTube's pause / play / skip controls on screen forever, and a separate portal show/hide rule meant a video tap hid the top row while the playback chrome stayed up. Hide/show YouTube's overlay content and the portal from one root attribute; tap-to-show belongs on release so a scroll/swipe that starts on the video does not flash the controls; keep the controls up while paused; suspend auto-hide while a control is held or a menu is open.
+(13) Unpinning YouTube's watch-page chrome is two independent fixes (v0.7.3 → v0.7.5, confirmed on device 2026-12-21). The **player** is a body-level `#player-container-id.sticky-player` held by YouTube's always-on `.player-container.sticky-player { position: fixed; top: 48px }`; YouTube's base `.player-container` is `position: absolute; top: 48px` and `ytm-watch` already reserves the space, so forcing absolute/in-flow with `!important` overrides on inline `top/height/transform` makes it scroll away without a gap. The **chips row** is a different mechanism: the outer `ytm-related-chip-cloud-renderer` (not the inner `ytm-chip-cloud-renderer.chip-bar`) is `position: sticky; height: 0; opacity: 0` and gets `chips-fixed-positioning` + `chips-visible` plus a `.related-chips-slot-wrapper.slot-open` `translateY(-48px)`; making the outer node static, `height: auto`, visible and neutralising both transforms puts the row in normal flow. v0.7.4 failed silently because it targeted the inner chip-bar, which never receives those classes — verify the node that actually carries the classes against the live YouTube DOM/stylesheet, and have the harness assert the real selector. Both rules must be scoped out of `html.onlyu-miniplayer` (the card pins the same player container) and `body.page-shorts`.
 
 **Stage 2 was built after Phase A failed (v0.9.9, build 32) and confirmed on device:** the watch
 web view keeps the watch page mounted; minimizing/expanding is a Swift frame animation, not a
@@ -286,6 +288,381 @@ navigation. This was originally listed as the Phase B fallback — it is now the
 - Share extension / Shortcuts intent to enqueue links from other apps
 - "Open in Safari" link action
 - iPad layout polish
+
+#### Native AVPlayer video player — Plan (Approach A: hybrid, started 2026-12-21) ❌ Phase 0 NO-GO (2026-12-21; spike code dormant)
+
+#### 1. What this is (and is not)
+
+**Is:** an optional native playback engine for the watch screen. The watch `WKWebView` still loads
+`/watch?v=<id>` and keeps YouTube's title, channel, description, comments, recommendations, chapters,
+playlists and account UI. The native `AVPlayer` renders the video frames and plays audio in the exact
+rect where YouTube's `<video>` sits, including inside the miniplayer card. If extraction or playback
+fails, the watch page falls back to YouTube's own `<video>` at the same clock position.
+
+**Is not:** a native watch-page rebuild, a new feed/search UI, or a replacement of the web player as
+the default until Phase 2 proves parity and reliability. The current web player remains the fallback
+and the default while the feature is behind a flag.
+
+**Relationship to existing code:** `NativeAudioHandoff.swift` + `native-audio.js` already solve
+audio-only extraction, multi-client InnerTube fallback, URL probing, headers/cookies, Now Playing,
+remote commands and audio-session ownership. Those pieces get extracted and generalized; the audio
+handoff remains as-is until the native video player fully owns playback.
+
+**Changes to existing decisions:**
+- D4 ("PiP/fullscreen come from iOS's system player, not an `AVPlayer` we own") applies only while
+  native video is off; when native video is active, PiP/fullscreen/AirPlay come from the native player.
+- Phase 7 "custom player add-on" is promoted to this dedicated workstream, still gated by fallback
+  and only promoted to default in Phase 2.
+
+---
+
+### 2. Target architecture
+
+```
+browse WKWebView (home/search, untouched)
+   │
+watch WKWebView (YouTube /watch UI, transparent over the player rect in native mode)
+   ├─ native-video.js: stream/metadata capture, player-rect reporting, control translation,
+   │                   fallback coordination, web-video hiding
+   │
+   ▼  JS ⇄ Swift bridge (onlyu)
+BrowserController
+   ├─ NativeVideoPlayer (AVPlayer + AVPlayerLayer / AVPictureInPictureController)
+   │    ├─ StreamResolver (shared with NativeAudioHandoff)
+   │    ├─ composition builder (video-only + audio-only) / muxed item
+   │    └─ PlaybackAudioSession, MPNowPlayingInfoCenter, MPRemoteCommandCenter
+   ├─ native layer sibling view positioned behind the transparent watch web view
+   └─ watch lifecycle: open, expand, miniplayer frame, dismiss, queue advance, fallback
+```
+
+Layout approach to validate in Phase 0: place the native player view **below** the watch web view
+sibling in `BrowserRootView`; make the watch web view non-opaque with a clear background and hide
+the web `<video>` pixels via CSS in native mode so YouTube's DOM controls (top-controls portal,
+captions, touch surface) still receive touches and draw over the native video. If WebKit compositing
+prevents this, fall back to a native layer above the web view with either a native control overlay or
+touch pass-through; decide with a device test, not by assumption.
+
+---
+
+### Phase 0 — Feasibility spike (throwaway, flag-gated, no user-facing change) ❌ NO-GO (device-confirmed 2026-12-21; spike code dormant)
+
+**Goal:** prove that the iPhone can resolve and play YouTube video streams natively with acceptable
+quality, seeking and throughput, and that the transparent-web-view overlaying works. No production
+wiring.
+
+#### Tasks
+
+- [x] **P0.1 — Generalize format extraction in a spike copy/path** (implemented in `NativeVideoSpike.resolve` / `extractFormats`, logs per-client audio/video/muxed summaries)
+  - Reuse the existing `NativeAudioHandoff` alternate-client loop (`youtubei/v1/player` with
+    IOS_PRODUCER, ANDROID_VR, VISIONOS, ANDROID, IOS, WEB_EMBEDDED_PLAYER, TVHTML5) and cookie/header
+    handling.
+  - Extend `AltFormat` beyond audio: keep `video/mp4` muxed (itag 18/22) and adaptive H.264 video
+    (itag 134–137), plus `audio/mp4` AAC (itag 139/140). Log a full per-client format table
+    (itag, mime, codecs, bitrate, width/height, fps, `hasN`, URL/cipher presence, `serverAbr`).
+  - Keep rejecting `signatureCipher` URLs for now; record how often that is the only option.
+- [x] **P0.2 — Native playback probe** (implemented: diagnostics → Native video spike → Test A muxed / Test B composition / Run A then B; device results pending)
+  - Hidden debug screen (launch env flag / diagnostics button) that opens a video id natively:
+    - Test A: muxed MP4 URL directly in `AVURLAsset`/`AVPlayerItem`.
+    - Test B: adaptive H.264 video-only URL + AAC audio-only URL combined with `AVMutableComposition`
+      (async `loadTracks`, insert video + audio time ranges, `AVPlayerItem(asset: composition)`).
+    - Test C (only if B is fragile): local HLS/fMP4 playlist or `AVAssetResourceLoaderDelegate`
+      byte-range proxy as fallback design; record effort/result but do not build fully in Phase 0.
+  - Verify: ready-to-play, playback, seeking (including large jumps), duration, end-of-playback,
+    background/lock-screen continuation, PiP via `AVPictureInPictureController`, AirPlay/route change,
+    memory/CPU/thermal, and behavior at 360p/720p/1080p.
+  - Measure real throughput on URLs with/without `n=` (nsig throttling) at 1080p. If throttled below
+    usable bitrate, record whether a client that returns clean URLs is consistently available, or
+    whether an nsig solver/proxy is required; do not silently accept slow playback.
+- [x] **P0.3 — Overlay/compositing spike** (implemented: `native-video.js` reports rect, hides web video, makes player containers transparent; `BrowserController` mounts `NativeVideoSpike.surfaceView` below the clear watch web view; device visual check pending)
+  - Put a native `AVPlayerLayer` behind a transparent watch `WKWebView`, hide the page `<video>`
+    pixels, and confirm: YouTube controls/touch surface receive taps; captions/top-controls draw
+    above the native frame; video is not blanked by WebKit; rotation/safe-area rects match; audio
+    comes only from the native player.
+  - Measure how to get the player rect reliably from JS (`getBoundingClientRect` + `devicePixelRatio`
+    + scroll + orientation).
+- [x] **P0.4 — Conflict audit** (implemented: `window.__onlyuNativeVideoActive` makes `native-audio.js` v0.2.3-spike stand down; web `<video>` paused + muted in overlay; exclusive session activated by the spike and restored on stop)
+  - Confirm no double audio when `NativeAudioHandoff` and `background.js` handoff are active; native
+    video mode must set a page flag that makes the audio handoff stand down.
+  - Confirm web `<video>` is paused + muted (or hidden without decoding) in native mode.
+  - Confirm audio-session takeover (`PlaybackAudioSession` exclusive mode) and Now Playing work with
+    the video player, including lock-screen play/pause/scrub.
+- [x] **P0.5 — Go/no-go report** → **NO-GO** (results below)
+  - Log results to diagnostics; summarize per-client format success rate and failures
+    (SABR-only, cipher-only, live, age/members-restricted, Shorts).
+  - Write the spike results into this plan/`docs/PLAN.md` before starting Phase 1.
+
+#### Phase 0 exit criteria
+
+- On device, at least one of Test A (muxed) or Test B (video+audio composition) plays, seeks, locks
+  and Pip's reliably for common non-live videos, at a quality at least matching today's web player
+  for the same network (or a documented acceptable lower cap, e.g. 1080p H.264).
+- Overlay approach is proven on device with YouTube's own controls still working.
+- Known failure classes have a deterministic fallback path (no direct URL, unsupported codec,
+  cipher/SABR-only, live stream, expired URL).
+- If Test A/B cannot reach acceptable quality/throughput, stop and keep the current audio-only handoff
+  + web player; do not proceed to Phase 1 on a broken premise.
+
+**Estimated change surface for Phase 0:** temporary debug controller + extraction logging; no
+changes to default launch behavior.
+
+---
+
+### Phase 0.1 — Diagnostics after the alt-client anti-bot failure (2026-12-21) ✅ done → no-go
+
+Device run of Phase 0 showed all 7 alternate InnerTube clients returning `LOGIN_REQUIRED`
+("Sign in to confirm you're not a bot") / `WEB_EMBEDDED_PLAYER ERROR` for a page that played
+fine in the web player; the overlay transaction itself worked (rect `393x221@0,48`, enter/mount/
+exit/unmount, web resumed). Phase 0.1 adds:
+
+- [x] Page-captured player response: `native-audio.js` stores `window.__onlyuPageFormats`
+  (all audio/video/muxed/other formats, direct-url/cipher/n flags, `serverAbr` + host) and
+  `native-video.js` exposes it in `context()`. `NativeVideoSpike.resolve` logs it and puts the
+  page's formats first (client `PAGE`) so direct URLs from the page's own successful request can
+  feed Tests A/B without alt-client calls.
+- [x] Cookie/session diagnostics: logs total/relevant cookies, header bytes, relevant domains,
+  page `loggedIn` / `sessionIndex`.
+- [x] More alt-client variants: `WEB` (uses the page's full `INNERTUBE_CONTEXT` + client
+  version/apiKey), `MWEB`, `TVHTML5_SIMPLY_EMBEDDED_PLAYER`, `ANDROID_TESTSUITE`.
+- [x] Decoupled local clip tests: bundled `native-video-test.mp4` (muxed), `native-video-test-video.mp4`
+  + `native-video-test-audio.m4a` (composition); Diagnostics buttons **Test L** / **Test L2**
+  validate the native layer/audio/overlay independently of YouTube extraction.
+
+### Phase 0.2 — Direct-URL 403 investigation (2026-12-21) ✅ done → no-go
+
+Device run of Phase 0.1 showed: Test L/L2 native mechanics + overlay pass; page response is
+SABR-only for adaptive formats (75 adaptive, 0 direct URLs), with only progressive muxed itag 18
+(360p, direct URL, `n=1`) whose native probe returned 403; all 11 alt clients failed
+(`LOGIN_REQUIRED` / HTTP 400 / 403) despite 43 relevant signed-in cookies.
+
+Phase 0.2 adds:
+- [x] Media probes/AVURLAsset headers now include the page cookie header + `Accept` /
+  `Accept-Language` (`mediaHeaders`), and probe logs show `cookie=1/0` and `keys=[…]`.
+- [x] Direct page-format URLs log host/length/query-parameter names (no values); first direct
+  muxed/video/audio formats are also fetched from **inside the page** (`native-video.js`
+  `probeMediaURL`, `mode:'cors', credentials:'include'`) and logged as `page fetch probe result …`
+  so the page-session fetch can be compared with the native `URLSession` probe.
+- [x] `NativeVideoMessage`/bridge/diagnostics handle `nativeVideo` `urlProbe` results.
+
+If itag 18 is still 403 with cookies or only 360p is available, Phase 0 is a no-go for the
+native AVPlayer video path unless SABR/PoToken work is pursued.
+
+Device results pending. If the page response is SABR-only everywhere, that is the Phase 0
+go/no-go point for the native AVPlayer path.
+
+### Phase 0 results (device-confirmed 2026-12-21) — NO-GO
+
+**Native player mechanics passed (Test L / Test L2):** bundled 15 s H.264+AAC clip played through
+muxed `AVPlayerItem` and through `AVMutableComposition` (video-only + audio-only): `item status=ready`,
+exclusive `.playback/.moviePlayback` session, `tcs=playing`, time advancing to 15.0 s, `ended`,
+`result advanced=1`; the native surface sat behind the transparent watch web view, followed the live
+player rect (`393x221@0,48`, updating during layout shifts), kept top-controls hit tests working, and
+restored the web player on stop.
+
+**Stream acquisition failed (no usable direct YouTube video stream):**
+- Page's own successful player response is **SABR-only** for adaptive formats:
+  `serverAbr=1` (host `*.googlevideo.com`), adaptive=33–75, H.264 video (1080p60…144p) and AAC
+  audio all `direct 0`; only progressive muxed **itag 18** (360p) has a direct URL (`n=1`, `sig`,
+  `lsig`, …).
+- That itag 18 URL returns **HTTP 403** everywhere: native `URLSession` with page cookies (`cookie=1`)
+  and plain, **and from inside the page's own JS context** (`fetch`, `credentials: include`,
+  `probeMediaURL` → `ok=0 http=403 bytes=0 text/plain`). So headers/cookies are not the issue; the
+  URL needs nsig/PoToken/context validation (and is only 360p).
+- All **11 alternate InnerTube clients** failed (`WEB` using the page context, `MWEB`,
+  `IOS_PRODUCER`, `ANDROID_VR`, `VISIONOS`, `ANDROID`, `IOS`, `WEB_EMBEDDED_PLAYER`, `TVHTML5`,
+  `TVHTML5_SIMPLY_EMBEDDED_PLAYER`, `ANDROID_TESTSUITE`): `LOGIN_REQUIRED` bot check, HTTP 400/403
+  or UNPLAYABLE — despite 42–43 relevant signed-in cookies and `pageLoggedIn=true`.
+- Adaptive >360p would require SABR/UMP + PoToken (or MSE capture/remux) — the large, brittle
+  "Enhanced Player" path rejected in `docs/RESEARCH.md`.
+
+**Decision:** native AVPlayer video is **no-go** for Onlyu; the web player stays the primary engine
+(4K60, PiP, background, queue already work). The spike code is **dormant**: `native-video.js` is not
+injected and the diagnostics section is hidden unless launched with `ONLYU_NATIVE_VIDEO_SPIKE=1`
+(`NativeVideoSpikeFeature`); Phase 1/2 are not started.
+
+### Phase 1 — Native video player, opt-in (watch screen only) ⛔ not started (Phase 0 no-go; do not start)
+
+**Goal:** a working native video layer over the existing watch page, behind an opt-in setting,
+with automatic fallback to the current web player. Miniplayer, PiP, captions, quality picker and
+YouTube-control translation are Phase 2 unless they fall out cheaply from Phase 0.
+
+#### Tasks
+
+- [ ] **P1.1 — Extract `StreamResolver.swift`**
+  - Move the alternate-client request/format selection/probe logic out of
+    `NativeAudioHandoff.swift`; keep `NativeAudioHandoff` calling it for audio.
+  - Define `StreamCandidate`: videoId, kind (`muxed` / `adaptive`), video URL + audio URL, mime/codec,
+    itag, bitrate, dimensions, headers/UA, title/channel/duration, source client.
+  - Candidate ordering: muxed MP4 (highest useful bitrate) → adaptive H.264 + AAC (highest usable
+    resolution ≤ 1080p) → lower H.264 fallback; skip WebM/VP9/AV1 for the native path.
+  - Probe with Range GET as today; propagate HTTP status/error to diagnostics.
+- [ ] **P1.2 — `NativeVideoPlayer.swift`**
+  - Own one `AVPlayer` + `AVPlayerItem`, built from a muxed URL or an `AVMutableComposition` of
+    video-only + audio-only assets (HTTP headers via `AVURLAsset` options).
+  - Expose: prepare/cancel, play/pause, seek(to:toleranceBefore:after:), rate, currentTime, duration,
+    status, error; observe `AVPlayerItem.status`, `timeControlStatus`, `failedToPlayToEndTime`,
+    `didPlayToEndTime`, stall/buffer events; publish compact state to `BrowserController` /
+    diagnostics.
+  - Re-parent existing session/Now Playing logic from `NativeAudioHandoff` (or share a helper):
+    exclusive `.playback/.moviePlayback` activation, metadata, remote play/pause/seek; restore
+    mixable foreground session on stop/fallback.
+  - URL expiry/403: re-resolve once for the same video id from current time; if that fails, fall back.
+- [ ] **P1.3 — Native layer hosting in `BrowserController`**
+  - Add a sibling native container below the watch web view in `BrowserRootView`, clipped to the
+    player rect, with `AVPlayerLayer` (videoGravity `.resizeAspect`).
+  - Coordinate layout: full-screen watch bounds, rotation, safe area, and (stub) miniplayer card
+    frame hooks; use rect messages from JS to position inside the watch view.
+  - Lifecycle: create on `openWatch`, tear down on `dismissWatch`, handle `playVideo` (queue) and
+    SPA videoId changes, recreate on queue auto-advance. One player instance per watch session.
+  - Feature flag: `UserDefaults` key (e.g. `nativeVideoPlayerEnabled`, default `false`) surfaced in
+    the hidden diagnostics sheet (or a debug-only toggle) for on-device testing.
+- [ ] **P1.4 — `native-video.js` (new injected module, top frame watch role)**
+  - Capture the watch player response / `ytInitialPlayerResponse` metadata for the current video id
+    (title, channel, duration) and notify native when the watch video changes.
+  - Report the player rect and visibility (`getBoundingClientRect`, top/left/width/height, viewport,
+    scale) on resize/orientation/DOM changes; report `playerUnavailable` if no `<video>`/player.
+  - Native mode enter: set `window.__onlyuNativeVideo.active`, mark page CSS to hide web video pixels
+    (opacity/visibility per proven Phase 0 approach), pause + mute the web `<video>`, hide YouTube's
+    video touch surface or route it to native commands, and expose a small state shim
+    (`window.__onlyuNativeVideo`: status, setWebVideoHidden, restore, fallbackToWeb(t)).
+  - Never throw into YouTube's page; wrap fail-soft; idempotent guard; version + `scriptInstalled`.
+  - Register in `ScriptLoader.modules` (top frame only, matching `native-audio.js`) and bump versions.
+- [ ] **P1.5 — Fallback transaction**
+  - On any native failure (no candidate, probe fail, AVPlayer error/stall timeout, unsupported codec,
+    before-ready timeout): stop native, restore web video pixels, un-mute web `<video>`, seek to the
+    native clock (if native had progressed) and resume if it was playing; log reason.
+  - On web-side failure (page video id changes unexpectedly, player disposed): stop native and
+    re-prepare or fallback.
+  - Ensure `NativeAudioHandoff` / `background.js` stand down while native video owns playback and
+    resume normally after fallback.
+- [ ] **P1.6 — Queue and events**
+  - Native `ended` drives `BrowserModel.handlePlayerEvent`/`QueueStore` auto-advance (same effect as
+    `queue-bridge.js` `ended`); suppress duplicate web `ended` from the paused web video.
+  - `playing`/`paused`/`videoChanged` state reported to the existing queue sync path.
+- [ ] **P1.7 — Testing + docs**
+  - Node harness `scripts/tests/native-video.test.mjs` (bridge message handling, active/fallback
+    state machine, rect math, no-op on non-watch frames), wired into `scripts/test-scripts.sh`.
+  - Add `TESTING.md` §9 manual checklist for Phase 1 (opt-in on/off, playback, seek, rotation,
+    background/lock, queue next, forced failure fallback, audio handoff coexistence).
+  - Update `docs/ARCHITECTURE.md` component map + `docs/USERSCRIPTS.md` native-video spec.
+
+#### Phase 1 exit criteria
+
+- With the flag on, opening a common VOD plays video + audio natively in the watch screen, YouTube
+  UI remains visible around/over it, seeking/pause/play work, lock/background keeps playing, and
+  queue auto-advance moves to the next video.
+- Forcing any failure (no direct URL, blocked probe, unsupported video, live stream) returns to the
+  web player at the right position with no silence or double audio.
+- With the flag off, behavior is byte-for-byte the current app (audio handoff + web player).
+- Diagnostics logs resolver candidates/selection, player state transitions and fallback reason.
+
+---
+
+### Phase 2 — Parity, polish, and default decision ⛔ not started (Phase 0 no-go)
+
+**Goal:** make native playback a real replacement for the web player's experience in the hybrid
+watch screen, then decide whether it becomes the default.
+
+#### Tasks
+
+- [ ] **P2.1 — Control translation (YouTube watch UI still owns controls)**
+  - Translate YouTube's play/pause, tap-to-toggle, scrub bar seeks, double-tap skip, speed and
+    end-screen/next interactions to native player commands (JS interception + bridge), or suppress
+    YouTube's video-surface controls and expose equivalent native controls in the existing
+    top-controls layer. Prefer keeping YouTube's controls where reliable; document which path wins.
+  - Keep existing top-controls portal (chevron, CC, settings, autoplay, PiP) functional in native mode:
+    each button calls the native equivalent while the web video stays hidden/muted.
+  - Autoplay toggle maps to native queue/auto-advance behavior.
+- [ ] **P2.2 — Miniplayer (Stage 2 dual-webview) in native mode**
+  - When the watch web view shrinks to `miniplayerCardFrame()`, clip/move the native player view to
+    the same card frame and corner radius; card controls (pause/play/close/tap-expand) drive the
+    native player; expanding restores full-screen frame without interrupting playback.
+  - Confirm no flash of web video pixels during the animation; fall back to web player if the
+    native layer cannot track the card.
+- [ ] **P2.3 — PiP, fullscreen, AirPlay, background and lock screen**
+  - Native PiP via `AVPictureInPictureController` with `AVPlayerLayer` (or `AVPlayerViewController`
+    where appropriate), fullscreen/rotation, AirPlay route picker/system route.
+  - Background audio with `PlaybackAudioSession`; Now Playing metadata/artwork (thumbnail URL or
+    fetched image) + remote play/pause/toggle/scrub; test lock, app switch, Control Center, Siri/call
+    interruption, headphone route change — reuse the existing `NativeAudioHandoff` machinery.
+- [ ] **P2.4 — Captions, quality, speed, live**
+  - Captions: reuse YouTube's DOM captions overlay if it still renders over the hidden video; if not,
+    fetch timedtext/caption tracks for the current video and render a native subtitle overlay or
+    configure `AVPlayerItem` legible media selection; CC button in top-controls drives it.
+  - Quality: native resolution ladder from available H.264/AAC formats (≤1080p cap, documented);
+    changing quality rebuilds the item/composition at currentTime with minimal pause; if the user
+    requests >1080p (VP9/AV1) either hand back to the web player at the current clock or keep the
+    web player for those videos, with a clear fallback.
+  - Speed: `AVPlayer.rate` from YouTube's speed menu.
+  - Live streams / DVR: detect `isLive` / HLS manifest; either support `AVPlayer` HLS directly or
+    always use web fallback (documented).
+- [ ] **P2.5 — Robustness and performance**
+  - Re-resolve expiring URLs on 403/timeouts; handle seek while backgrounded/PiP; retry stalls;
+    cap double-decoding (ensure web `<video>` is not decoding while native plays); memory/thermal
+    checks on 1080p 60fps and long sessions.
+  - Keep all fallback paths deterministic and logged. Maintain a small allow/deny rule set only if
+    device data shows specific recurring failure classes (e.g. members-only, age-restricted).
+- [ ] **P2.6 — Default decision + docs/tests**
+  - Run the `TESTING.md` §9 full matrix on device across a curated video set (normal, 60fps, Shorts,
+    music, live, members/age-restricted, playlist, queue).
+  - If pass rate/quality/battery are acceptable: enable native video by default with a user setting
+    to switch back to the web player; otherwise keep opt-in and record why in `docs/PLAN.md`.
+  - Update `README.md` status table, `docs/ARCHITECTURE.md`, `docs/USERSCRIPTS.md`, `docs/TESTING.md`,
+    and the "Why not the alternatives" / D4 notes in `docs/PLAN.md`.
+
+#### Phase 2 exit criteria
+
+- Native mode matches the web player on: play/pause, scrub/seek, rotation/fullscreen, background +
+  lock screen, Now Playing controls, PiP/AirPlay, miniplayer shrink/expand, queue auto-advance,
+  captions, speed, and quality up to the documented cap.
+- Fallback to the web player is seamless for every known failure class (no audible overlap, position
+  preserved, UI restored).
+- Default-on decision is backed by an on-device test pass and documented in `docs/PLAN.md`.
+
+---
+
+### 6. Files and change map
+
+| File | Phase | Change |
+| --- | --- | --- |
+| `Onlyu/App/NativeAudioHandoff.swift` | 0, 1 | Source of client/format logic to extract; later add stand-down while native video active |
+| `Onlyu/App/StreamResolver.swift` (new) | 1 | Shared InnerTube client loop, format extraction (audio + video), probing, candidate ordering |
+| `Onlyu/App/NativeVideoPlayer.swift` (new) | 0/1 | AVPlayer/composition controller, state/error/end events, Now Playing/session ownership |
+| `Onlyu/Features/NativeVideoView.swift` (new) | 1 | Host view / AVPlayerLayer, native controls if needed, PiP controller |
+| `Onlyu/Web/BrowserController.swift` | 1, 2 | Sibling native layer below watch view, layout rects, lifecycle, fallback, feature flag, miniplayer frame |
+| `Onlyu/Web/WebViewConfigurationBuilder.swift` | 1 | Any needed page bootstrap flag/transparency-compatible config |
+| `Onlyu/Web/ScriptLoader.swift` | 1 | Register `native-video.js` module (top frame, watch role) |
+| `Onlyu/Scripts/native-video.js` (new) | 1, 2 | Rect/player state, native-mode CSS, control translation, fallback coordination |
+| `Onlyu/Scripts/native-audio.js` | 1 | Respect native-video active flag (stand down handoff) |
+| `Onlyu/Scripts/fullscreen.js`, `miniplayer.js` | 2 | Route CC/settings/autoplay/PiP/chevron/card controls to native player when active |
+| `Onlyu/App/BrowserModel.swift`, `Onlyu/Features/DiagnosticsView.swift` | 1 | Flag/toggle, player event wiring, diagnostics logging |
+| `scripts/tests/native-video.test.mjs` | 1, 2 | JS state-machine harness |
+| `docs/PLAN.md`, `docs/ARCHITECTURE.md`, `docs/USERSCRIPTS.md`, `docs/TESTING.md`, `README.md` | 0–2 | Specs, results, checklist, status |
+
+---
+
+### 7. Risks and mitigations
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| SABR/PoToken: many videos expose no direct URL | Native path unavailable | Multi-client fallback + deterministic web fallback; track success rate; do not make native default unless rate is high |
+| `signatureCipher` / nsig required or `n=` throttles throughput | Slow/stuttering 1080p | Phase 0 measures real throughput; if needed, add nsig solve or prefer clients without cipher/n; otherwise cap quality/fallback |
+| H.264 only up to ~1080p; VP9/AV1 not reliable in AVPlayer | Quality regression vs web 2K/4K | Keep native cap documented; per-video web fallback when higher quality selected/available; consider VP9 support only if device testing proves it |
+| `AVMutableComposition` with remote fMP4 assets is fragile or seeks slowly | Broken playback/seeking | Spike muxed-first, composition second; fallback design is local HLS/fMP4 playlist/byte-range proxy; keep muxed path as safe mode |
+| Server-stitched ads or ad behavior differs from web pruning | Ads in native streams | Direct client streams generally omit client-side ad breaks; detect `serverStitchedAd`/ad markers and fall back to web if observed; document limitation |
+| YouTube page changes break JS hooks (transparent rect, controls, player API) | Native layer misaligned or controls dead | Keep JS small/versioned/fail-soft; always restore web player on script error; Phase 0/2 device tests; browser-style fallback |
+| Transparency/compositing doesn't work as assumed in WKWebView | Overlay approach blocked | Phase 0 proves it first; fallback to native layer above with native controls or touch pass-through; if neither works, stop before Phase 1 |
+| Audio handoff and native video fight over session/Now Playing | Double audio/no controls | Single owner state machine; native-video-active flag makes audio handoff stand down; exclusive session owned by the active player |
+| Expiring stream URLs (403 after hours) | Playback dies mid-session | Re-resolve on 403/error for same video at currentTime, one retry, then web fallback |
+| Battery/thermal from decoding | Worse than web player | Ensure web `<video>` is paused/hidden without decoding; measure on device; keep web player option |
+| Live streams, members/age-restricted videos | Unsupported | Detect and route to web player (or HLS for live only if Phase 2 proves it) |
+
+---
+
+### 8. Entry / exit summary
+
+- **Phase 0** = prove stream + player + overlay on device; go/no-go report first → **NO-GO (2026-12-21)**: mechanics passed, stream acquisition blocked (SABR-only adaptive + 403 on the only direct muxed URL + 11/11 alt clients rejected). Spike code left dormant behind `ONLYU_NATIVE_VIDEO_SPIKE=1`.
+- **Phase 1 / Phase 2** = not started; do not begin unless direct-stream extraction becomes viable again.
+- Default behavior is the current web player.
 
 ## 5. Risks
 

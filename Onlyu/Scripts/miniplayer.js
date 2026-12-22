@@ -52,6 +52,23 @@
 //     pause(), so the video stays paused and the card shows its Play button; tapping it
 //     resumes playback in the card via the existing player.playVideo()/video.play() path.
 //     Ended, cued and unstarted players are still refused.
+// v0.7.3:
+//   - Unpin the watch-page player in the full-screen watch view. YouTube's mobile CSS makes
+//     #player-container-id.sticky-player position:fixed so the video stays at the top while
+//     the page scrolls; it now stays in the document flow (absolute, matching YouTube's
+//     non-sticky .player-container) and scrolls away with the title/comments. The Onlyu
+//     card (html.onlyu-miniplayer) and Shorts (body.page-shorts) keep their own pinning.
+// v0.7.4:
+//   - Unpin the "All / From channel / Related / For you" chip bar in the full-screen watch
+//     view so it stays in flow and scrolls away with the player and comments; card and
+//     Shorts are unaffected.
+// v0.7.5:
+//   - v0.7.4 targeted the wrong node (`ytm-chip-cloud-renderer.chip-bar`), which never gets
+//     the pinned classes. The pinned element is the outer `ytm-related-chip-cloud-renderer`
+//     (YouTube adds `chips-fixed-positioning`/`chips-visible` to it, sticky base height:0,
+//     and `slot-open` to `.related-chips-slot-wrapper` with translateY(-48px)). The rule now
+//     targets that element, forces it static/in-flow/always-visible at height:auto, and
+//     neutralises the slot wrapper transforms, so the row scrolls naturally.
 // v0.6.1 (app v0.9.9, build 32 script update):
 //   - Tap-to-expand moves from the `.onlyu-miniplayer-tap` overlay div (which sat under
 //     YouTube's `#player-control-overlay` touch surface in the card's stacking context, so
@@ -137,7 +154,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.7.2';
+  var VERSION = '0.7.5';
   var SCRIPT = 'miniplayer';
 
   function post(payload) {
@@ -318,6 +335,50 @@
     style.textContent = [
       // Keep the page from jumping underneath the pinned card.
       'html.' + HTML_CLASS + ' { scroll-padding-bottom: 0 !important; }',
+      // Full-screen watch view: YouTube's own `.player-container.sticky-player` rule pins the
+      // body-level player with position:fixed, so the video stays at the top while the title
+      // and comments scroll underneath. Restore YouTube's base in-flow geometry (absolute at
+      // the 48px header) and neutralise the inline top/height/transform it writes on scroll,
+      // so the player scrolls away with the page. The card and Shorts keep their own pinning.
+      'html:not(.' + HTML_CLASS + ') body:not(.page-shorts) #' + PLAYER_CONTAINER_ID + '.sticky-player {',
+      '  position: absolute !important;',
+      '  top: 48px !important;',
+      '  left: 0 !important;',
+      '  right: 0 !important;',
+      '  bottom: auto !important;',
+      '  height: auto !important;',
+      '  max-height: none !important;',
+      '  transform: none !important;',
+      '  transition: none !important;',
+      '  z-index: 2 !important;',
+      '}',
+      'html:not(.' + HTML_CLASS + ') body:not(.page-shorts) #' + PLAYER_CONTAINER_ID + '.sticky-player.header-in-player {',
+      '  top: 0 !important;',
+      '}',
+      // Watch-next chips ("All / From channel / Related / For you"): the outer
+      // ytm-related-chip-cloud-renderer is sticky (height:0, hidden) and YouTube adds
+      // `chips-fixed-positioning` + `chips-visible` to it (plus `slot-open` on
+      // .related-chips-slot-wrapper) to float the row over the page as it scrolls. Put it
+      // back in the normal flow, always visible, in the full-screen watch view so it scrolls
+      // away with the player/description/comments. Card and Shorts keep their own behaviour.
+      'html:not(.' + HTML_CLASS + ') body:not(.page-shorts) ytm-related-chip-cloud-renderer {',
+      '  position: static !important;',
+      '  top: auto !important;',
+      '  right: auto !important;',
+      '  bottom: auto !important;',
+      '  left: auto !important;',
+      '  height: auto !important;',
+      '  opacity: 1 !important;',
+      '  pointer-events: auto !important;',
+      '  transform: none !important;',
+      '  transition: none !important;',
+      '  z-index: auto !important;',
+      '}',
+      'html:not(.' + HTML_CLASS + ') body:not(.page-shorts) .related-chips-slot-wrapper,',
+      'html:not(.' + HTML_CLASS + ') body:not(.page-shorts) .related-chips-slot-wrapper.slot-open {',
+      '  transform: none !important;',
+      '  transition: none !important;',
+      '}',
       // Stage 2 native card: the watch web view itself is resized by Swift to the card frame,
       // so the page viewport is already card-sized. The player container simply fills it.
       'html.' + HTML_CLASS + ', html.' + HTML_CLASS + ' body {',

@@ -23,7 +23,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.2-spike';
+  var VERSION = '0.2.3-spike';
   var SCRIPT = 'native-audio';
   // Kill switch for isolating audio-session interference: launch with
   // ONLYU_DISABLE_NATIVE_AUDIO=1 (native injects window.__onlyuDisableNativeAudio).
@@ -99,6 +99,7 @@
     preparedVideoId: '',
     altRequestedVideoId: '',
     lastCandidateKey: '',
+    lastPageFormats: null,
     lastSyncAt: 0,
     lastSentKey: '',
     lastVideo: null,
@@ -235,6 +236,109 @@
       ' visitor=' + (visitorData ? '1' : '0') + ' hl=' + hl + ' gl=' + gl);
   }
 
+  // Phase 0.1: capture ALL formats in the page's own successful player response (the page
+  // has YouTube's real session/token context, unlike our anonymous alternate-client calls).
+  // Exposed to native-video.js via window.__onlyuPageFormats so the native spike can use
+  // direct page URLs if YouTube provides them, and log audio/video/SABR availability.
+  function summarizePageFormats(response, source) {
+    try {
+      var streaming = (response && response.streamingData) || {};
+      var adaptive = Array.isArray(streaming.adaptiveFormats) ? streaming.adaptiveFormats : [];
+      var progressive = Array.isArray(streaming.formats) ? streaming.formats : [];
+      var details = (response && response.videoDetails) || {};
+      var audio = [];
+      var videoAvc = [];
+      var muxed = [];
+      var videoOther = 0;
+      var audioOther = 0;
+      var all = adaptive.concat(progressive);
+      for (var i = 0; i < all.length; i++) {
+        var raw = all[i] || {};
+        var mime = String(raw.mimeType || '');
+        var lower = mime.toLowerCase();
+        var codecsMatch = /codecs\s*=\s*"?([^";]+)"?/i.exec(mime);
+        var codecs = codecsMatch ? String(codecsMatch[1] || '') : '';
+        var url = String(raw.url || '');
+        var cipher = String(raw.signatureCipher || raw.cipher || '');
+        var hasN = /[?&]n=/.test(url) || /[?&]n=/.test(cipher);
+        var hasAudioCodec = /mp4a|opus|vorbis/i.test(lower);
+        var kind = '';
+        if (/^audio\//i.test(lower)) {
+          if (lower.indexOf('audio/mp4') === 0) { kind = 'audio-mp4'; }
+          else { kind = 'audio-other'; audioOther++; }
+        } else if (/^video\//i.test(lower)) {
+          if (hasAudioCodec) { kind = 'muxed'; }
+          else if (lower.indexOf('video/mp4') === 0 && codecs.toLowerCase().indexOf('avc1') !== -1) { kind = 'video-avc1'; }
+          else { kind = 'video-other'; videoOther++; }
+        } else { continue; }
+        var entry = {
+          itag: Number(raw.itag) || 0,
+          mimeType: mime,
+          codecs: codecs,
+          bitrate: Number(raw.bitrate) || 0,
+          width: Number(raw.width) || 0,
+          height: Number(raw.height) || 0,
+          fps: Number(raw.fps) || 0,
+          qualityLabel: String(raw.qualityLabel || ''),
+          url: url,
+          signatureCipher: cipher,
+          hasN: hasN,
+          kind: kind
+        };
+        if (kind === 'audio-mp4') { audio.push(entry); }
+        else if (kind === 'video-avc1') { videoAvc.push(entry); }
+        else if (kind === 'muxed') { muxed.push(entry); }
+      }
+      var abrUrl = String(streaming.serverAbrStreamingUrl || '');
+      var abrHost = '';
+      try { if (abrUrl) { abrHost = new URL(abrUrl, location.href).hostname; } } catch (e) { abrHost = ''; }
+      function directCount(list) {
+        var n = 0;
+        for (var j = 0; j < list.length; j++) { if (list[j].url && !list[j].signatureCipher) { n++; } }
+        return n;
+      }
+      return {
+        found: true,
+        source: String(source || '?'),
+        videoId: String(details.videoId || videoIdFromLocation() || ''),
+        title: String(details.title || ''),
+        author: String(details.author || ''),
+        lengthSeconds: Number(details.lengthSeconds) || 0,
+        isLive: !!details.isLiveContent,
+        serverAbr: !!abrUrl,
+        serverAbrHost: abrHost,
+        adaptiveCount: adaptive.length,
+        progressiveCount: progressive.length,
+        audioCount: audio.length,
+        videoAvcCount: videoAvc.length,
+        muxedCount: muxed.length,
+        videoOtherCount: videoOther,
+        audioOtherCount: audioOther,
+        directAudio: directCount(audio),
+        directVideoAvc: directCount(videoAvc),
+        directMuxed: directCount(muxed),
+        audio: audio,
+        videoAvc: videoAvc,
+        muxed: muxed
+      };
+    } catch (e) {
+      return { found: false, error: String(e) };
+    }
+  }
+
+  function summarizeFormatsText(formats, max) {
+    var parts = [];
+    for (var i = 0; i < formats.length && i < (max || 6); i++) {
+      var f = formats[i];
+      parts.push(String(f.itag) + ':' + String(f.mimeType || '').split(';')[0] +
+        ':' + String(f.codecs || '') + ':' + String(f.bitrate || 0) +
+        ':' + String(f.width || 0) + 'x' + String(f.height || 0) +
+        ':url=' + (f.url ? '1' : '0') + ':sig=' + (f.signatureCipher ? '1' : '0') +
+        ':n=' + (f.hasN ? '1' : '0'));
+    }
+    return parts.join(', ');
+  }
+
   function inspectPlayerResponse(response, source) {
     try {
       if (!response || typeof response !== 'object' || !response.streamingData) { return; }
@@ -244,6 +348,20 @@
       var extracted = extractAudioFormats(response);
       if (!extracted) { return; }
       var audio = extracted.audio;
+      var pageFormats = summarizePageFormats(response, source);
+      state.lastPageFormats = pageFormats;
+      try { window.__onlyuPageFormats = pageFormats; } catch (e) { /* ignore */ }
+      info('page formats video=' + videoId + ' via=' + source +
+        ' adaptive=' + pageFormats.adaptiveCount + ' progressive=' + pageFormats.progressiveCount +
+        ' serverAbr=' + (pageFormats.serverAbr ? '1' : '0') +
+        ' abrHost=' + (pageFormats.serverAbrHost || '-') +
+        ' audioMp4=' + pageFormats.audioCount + '(direct ' + pageFormats.directAudio + ')' +
+        ' videoAvc=' + pageFormats.videoAvcCount + '(direct ' + pageFormats.directVideoAvc + ')' +
+        ' muxed=' + pageFormats.muxedCount + '(direct ' + pageFormats.directMuxed + ')' +
+        ' videoOther=' + pageFormats.videoOtherCount +
+        ' audioSum=[' + summarizeFormatsText(pageFormats.audio) + ']' +
+        ' videoSum=[' + summarizeFormatsText(pageFormats.videoAvc) + ']' +
+        ' muxedSum=[' + summarizeFormatsText(pageFormats.muxed) + ']');
       var key = videoId + '|' + audio.length + '|' + String(response.streamingData.serverAbrStreamingUrl ? 1 : 0);
       // Include the chosen format identity so a refetched response with a new URL is noticed.
       var chosen = pickAudioCandidate(audio);
@@ -684,17 +802,32 @@
     }
   };
 
+  // Phase 0 native-video spike: while the page's native video overlay owns playback, the
+  // audio-only handoff must stand down so background/lock cannot unmute two AVPlayers.
+  function nativeVideoActive() {
+    try { return !!window.__onlyuNativeVideoActive; } catch (e) { return false; }
+  }
+
   // `active()` means the handoff actually owns (or is yielding) audio — NOT merely that a
   // native player happens to be prepared. When a lock races preparation and no handoff was
   // armed, background.js must keep its old web video resume path available.
-  window.__onlyuHandoff.active = function () { return !!state.handoffActive; };
+  window.__onlyuHandoff.active = function () { return !!state.handoffActive && !nativeVideoActive(); };
   window.__onlyuHandoff.isPlaying = function () {
+    if (nativeVideoActive()) { return false; }
     // A pending yield is not native playback yet; only a confirmed handoff (or the still
     // prepared native player following the web clock) counts as playing natively.
     return !!((state.handoffConfirmed && state.handoffActive) ||
       (state.prepared && state.lastWebPlaying));
   };
   window.__onlyuHandoff.onLeaveForeground = function (wasPlaying) {
+    if (nativeVideoActive()) {
+      clearHandoffAckTimer();
+      state.handoffActive = false;
+      state.handoffPending = false;
+      state.handoffConfirmed = false;
+      info('hook LEAVE skipped: native video overlay active');
+      return;
+    }
     var video = currentVideo();
     var videoId = state.lastVideoId || videoIdFromLocation() || state.candidateVideoId || '';
     // A candidate is only usable if the page actually posted a playable URL for this video,
@@ -788,7 +921,8 @@
       ' t=' + secondsText(state.lastWebTime));
   };
 
-  api.active = function () { return !!state.handoffActive; };
+  api.active = function () { return !!state.handoffActive && !nativeVideoActive(); };
+  api.pageFormats = function () { return state.lastPageFormats; };
   api.status = function () {
     return {
       version: VERSION,

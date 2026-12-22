@@ -13,7 +13,8 @@ struct ScriptLoader {
     /// Order matters: adblock and background hooks must be installed before the page's
     /// own scripts run. Scripts are injected into the page world (WKUserScript default)
     /// so they can patch the page's `fetch`, `JSON`, and `ytInitialPlayerResponse`.
-    static let modules: [Module] = [
+    /// `native-video` is a dormant Phase 0 spike: only injected with ONLYU_NATIVE_VIDEO_SPIKE=1.
+    static let baseModules: [Module] = [
         // Must run before YouTube's player scripts probe codec support.
         Module(name: "codec-guard", injectionTime: .atDocumentStart, forMainFrameOnly: false),
         Module(name: "adblock", injectionTime: .atDocumentStart, forMainFrameOnly: false),
@@ -30,6 +31,21 @@ struct ScriptLoader {
         // Stage 2 router: browse /watch taps → openWatch; watch back → watchExit (top frame only).
         Module(name: "watch-router", injectionTime: .atDocumentEnd, forMainFrameOnly: true),
     ]
+
+    static var modules: [Module] {
+        var list = baseModules
+        if NativeVideoSpikeFeature.isEnabled {
+            // Dormant Phase 0 native AVPlayer video spike (hybrid): player rect + native-overlay
+            // mode (`window.__onlyuNativeVideo`, top frame only, watch role).
+            let module = Module(name: "native-video", injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+            if let index = list.firstIndex(where: { $0.name == "miniplayer" }) {
+                list.insert(module, at: index)
+            } else {
+                list.append(module)
+            }
+        }
+        return list
+    }
 
     func makeUserScripts() -> [WKUserScript] {
         Self.modules.compactMap { module in

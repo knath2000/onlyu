@@ -36,6 +36,7 @@ final class DiagnosticsStore: ObservableObject {
     @Published private(set) var pageFinishedCount = 0
     @Published private(set) var contentRules: ContentRuleState = .pending
     @Published private(set) var lastBridgeMessageAt: Date?
+    @Published private(set) var nativeVideoStatus: String = "idle"
 
     let startedAt = Date()
 
@@ -94,6 +95,10 @@ final class DiagnosticsStore: ObservableObject {
             // Native player logs its own events; sync messages are high-frequency, don't log them.
             break
 
+        case .nativeVideo:
+            // Player rect updates are high-frequency; the spike logs its own state transitions.
+            break
+
         case let .unknown(type):
             appendLog(script: "bridge", level: "debug", message: "unknown message type: \(type)")
         }
@@ -114,6 +119,10 @@ final class DiagnosticsStore: ObservableObject {
         pageFinishedCount += 1
         if let url { currentURL = url }
         Log.log(script: "web", level: "debug", message: "page finished: \(url ?? "-")")
+    }
+
+    func setNativeVideoStatus(_ status: String) {
+        nativeVideoStatus = status
     }
 
     func appendLog(script: String, level: String, message: String) {
@@ -140,6 +149,7 @@ final class DiagnosticsStore: ObservableObject {
         lines.append("App: \(AppInfo.versionString)")
         lines.append("Session started: \(Self.timestampFormatter.string(from: startedAt))")
         lines.append("Content rules: \(contentRulesDescription)")
+        lines.append("Native video spike: \(nativeVideoStatus)")
         lines.append("Page loads finished: \(pageFinishedCount)")
         lines.append("Current URL: \(currentURL ?? "-")")
         lines.append("Last navigation event: \(lastNavigationURL ?? "-")")

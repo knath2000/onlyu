@@ -91,6 +91,7 @@ Scripts are plain `.js` files in `Onlyu/Scripts/`, copied into the bundle as res
 | 2 | `adblock.js` | document start | all | Hook network/JSON, prune ad fields, dismissal helpers |
 | 3 | `background.js` | document start | all | Fake page visibility, swallow lifecycle events, expose `window.__onlyuBg.resume()` |
 | 3b | `native-audio.js` (spike) | document start | top frame | Capture YouTube's audio stream URL + playback state for the native `AVPlayer` handoff (`window.__onlyuNativeAudio`, `window.__onlyuHandoff` shim) |
+| 3c | `native-video.js` (Phase 0 spike, **dormant**) | document end | top frame | Only injected with `ONLYU_NATIVE_VIDEO_SPIKE=1` after the Phase 0 no-go. Hybrid native video overlay: player rect, hide web video pixels, pause/mute, restore web; `window.__onlyuNativeVideo` |
 | 4 | `fullscreen.js` | document start | all | Make `requestFullscreen` route to `video.webkitEnterFullscreen()`; expose PiP helpers |
 | 5 | `ui-cleanup.js` | document end | all | CSS/JS cleanup: banners, feed ads, optional Shorts hiding, dark theme |
 | 6 | `queue-bridge.js` | document end | all | Inject "Play next/last in queue" into YouTube's three-dot video menu, report watch-player events/navigation, expose `window.__onlyuQueue` (top YouTube frame only) |
@@ -108,6 +109,9 @@ Rules for every module:
 - **No remote code loading.** Changes ship as app updates.
 
 The per-module specs (hooks, pruned fields, selectors, bridge messages, failure modes) are in [USERSCRIPTS.md](USERSCRIPTS.md).
+
+
+**Phase 0 native video spike (`NativeVideoSpike.swift`, `native-video.js`) — DORMANT after the 2026-12-21 no-go.** The diagnostics spike validated AVPlayer/composition/overlay mechanics with a bundled clip but YouTube only serves SABR-only adaptive formats and the single direct muxed URL returns 403 even from the page itself; 11/11 alternate InnerTube clients are rejected. `NativeVideoSpikeFeature.isEnabled` is true only with launch env `ONLYU_NATIVE_VIDEO_SPIKE=1`; otherwise `native-video.js` is not injected and the diagnostics section is hidden. `NativeAudioHandoff` remains active for videos that expose a direct audio URL; SABR-only videos use the web fallback.
 
 ## 5. JS ⇄ Swift bridge protocol
 
@@ -291,6 +295,45 @@ embedded player does not repeat them.
   hid the chevron from the portal); stub `getBoundingClientRect` should honour inline
   left/top for portal children when asserting hit tests; the real DOM moves a node out of the
   scan's scope, so tests must re-parent nodes when simulating re-renders.
+
+### Unpinning watch-page chrome so it scrolls away (v0.7.3 → v0.7.5, device-confirmed 2026-12-21)
+
+In the full-screen watch view, YouTube's mobile watch page pinning must be undone in two
+separate places. Onlyu offers its own explicit chevron → miniplayer card, so the normal watch
+page should scroll like a document.
+
+- **Watch player (v0.7.3):** YouTube loads the player as a body-level
+  `<div id="player-container-id" class="player-container sticky-player">` and its stylesheet
+  makes `.player-container.sticky-player { position: fixed; top: 48px; left/right: 0;
+  z-index: 2 }`. Its base `.player-container` rule is `position: absolute; top: 48px`, with
+  the vertical space already reserved inside `ytm-watch` (`.player-placeholder-wrapper`), so
+  restoring `position: absolute; top: 48px; height: auto; max-height: none; transform: none;
+  transition: none` with `!important` keeps the player aligned with the placeholder and makes
+  it scroll under the 48 px header and out of view. YouTube writes inline `top`/`height`/
+  `transform` while scrolling, hence `!important`. `header-in-player` keeps `top: 0`. The
+  top-controls portal and chevron live inside the player and therefore scroll with it. Scope
+  the rule with `html:not(.onlyu-miniplayer)` (the card pins the same container fixed; its
+  rule must stay in control) and `body:not(.page-shorts)` (Shorts keep their fixed player).
+- **Watch-next chips row (v0.7.5):** the “All / From channel / Related / For you” row is the
+  **outer** `<ytm-related-chip-cloud-renderer>`, which wraps `<ytm-chip-cloud-renderer
+  class="chip-bar">`. YouTube's mobile CSS makes the outer node `position: sticky; top:
+  calc(56.25vw + 96px); height: 0; opacity: 0; pointer-events: none; z-index: 20;
+  transform: translateY(0)`, then its scroll observer adds `chips-fixed-positioning`
+  (`position: fixed; left/right: 0`) and `chips-visible` (`opacity: 1; pointer-events: auto;
+  transform: translateY(-48px)`) to that outer node and `slot-open` (also `translateY(-48px)`)
+  to `.related-chips-slot-wrapper`. Overriding the outer node to `position: static;
+  height: auto; opacity: 1; pointer-events: auto; transform: none; z-index: auto` (all
+  offsets auto, transitions none) and neutralising both slot-wrapper transforms makes the
+  row an always-visible, normal in-flow row at the top of the related section that scrolls
+  with the page. **Do not target `ytm-chip-cloud-renderer.chip-bar` with the pinned classes
+  (v0.7.4 bug):** that inner element never receives them, so the rule matches nothing and
+  the row stays pinned with no visible change. Find the node that carries the class.
+- **Why two rules:** the chips bar is independent of the player. After v0.7.3 the player
+  scrolled away but the chips row (which YouTube pins at a different scroll threshold)
+  remained fixed over the video, so both mechanisms must be neutralised. The card and Shorts
+  are unaffected because both rules share the `html:not(.onlyu-miniplayer)
+  body:not(.page-shorts)` scope. Details and version history: USERSCRIPTS §6 (v0.7.3–v0.7.5);
+  manual rows: TESTING §8.9b.
 
 ### Miniplayer (v0.9.4: chevron only)
 

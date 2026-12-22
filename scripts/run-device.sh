@@ -40,10 +40,18 @@ xcrun devicectl device install app --device "$DEVICE_ID" "$APP_PATH"
 
 if [[ "$LAUNCH" == "1" ]]; then
   echo "==> Launching $BUNDLE_ID"
-  if [[ "${ONLYU_DISABLE_NATIVE_AUDIO:-0}" == "1" ]]; then
+  if [[ "${ONLYU_DISABLE_NATIVE_AUDIO:-0}" == "1" && "${ONLYU_NATIVE_VIDEO_SPIKE:-0}" == "1" ]]; then
+    echo "    (native-audio spike disabled; dormant native-video spike enabled)"
+    xcrun devicectl device process launch --device "$DEVICE_ID" \
+      -e '{"ONLYU_DISABLE_NATIVE_AUDIO":"1","ONLYU_NATIVE_VIDEO_SPIKE":"1"}' "$BUNDLE_ID"
+  elif [[ "${ONLYU_DISABLE_NATIVE_AUDIO:-0}" == "1" ]]; then
     echo "    (native-audio spike disabled via ONLYU_DISABLE_NATIVE_AUDIO=1)"
     xcrun devicectl device process launch --device "$DEVICE_ID" \
       -e '{"ONLYU_DISABLE_NATIVE_AUDIO":"1"}' "$BUNDLE_ID"
+  elif [[ "${ONLYU_NATIVE_VIDEO_SPIKE:-0}" == "1" ]]; then
+    echo "    (dormant native-video spike re-enabled via ONLYU_NATIVE_VIDEO_SPIKE=1)"
+    xcrun devicectl device process launch --device "$DEVICE_ID" \
+      -e '{"ONLYU_NATIVE_VIDEO_SPIKE":"1"}' "$BUNDLE_ID"
   else
     xcrun devicectl device process launch --device "$DEVICE_ID" "$BUNDLE_ID"
   fi

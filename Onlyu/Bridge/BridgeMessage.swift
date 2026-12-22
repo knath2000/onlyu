@@ -20,6 +20,8 @@ enum BridgeMessage: Equatable {
     case watchExit
     /// Native AVPlayer audio-handoff spike (`native-audio.js`): URL candidate + playback sync.
     case nativeAudio(NativeAudioMessage)
+    /// Phase 0 native AVPlayer video spike (`native-video.js`): player rect + overlay state.
+    case nativeVideo(NativeVideoMessage)
     case unknown(type: String)
 
     init?(body: Any) {
@@ -63,6 +65,8 @@ enum BridgeMessage: Equatable {
             self = .watchExit
         case "nativeAudio":
             self = .nativeAudio(NativeAudioMessage(dictionary: dictionary))
+        case "nativeVideo":
+            self = .nativeVideo(NativeVideoMessage(dictionary: dictionary))
         default:
             self = .unknown(type: type)
         }
@@ -183,6 +187,56 @@ struct NativeAudioMessage: Equatable {
         if let number = dictionary["ended"] as? NSNumber { ended = number.boolValue }
         else if let flag = dictionary["ended"] as? Bool { ended = flag }
         else { ended = nil }
+    }
+}
+
+/// Messages from `native-video.js` (Phase 0 hybrid native video spike).
+struct NativeVideoMessage: Equatable {
+    var action: String
+    var videoId: String?
+    var found: Bool?
+    var x: Double?
+    var y: Double?
+    var width: Double?
+    var height: Double?
+    var viewportWidth: Double?
+    var viewportHeight: Double?
+    var dpr: Double?
+    // Phase 0.2 page-side media fetch probe result (`action: "urlProbe"`).
+    var probeId: String?
+    var url: String?
+    var ok: Bool?
+    var http: Int?
+    var statusText: String?
+    var contentType: String?
+    var contentRange: String?
+    var bytes: Int?
+    var error: String?
+
+    init(dictionary: [String: Any]) {
+        action = dictionary["action"] as? String ?? ""
+        videoId = dictionary["videoId"] as? String
+        if let number = dictionary["found"] as? NSNumber { found = number.boolValue }
+        else if let flag = dictionary["found"] as? Bool { found = flag }
+        else { found = nil }
+        x = (dictionary["x"] as? NSNumber)?.doubleValue
+        y = (dictionary["y"] as? NSNumber)?.doubleValue
+        width = (dictionary["width"] as? NSNumber)?.doubleValue
+        height = (dictionary["height"] as? NSNumber)?.doubleValue
+        viewportWidth = (dictionary["viewportWidth"] as? NSNumber)?.doubleValue
+        viewportHeight = (dictionary["viewportHeight"] as? NSNumber)?.doubleValue
+        dpr = (dictionary["dpr"] as? NSNumber)?.doubleValue
+        probeId = dictionary["probeId"] as? String
+        url = dictionary["url"] as? String
+        if let number = dictionary["ok"] as? NSNumber { ok = number.boolValue }
+        else if let flag = dictionary["ok"] as? Bool { ok = flag }
+        else { ok = nil }
+        http = (dictionary["http"] as? NSNumber)?.intValue
+        statusText = dictionary["statusText"] as? String
+        contentType = dictionary["contentType"] as? String
+        contentRange = dictionary["contentRange"] as? String
+        bytes = (dictionary["bytes"] as? NSNumber)?.intValue
+        error = dictionary["error"] as? String
     }
 }
 

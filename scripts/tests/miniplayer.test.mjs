@@ -311,7 +311,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
 {
   const page = makePage({ scrollY: 480 });
   const mini = page.run();
-  assert.equal(mini.version, '0.7.2');
+  assert.equal(mini.version, '0.7.5');
   assert.equal(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'miniplayer'), true);
 
   const committed = mini.enter();
@@ -557,6 +557,21 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
   // The card-mode hide rule must only hide the chevron, never our controls.
   assert.ok(/html\.onlyu-miniplayer \.onlyu-miniplayer-chevron \{\s*display: none !important;\s*\}/.test(css));
   assert.ok(!/html\.onlyu-miniplayer \.onlyu-miniplayer-controls \{\s*display: none/.test(css), 'card controls not hidden in card mode');
+  // Full-screen watch view unpins YouTube's fixed sticky player, but never in card mode or Shorts.
+  assert.ok(/html:not\(\.onlyu-miniplayer\) body:not\(\.page-shorts\) #player-container-id\.sticky-player \{\s*position: absolute !important;\s*top: 48px !important;/.test(css), 'watch player is in-flow below the header');
+  assert.ok(/html:not\(\.onlyu-miniplayer\) body:not\(\.page-shorts\) #player-container-id\.sticky-player\.header-in-player \{\s*top: 0 !important;\s*\}/.test(css), 'header-in-player keeps the player at the top');
+  assert.ok(css.includes('height: auto !important;') && css.includes('transform: none !important;'), 'scroll-time inline geometry is neutralised');
+  // The watch-next chips bar is unpinned in the full-screen watch view as well. The pinned
+  // node is the outer ytm-related-chip-cloud-renderer, not the inner chip-bar.
+  const chipRule = /html:not\(\.onlyu-miniplayer\) body:not\(\.page-shorts\) ytm-related-chip-cloud-renderer \{[^}]*\}/.exec(css);
+  assert.ok(chipRule, 'outer related-chip-cloud node is targeted');
+  assert.ok(/position: static !important;/.test(chipRule[0]), 'watch chips row stays in flow instead of pinning');
+  assert.ok(/height: auto !important;/.test(chipRule[0]), 'zero-height sticky box becomes a normal in-flow row');
+  assert.ok(/opacity: 1 !important;/.test(chipRule[0]) && /pointer-events: auto !important;/.test(chipRule[0]), 'chips row is always visible and tappable in flow');
+  assert.ok(/transform: none !important;/.test(chipRule[0]) && /z-index: auto !important;/.test(chipRule[0]), 'pinned geometry and stacking are neutralised');
+  assert.ok(/body:not\(\.page-shorts\) \.related-chips-slot-wrapper,\s*html:not\(\.onlyu-miniplayer\) body:not\(\.page-shorts\) \.related-chips-slot-wrapper\.slot-open \{\s*transform: none !important;/.test(css), 'slot wrapper translateY(-48px) is neutralised');
+  assert.ok(!/ytm-chip-cloud-renderer\.chip-bar\.chips-fixed-positioning/.test(css), 'no rule targets the inner chip-bar (it never receives the pinned classes)');
+  assert.ok(/html\.onlyu-miniplayer #player-container-id \{\s*position: fixed !important;/.test(css), 'card still pins the player fixed');
 }
 
 // --- 12c. Play/pause glyph follows actual playback state -------------------------------
