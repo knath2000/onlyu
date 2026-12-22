@@ -36,6 +36,14 @@ class Node {
     for (let n = this; n; n = n.parentElement) if (n.matches(selector)) return n;
     return null;
   }
+  querySelector(selector) {
+    for (const child of this.children) {
+      if (child.matches(selector)) return child;
+      const nested = child.querySelector(selector);
+      if (nested) return nested;
+    }
+    return null;
+  }
 }
 
 function makePage({ hostname = 'm.youtube.com', pathname = '/', search = '', role = 'browse', target = new Node('div') } = {}) {
@@ -69,7 +77,11 @@ function makePage({ hostname = 'm.youtube.com', pathname = '/', search = '', rol
 
 // 1. Browse role: /watch anchor tap is swallowed and posted as openWatch
 {
-  const link = new Node('a', { href: '/watch?v=abc123DEF45&pp=xyz' }, [new Node('div')]);
+  const thumb = new Node('img', { src: 'https://i.ytimg.com/vi/abc123DEF45/hqdefault.jpg' });
+  const title = new Node('h3', { class: 'video-title' });
+  title.textContent = '  A   useful\n title  ';
+  title.getAttribute = () => null;
+  const link = new Node('a', { href: '/watch?v=abc123DEF45&pp=xyz' }, [new Node('div'), thumb, title]);
   const page = makePage({ role: 'browse', target: link });
   const ev = page.click(link.children[0]);
   assert.equal(ev.defaultPrevented, true, 'tap swallowed');
@@ -77,8 +89,9 @@ function makePage({ hostname = 'm.youtube.com', pathname = '/', search = '', rol
   const msg = page.messages.find((m) => m.type === 'openWatch');
   assert.equal(msg.videoId, 'abc123DEF45');
   assert.equal(msg.href, '/watch?v=abc123DEF45&pp=xyz');
+  assert.equal(msg.thumbnailURL, 'https://i.ytimg.com/vi/abc123DEF45/hqdefault.jpg', 'thumbnail carried for the loading cover');
   assert.equal(page.win.location.pathname, '/', 'browse URL untouched');
-  assert.ok(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'watch-router' && m.version === '0.2.0'));
+  assert.ok(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'watch-router' && m.version === '0.3.0'));
 }
 
 // 2. Browse role: absolute watch URL and other links

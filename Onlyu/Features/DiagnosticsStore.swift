@@ -85,8 +85,17 @@ final class DiagnosticsStore: ObservableObject {
             appendLog(script: "miniplayer", level: "info", message: "card \(state)\(suffix)")
             Log.log(script: "miniplayer", level: "info", message: "card \(state)\(suffix)")
 
-        case let .openWatch(videoId, _):
+        case let .openWatch(videoId, _, _, _):
             Log.log(script: "watch", level: "debug", message: "openWatch \(videoId)")
+
+        case let .watchShell(state, reason, _):
+            Log.log(script: "watch", level: "debug", message: "watch shell \(state) (\(reason ?? "-"))")
+
+        case let .watchStage(token, videoId, stage, _):
+            Log.log(script: "watch", level: "debug", message: "watch stage \(stage) video=\(videoId ?? "-") token=\(token.prefix(8))")
+
+        case let .watchRoute(videoId, _):
+            Log.log(script: "watch", level: "debug", message: "watch route \(videoId ?? "-")")
 
         case .watchExit:
             Log.log(script: "watch", level: "debug", message: "watchExit")

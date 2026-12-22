@@ -1,6 +1,97 @@
 import UIKit
 import WebKit
 
+/// Native loading surface shown above the watch web view while a video is being opened.
+/// It gives immediate feedback (the tapped thumbnail + a spinner) and hides the watch
+/// document's intermediate states until the lifecycle probe reports its primary UI and
+/// playback are ready — so the page is revealed as a finished screen rather than in
+/// YouTube's video-first paint order.
+final class WatchLoadingCoverView: UIView {
+    private let imageView = UIImageView()
+    private let gradient = CAGradientLayer()
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let titleLabel = UILabel()
+    private var imageTask: URLSessionDataTask?
+    private var imageGeneration = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .black
+        clipsToBounds = true
+        isUserInteractionEnabled = true
+        accessibilityIdentifier = "watch-loading-cover"
+        accessibilityLabel = "Loading video"
+
+        imageView.contentMode = .scaleAspectFill
+        imageView.clipsToBounds = true
+        imageView.backgroundColor = .black
+        addSubview(imageView)
+
+        gradient.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.88).cgColor]
+        gradient.locations = [0.30, 1.0]
+        layer.addSublayer(gradient)
+
+        titleLabel.textColor = .white
+        titleLabel.font = .systemFont(ofSize: 19, weight: .semibold)
+        titleLabel.numberOfLines = 2
+        titleLabel.lineBreakMode = .byTruncatingTail
+        addSubview(titleLabel)
+
+        spinner.color = .white
+        spinner.hidesWhenStopped = false
+        addSubview(spinner)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        imageView.frame = bounds
+        gradient.frame = bounds
+        spinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let side: CGFloat = 24
+        let maxWidth = max(0, bounds.width - side * 2)
+        let availableHeight = titleLabel.sizeThatFits(CGSize(width: maxWidth, height: .greatestFiniteMagnitude)).height
+        let reservedBottom = 26 + max(12, safeAreaInsets.bottom)
+        titleLabel.frame = CGRect(x: side, y: bounds.height - reservedBottom - availableHeight, width: maxWidth, height: availableHeight)
+    }
+
+    func configure(title: String?, thumbnailURL: URL?) {
+        let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        titleLabel.text = cleanTitle.isEmpty ? nil : cleanTitle
+        titleLabel.isHidden = cleanTitle.isEmpty
+        setNeedsLayout()
+
+        imageTask?.cancel()
+        imageTask = nil
+        imageGeneration += 1
+        let generation = imageGeneration
+        imageView.image = nil
+        guard let thumbnailURL, ["http", "https"].contains(thumbnailURL.scheme?.lowercased() ?? "") else { return }
+
+        let task = URLSession.shared.dataTask(with: thumbnailURL) { [weak self] data, _, _ in
+            guard let data, let image = UIImage(data: data) else { return }
+            DispatchQueue.main.async {
+                guard let self, self.imageGeneration == generation else { return }
+                self.imageView.image = image
+            }
+        }
+        imageTask = task
+        task.resume()
+    }
+
+    func beginLoading() {
+        spinner.startAnimating()
+    }
+
+    func endLoading() {
+        spinner.stopAnimating()
+        imageTask?.cancel()
+        imageTask = nil
+        imageGeneration += 1
+    }
+}
+
 /// Root view hosting the browse web view (always on home) and, above it, the watch web view
 /// (full-screen or resized to the miniplayer card). Layout is driven by `BrowserController`.
 final class BrowserRootView: UIView {
@@ -14,9 +105,12 @@ final class BrowserRootView: UIView {
 /// Owns the two Stage 2 web views and routes navigation/playback between them:
 ///  - `webView` (browse): stays on m.youtube.com browsing pages. Taps on /watch links are
 ///    intercepted by watch-router.js and reported as `openWatch`, so browse is never navigated.
-///  - `watchWebView`: created on demand for a video, loaded directly with /watch?v=<id>. It is
-///    presented full-screen over browse, or resized by Swift to the miniplayer card frame.
-///    Expanding/collapsing never navigates the watch page, so its player is never destroyed.
+///  - `watchWebView`: created on demand, hard-loaded on its first video, and retained (hidden
+///    and suspended) after dismiss. Later opens navigate inside the existing YouTube document
+///    via `watch-lifecycle.js` and a native loading cover gates the reveal. It is presented
+///    full-screen over browse, or resized by Swift to the miniplayer card frame. Expanding,
+///    collapsing and dismissing never navigate or destroy the retained document (unless a
+///    memory warning releases it).
 @MainActor
 final class BrowserController: NSObject {
     static let startURL = URL(string: "https://m.youtube.com/")!
@@ -31,6 +125,39 @@ final class BrowserController: NSObject {
     private(set) var watchPresentation: WatchPresentation = .hidden
     private var currentWatchVideoId: String?
     private var ruleList: WKContentRuleList?
+
+    /// One in-flight native watch request. The JS lifecycle echoes `token` on every readiness
+    /// stage, so stale events from a cancelled/replaced navigation can never reveal a cover.
+    private final class PendingWatchRequest {
+        let token: String
+        let videoId: String
+        let url: URL
+        let source: String
+        let startedAt = Date()
+        var hardLoaded = false
+        var attached = false
+        var routeAt: Date?
+        var uiAt: Date?
+        var playingAt: Date?
+        var frameAt: Date?
+        var didReveal = false
+
+        init(token: String, videoId: String, url: URL, source: String) {
+            self.token = token
+            self.videoId = videoId
+            self.url = url
+            self.source = source
+        }
+    }
+
+    /// The watch web view is retained after dismiss (hidden behind browse) and its document is
+    /// kept warm. `watchDocumentReady`/`watchSpaReady` mean lifecycle JS confirmed the router is
+    /// usable for a same-document navigation; otherwise native falls back to a hard load.
+    private var watchDocumentReady = false
+    private var watchSpaReady = false
+    private var pendingWatch: PendingWatchRequest?
+    private var watchRequestSerial = 0
+    private var watchCover: WatchLoadingCoverView?
 
     /// Set by `BrowserModel`: presents the hidden diagnostics sheet.
     var onHiddenDiagnosticsGesture: (() -> Void)?
@@ -84,12 +211,43 @@ final class BrowserController: NSObject {
         rootView.onLayout = { [weak self] in self?.layoutWebViews() }
 
         installHiddenDiagnosticsGesture()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleMemoryWarning),
+            name: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil
+        )
         loadStartPage()
     }
 
-    /// The web view that currently owns playback: the watch web view when it exists.
+    /// The web view that currently owns playback: the watch web view only while it is presented
+    /// (full-screen or miniplayer); when dismissed it is retained but silent, so browse owns
+    /// lifecycle/background operations.
     var activePlaybackWebView: WKWebView {
-        watchWebView ?? webView
+        guard watchPresentation != .hidden, let watchWebView else { return webView }
+        return watchWebView
+    }
+
+    @objc private func handleMemoryWarning() {
+        guard watchPresentation == .hidden, watchWebView != nil else { return }
+        releaseRetainedWatchView(reason: "memory-warning")
+    }
+
+    /// Frees the hidden watch document under memory pressure. The next open cold-loads again.
+    private func releaseRetainedWatchView(reason: String) {
+        guard let wv = watchWebView, watchPresentation == .hidden else { return }
+        cancelPendingWatch()
+        watchCover?.endLoading()
+        watchCover?.removeFromSuperview()
+        wv.evaluateJavaScript("(function(){try{if(window.__onlyuWatch&&window.__onlyuWatch.suspend)window.__onlyuWatch.suspend();}catch(e){}})()", completionHandler: nil)
+        wv.stopLoading()
+        wv.removeFromSuperview()
+        watchWebView = nil
+        currentWatchVideoId = nil
+        watchDocumentReady = false
+        watchSpaReady = false
+        watchHardLoadPendingCommit = false
+        diagnostics.appendLog(script: "watch", level: "info", message: "released retained watch view (\(reason))")
     }
 
     private func configure(_ wv: WKWebView, role: String) {
@@ -168,12 +326,18 @@ final class BrowserController: NSObject {
         dismissWatch(source: "edge-back")
     }
 
-    /// Opens a video in the watch web view (created on demand) and presents it full-screen over
-    /// the untouched browse web view. If the same video is already minimized, expands instead.
-    func openWatch(videoId: String, href: String? = nil, source: String = "browse") {
+    /// Opens a video in the watch web view and presents it full-screen over the untouched
+    /// browse web view. The first open hard-loads the document; after the document reports its
+    /// SPA router ready, later opens navigate inside the retained watch page (no reload). A
+    /// native cover is shown until the lifecycle probe reports the page is ready to reveal.
+    func openWatch(videoId: String,
+                   href: String? = nil,
+                   title: String? = nil,
+                   thumbnailURL: String? = nil,
+                   source: String = "browse") {
         guard Self.isValidVideoId(videoId) else { return }
         nativeVideoSpike?.stop(restoreWeb: false, log: "open-watch")
-        if currentWatchVideoId == videoId, watchPresentation == .miniplayer {
+        if currentWatchVideoId == videoId, watchPresentation == .miniplayer, pendingWatch == nil {
             expandWatch(source: "reopen-\(source)")
             return
         }
@@ -193,8 +357,201 @@ final class BrowserController: NSObject {
         stopBrowsePlayback(reason: "pre-watch")
         stopBrowsePlayback(reason: "pre-watch+400ms", delay: 0.4)
         stopBrowsePlayback(reason: "pre-watch+1200ms", delay: 1.2)
-        wv.load(URLRequest(url: url))
         presentWatchFullscreen(animated: watchPresentation != .hidden)
+        beginWatchRequest(wv: wv,
+                          videoId: videoId,
+                          url: url,
+                          title: title,
+                          thumbnailURL: thumbnailURL.flatMap { URL(string: $0) },
+                          source: source)
+    }
+
+    // MARK: Watch navigation coordinator (retained document + reveal gate)
+
+    /// Tracks a hard navigation from native. The old document's delayed `watchShell` message
+    /// must not be mistaken for the newly loading document's readiness, so shell events are
+    /// ignored from load() until the new document commits.
+    private var watchHardLoadPendingCommit = false
+
+    private func cancelPendingWatch() {
+        pendingWatch = nil
+    }
+
+    private func showWatchCover(title: String?, thumbnailURL: URL?) {
+        if watchCover == nil { watchCover = WatchLoadingCoverView(frame: rootView.bounds) }
+        guard let cover = watchCover else { return }
+        cover.configure(title: title, thumbnailURL: thumbnailURL)
+        cover.beginLoading()
+        cover.alpha = 1
+        cover.isHidden = false
+        cover.frame = rootView.bounds
+        if cover.superview !== rootView { rootView.addSubview(cover) }
+        rootView.bringSubviewToFront(cover)
+    }
+
+    private func hideWatchCover(animated: Bool) {
+        guard let cover = watchCover else { return }
+        cover.endLoading()
+        guard cover.superview != nil else { return }
+        guard animated else {
+            cover.removeFromSuperview()
+            return
+        }
+        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
+            cover.alpha = 0
+        }, completion: { _ in
+            // A new open may have re-shown the same cover while this fade was in flight.
+            if cover.alpha == 0 { cover.removeFromSuperview() }
+        })
+    }
+
+    private func beginWatchRequest(wv: WKWebView,
+                                   videoId: String,
+                                   url: URL,
+                                   title: String?,
+                                   thumbnailURL: URL?,
+                                   source: String) {
+        cancelPendingWatch()
+        watchRequestSerial += 1
+        let token = "w\(watchRequestSerial)"
+        let request = PendingWatchRequest(token: token, videoId: videoId, url: url, source: source)
+        pendingWatch = request
+        showWatchCover(title: title, thumbnailURL: thumbnailURL)
+        scheduleWatchRevealCheck(token: token, after: 6.0)
+
+        if watchDocumentReady, watchSpaReady, wv.url != nil {
+            diagnostics.appendLog(script: "watch", level: "debug", message: "route via retained watch page (\(source))")
+            request.attached = true
+            let js = "(function(){try{return !!(window.__onlyuWatch && window.__onlyuWatch.navigate(\(Self.jsString(videoId)), \(Self.jsString(token))))}catch(e){return false}})()"
+            wv.evaluateJavaScript(js) { [weak self] result, error in
+                Task { @MainActor [weak self] in
+                    guard let self, self.pendingWatch === request else { return }
+                    if error != nil || (result as? Bool) != true {
+                        self.diagnostics.appendLog(script: "watch", level: "warn", message: "SPA navigation unavailable; loading document")
+                        self.hardLoadWatch(request, wv: wv)
+                    }
+                }
+            }
+        } else {
+            hardLoadWatch(request, wv: wv)
+        }
+    }
+
+    private func hardLoadWatch(_ request: PendingWatchRequest, wv: WKWebView) {
+        guard pendingWatch === request else { return }
+        request.hardLoaded = true
+        request.attached = false
+        watchDocumentReady = false
+        watchSpaReady = false
+        watchHardLoadPendingCommit = true
+        diagnostics.appendLog(script: "watch", level: "debug", message: "document load \(request.videoId)")
+        wv.load(URLRequest(url: request.url))
+    }
+
+    /// The new document is ready; arm the token on the route it already loaded so autoplay and
+    /// readiness stages flow back without issuing another navigation.
+    private func attachPendingWatch(_ request: PendingWatchRequest) {
+        guard pendingWatch === request, let wv = watchWebView else { return }
+        request.attached = true
+        let js = "(function(){try{return !!(window.__onlyuWatch && window.__onlyuWatch.attach(\(Self.jsString(request.videoId)), \(Self.jsString(request.token))))}catch(e){return false}})()"
+        wv.evaluateJavaScript(js) { [weak self] result, error in
+            Task { @MainActor [weak self] in
+                guard let self, self.pendingWatch === request else { return }
+                if error != nil || (result as? Bool) != true {
+                    self.diagnostics.appendLog(script: "watch", level: "warn", message: "watch lifecycle unavailable after document load; revealing on cap")
+                }
+            }
+        }
+    }
+
+    private func scheduleWatchRevealCheck(token: String, after delay: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, let request = self.pendingWatch, request.token == token, !request.didReveal else { return }
+            self.maybeRevealWatch(force: false)
+        }
+    }
+
+    /// Reveal policy: the primary watch UI and playback should appear together. Once UI is
+    /// ready we give the first frame up to 0.8 s; if the player is still buffering after that,
+    /// reveal anyway so YouTube's own spinner is visible. A hard 6 s cap (scheduled by the
+    /// caller) and a `failed` stage force the reveal so errors/timeouts never trap the cover.
+    private func maybeRevealWatch(force: Bool) {
+        guard let request = pendingWatch, !request.didReveal else { return }
+        let now = Date()
+        if !force {
+            guard let uiAt = request.uiAt else { return }
+            let videoReady = request.playingAt != nil || request.frameAt != nil
+            if !videoReady, now.timeIntervalSince(uiAt) < 0.8 { return }
+        }
+        request.didReveal = true
+        pendingWatch = nil
+
+        let total = Int(now.timeIntervalSince(request.startedAt) * 1000)
+        func offset(_ date: Date?) -> String {
+            guard let date else { return "-" }
+            return "\(Int(date.timeIntervalSince(request.startedAt) * 1000))"
+        }
+        let summary = "ready \(request.videoId) in \(total)ms (\(request.source); route=\(offset(request.routeAt)) ui=\(offset(request.uiAt)) video=\(offset(request.playingAt)) frame=\(offset(request.frameAt)))\(force ? " [cap]" : "")"
+        diagnostics.appendLog(script: "watch", level: "info", message: summary)
+        hideWatchCover(animated: true)
+    }
+
+    private func handleWatchStage(token: String, videoId: String?, stage: String) {
+        guard let request = pendingWatch, request.token == token else { return }
+        let now = Date()
+        switch stage {
+        case "route":
+            if request.routeAt == nil { request.routeAt = now }
+        case "ui":
+            if request.uiAt == nil {
+                request.uiAt = now
+                scheduleWatchRevealCheck(token: token, after: 0.8)
+                maybeRevealWatch(force: false)
+            }
+        case "playing":
+            if request.playingAt == nil {
+                request.playingAt = now
+                maybeRevealWatch(force: false)
+            }
+        case "frame":
+            if request.frameAt == nil {
+                request.frameAt = now
+                if request.playingAt == nil { request.playingAt = now }
+                maybeRevealWatch(force: false)
+            }
+        case "fallback-hard":
+            // The page-level router fallback is hard-navigating to the requested URL. The new
+            // document will report watchShell; attach the token there before revealing it.
+            request.hardLoaded = true
+            request.attached = false
+            watchDocumentReady = false
+            watchSpaReady = false
+            watchHardLoadPendingCommit = true
+        case "failed":
+            diagnostics.appendLog(script: "watch", level: "warn", message: "readiness probe ended early for \(videoId ?? request.videoId); revealing")
+            maybeRevealWatch(force: true)
+        default:
+            break
+        }
+    }
+
+    private func handleWatchShell(state: String, reason: String?, href: String?) {
+        guard state == "ready" else { return }
+        if let request = pendingWatch, request.hardLoaded, !request.attached {
+            // A hard-loaded request is attached only to the document already sitting at its
+            // target video. This rejects any late shell message from the document being replaced.
+            let shellVideoId = href.flatMap { URL(string: $0) }.flatMap { Self.videoId(from: $0) }
+            guard shellVideoId == request.videoId else {
+                diagnostics.appendLog(script: "watch", level: "debug", message: "ignored stale shell \(href ?? "-") while waiting for \(request.videoId)")
+                return
+            }
+        }
+        watchDocumentReady = true
+        watchSpaReady = true
+        diagnostics.appendLog(script: "watch", level: "debug", message: "SPA ready (\(reason ?? "-")) \(href ?? "-")")
+        if let request = pendingWatch, !request.attached {
+            attachPendingWatch(request)
+        }
     }
 
     private static let stopBrowsePlaybackJS = """
@@ -295,6 +652,10 @@ final class BrowserController: NSObject {
         guard let wv = watchWebView else { return }
         watchPresentation = .fullscreen
         rootView.bringSubviewToFront(wv)
+        if let cover = watchCover, cover.superview != nil {
+            cover.frame = rootView.bounds
+            rootView.bringSubviewToFront(cover)
+        }
         let apply = {
             wv.frame = self.rootView.bounds
             wv.layer.cornerRadius = 0
@@ -398,17 +759,21 @@ final class BrowserController: NSObject {
         }
     }
 
-    /// Dismisses the watch web view and reveals the untouched browse web view underneath.
+    /// Dismisses the watch presentation and reveals the untouched browse web view underneath.
+    /// The watch web view and its document are kept in the hierarchy behind browse so the next
+    /// open can SPA-navigate instead of cold-loading YouTube again. The page is suspended and
+    /// hidden to keep it silent while retained.
     func dismissWatch(source: String) {
         guard let wv = watchWebView else { return }
         nativeVideoSpike?.stop(restoreWeb: false, log: "watch-closed")
+        cancelPendingWatch()
+        hideWatchCover(animated: false)
         watchPresentation = .hidden
         nativeAudioHandoff?.stop()
-        wv.evaluateJavaScript("(function(){try{var p=document.getElementById('movie_player'); if(p&&p.pauseVideo)p.pauseVideo(); var v=document.querySelector('video'); if(v)v.pause();}catch(e){}})()", completionHandler: nil)
-        wv.removeFromSuperview()
-        watchWebView = nil
+        wv.evaluateJavaScript("(function(){try{if(window.__onlyuWatch&&window.__onlyuWatch.suspend){window.__onlyuWatch.suspend();}else{var p=document.getElementById('movie_player');if(p&&p.pauseVideo)p.pauseVideo();var v=document.querySelector('video');if(v)v.pause();}}catch(e){}})()", completionHandler: nil)
+        rootView.bringSubviewToFront(webView)
         currentWatchVideoId = nil
-        diagnostics.appendLog(script: "watch", level: "info", message: "dismissed (\(source))")
+        diagnostics.appendLog(script: "watch", level: "info", message: "dismissed (\(source); retained)")
     }
 
     private func layoutWebViews() {
@@ -422,7 +787,12 @@ final class BrowserController: NSObject {
             wv.frame = miniplayerCardFrame()
             wv.layer.cornerRadius = Self.miniplayerCornerRadius
         case .hidden:
-            break
+            // Keep the retained document at its last full-screen size behind browse.
+            wv.frame = rootView.bounds
+        }
+        if let cover = watchCover, cover.superview === rootView {
+            cover.frame = rootView.bounds
+            if watchPresentation != .hidden { rootView.bringSubviewToFront(cover) }
         }
         nativeVideoSpike?.refreshOverlayRect()
     }
@@ -659,6 +1029,21 @@ extension BrowserController: WKNavigationDelegate {
         decisionHandler(.allow)
     }
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // A watch document has committed. SPA routes never reach this delegate method, so
+        // reaching here while a request was marked attached means a hard navigation occurred
+        // (including a page-level fallback whose stage message may have been lost on unload).
+        if webView === watchWebView {
+            watchHardLoadPendingCommit = false
+            if let request = pendingWatch {
+                request.attached = false
+                request.hardLoaded = true
+                watchDocumentReady = false
+                watchSpaReady = false
+            }
+        }
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         diagnostics.notePageFinished(url: webView.url?.absoluteString)
         if webView === watchWebView, let url = webView.url,
@@ -671,6 +1056,10 @@ extension BrowserController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         Log.web.error("navigation failed: \(error.localizedDescription, privacy: .public)")
         diagnostics.appendLog(script: "web", level: "error", message: "navigation failed: \(error.localizedDescription)")
+        if webView === watchWebView, pendingWatch != nil {
+            watchHardLoadPendingCommit = false
+            maybeRevealWatch(force: true)
+        }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -680,6 +1069,10 @@ extension BrowserController: WKNavigationDelegate {
         if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 { return }
         Log.web.error("provisional navigation failed: \(error.localizedDescription, privacy: .public)")
         diagnostics.appendLog(script: "web", level: "error", message: "load failed: \(error.localizedDescription)")
+        if webView === watchWebView, pendingWatch != nil {
+            watchHardLoadPendingCommit = false
+            maybeRevealWatch(force: true)
+        }
     }
 }
 
@@ -727,8 +1120,18 @@ extension BrowserController: WKScriptMessageHandler {
         diagnostics.record(bridgeMessage)
 
         switch bridgeMessage {
-        case let .openWatch(videoId, href):
-            openWatch(videoId: videoId, href: href, source: "browse-tap")
+        case let .openWatch(videoId, href, title, thumbnailURL):
+            openWatch(videoId: videoId, href: href, title: title, thumbnailURL: thumbnailURL, source: "browse-tap")
+        case let .watchShell(state, reason, href):
+            if fromWatch, !watchHardLoadPendingCommit {
+                handleWatchShell(state: state, reason: reason, href: href)
+            }
+        case let .watchStage(token, videoId, stage, _):
+            if fromWatch { handleWatchStage(token: token, videoId: videoId, stage: stage) }
+        case let .watchRoute(videoId, _):
+            if fromWatch, let videoId, Self.isValidVideoId(videoId) {
+                currentWatchVideoId = videoId
+            }
         case .watchExit:
             dismissWatch(source: "watch-back")
         case let .tabState(active, avatarURL):
@@ -790,8 +1193,8 @@ extension BrowserController {
     }
 
     /// Starts playing a queue item. Returns false (and does nothing) for an invalid id.
-    /// With no watch web view yet, the video opens in a freshly created watch web view;
-    /// otherwise YouTube's own SPA router plays it inside the watch web view.
+    /// Queue playback goes through the same watch coordinator as a browse tap: retained-page
+    /// SPA navigation when available, hard load otherwise, with the loading cover/reveal gate.
     @discardableResult
     func playVideo(id: String) -> Bool {
         guard Self.isValidVideoId(id) else {
@@ -799,22 +1202,7 @@ extension BrowserController {
             return false
         }
         diagnostics.appendLog(script: "queue", level: "info", message: "play \(id)")
-        guard let watch = watchWebView else {
-            openWatch(videoId: id, source: "queue")
-            return true
-        }
-        let wasMiniplayer = (watchPresentation == .miniplayer)
-        if watchPresentation != .fullscreen { expandWatch(source: "queue") }
-        if wasMiniplayer {
-            // The watch page is still mounted; just navigate it to the new video.
-            watch.evaluateJavaScript("window.__onlyuQueue && window.__onlyuQueue.playVideoById(\(Self.jsString(id)))") { _, error in
-                if let error {
-                    Log.queue.error("playVideo failed: \(error.localizedDescription, privacy: .public)")
-                }
-            }
-        } else {
-            evaluateQueue("window.__onlyuQueue && window.__onlyuQueue.playVideoById(\(Self.jsString(id)))", label: "playVideo")
-        }
+        openWatch(videoId: id, source: "queue")
         return true
     }
 

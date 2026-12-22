@@ -15,7 +15,14 @@ enum BridgeMessage: Equatable {
     /// In-page miniplayer card opened/closed (`miniplayer.js`); `action` is "expand" or "close".
     case miniplayer(state: String, action: String?)
     /// Browse tap on a /watch link (`watch-router.js`) → native opens the watch web view.
-    case openWatch(videoId: String, href: String?)
+    /// `title`/`thumbnailURL` are optional display metadata for the native loading cover.
+    case openWatch(videoId: String, href: String?, title: String?, thumbnailURL: String?)
+    /// Long-lived watch document reported that YouTube's SPA router is ready (`watch-lifecycle.js`).
+    case watchShell(state: String, reason: String?, href: String?)
+    /// Readiness stage for a native watch request (`watch-lifecycle.js`).
+    case watchStage(token: String, videoId: String?, stage: String, elapsedMs: Int?)
+    /// The watch document's current /watch video id changed (SPA or initial route).
+    case watchRoute(videoId: String?, href: String?)
     /// Watch web view back control → native dismisses the watch web view.
     case watchExit
     /// Browse pivot-bar selection + avatar URL reported by `tab-bar.js`.
@@ -63,6 +70,26 @@ enum BridgeMessage: Equatable {
         case "openWatch":
             self = .openWatch(
                 videoId: dictionary["videoId"] as? String ?? "",
+                href: dictionary["href"] as? String,
+                title: dictionary["title"] as? String,
+                thumbnailURL: dictionary["thumbnailURL"] as? String
+            )
+        case "watchShell":
+            self = .watchShell(
+                state: dictionary["state"] as? String ?? "",
+                reason: dictionary["reason"] as? String,
+                href: dictionary["href"] as? String
+            )
+        case "watchStage":
+            self = .watchStage(
+                token: dictionary["token"] as? String ?? "",
+                videoId: dictionary["videoId"] as? String,
+                stage: dictionary["stage"] as? String ?? "",
+                elapsedMs: (dictionary["elapsedMs"] as? NSNumber)?.intValue
+            )
+        case "watchRoute":
+            self = .watchRoute(
+                videoId: dictionary["videoId"] as? String,
                 href: dictionary["href"] as? String
             )
         case "watchExit":

@@ -26,6 +26,9 @@ struct ScriptLoader {
         Module(name: "fullscreen", injectionTime: .atDocumentStart, forMainFrameOnly: false),
         Module(name: "ui-cleanup", injectionTime: .atDocumentEnd, forMainFrameOnly: false),
         Module(name: "queue-bridge", injectionTime: .atDocumentEnd, forMainFrameOnly: false),
+        // Long-lived watch document lifecycle: SPA navigation, readiness stages, autoplay,
+        // and hidden-page silence (`window.__onlyuWatch`, watch role only).
+        Module(name: "watch-lifecycle", injectionTime: .atDocumentEnd, forMainFrameOnly: true),
         // Miniplayer: page-side card + top-left chevron button (`window.__onlyuMini`, top frame only).
         Module(name: "miniplayer", injectionTime: .atDocumentEnd, forMainFrameOnly: true),
         // Stage 2 router: browse /watch taps → openWatch; watch back → watchExit (top frame only).

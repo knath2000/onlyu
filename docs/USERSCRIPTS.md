@@ -877,7 +877,9 @@ start by `WebViewConfigurationBuilder`, "browse" or "watch"; falls back to URL p
 
 - **Browse role:** capture-phase `click` on any `a[href]` whose resolved URL is same-host
   `/watch` with a `v` id → `preventDefault` + `stopPropagation` + `stopImmediatePropagation`
-  and post `{ type: "openWatch", videoId, href }`. Browse never navigates; log
+  and post `{ type: "openWatch", videoId, href, title, thumbnailURL }`. `title` and
+  `thumbnailURL` are optional metadata from the tapped card for the native loading cover;
+  a missing/changed card layout sends nulls. Browse never navigates; log
   `browse tap → openWatch <id>`. Non-watch links pass through untouched.
 - **Watch role:** walks the click target ancestors for a back control (any element whose
   `aria-label`/`title` is exactly Back / Go back / Navigate back, or a button/anchor/yt-button-
@@ -889,7 +891,7 @@ start by `WebViewConfigurationBuilder`, "browse" or "watch"; falls back to URL p
   `watch home link → tabSelect home`), which native routes through the same miniplayer +
   browse-tab switch as the bottom bar. `/watch` links inside the watch view are left to
   YouTube's SPA.
-- Off-host and sub-frames post only `scriptInstalled` (`watch-router v0.2.0`).
+- Off-host and sub-frames post only `scriptInstalled` (`watch-router v0.3.0`).
 - Harness: `node scripts/tests/watch-router.test.mjs Onlyu/Scripts/watch-router.js`.
 
 ---
@@ -922,6 +924,33 @@ its own on m.youtube.com). Version `0.1.0`.
   the browse view owns navigation. The watch top-left logo is handled by `watch-router.js`.
 - Off-host and sub-frames post only `scriptInstalled`. Harness:
   `node scripts/tests/tab-bar.test.mjs Onlyu/Scripts/tab-bar.js`.
+
+---
+
+## 8c. `watch-lifecycle.js` — injected at document end, top YouTube frame only
+
+Retained watch-document lifecycle (v0.1.0). Passive on browse/off-host/sub-frames (marker only).
+On the watch role it:
+
+- Reports `{ type: "watchShell", state: "ready", reason, href }` when YouTube's router is usable
+  (initial `yt-navigate-finish` / `yt-page-data-updated`, with a 900 ms settle fallback).
+  Reports route changes as `{ type: "watchRoute", videoId, href }`.
+- Exposes `window.__onlyuWatch.navigate(id, token)` — same-document navigation via a synthetic
+  `/watch?v=` anchor; replaying the current id seeks to 0 and calls `playVideo()`. If the URL has
+  not changed after 2.6 s, it posts stage `fallback-hard` and assigns `location.href`.
+  `attach(id, token)` arms readiness/autoplay for a route already hard-loaded by native without
+  navigating again. `suspend()` pauses and refuses main-player playback while hidden; any
+  `play` event on the main video is immediately paused while suspended. `navigate`/`attach`
+  clear the suspended state.
+- For a token-bearing request, polls at 110 ms across stale route/player-data reads (until a
+  9 s timeout) and posts `watchStage`: `route`, `ui` (player + video + watch chrome, or 1.2 s
+  fallback), `playing` (main video actually playing), `frame` (first
+  `requestVideoFrameCallback`, or an 80 ms fallback), `failed` on timeout. Autoplay makes at
+  most 8 `playVideo()` nudges inside a 4.5 s window and stops once playback starts or the video
+  has advanced past 0.5 s; a later user pause is never overridden.
+- With `window.__onlyuWatchPerf` (`ONLYU_WATCH_PERF=1` at launch), logs
+  `watch-lifecycle perf <event> …` timestamps to Diagnostics.
+- Harness: `node scripts/tests/watch-lifecycle.test.mjs Onlyu/Scripts/watch-lifecycle.js`.
 
 ---
 

@@ -12,7 +12,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.0';
+  var VERSION = '0.3.0';
   var SCRIPT = 'watch-router';
 
   function post(payload) {
@@ -89,8 +89,39 @@
     try { event.preventDefault(); } catch (e3) { /* ignore */ }
     try { event.stopPropagation(); } catch (e4) { /* ignore */ }
     try { if (typeof event.stopImmediatePropagation === 'function') { event.stopImmediatePropagation(); } } catch (e5) { /* ignore */ }
-    post({ type: 'openWatch', videoId: videoId, href: String(url.pathname || '/watch') + String(url.search || '') });
+    var meta = anchorMeta(anchor);
+    post({
+      type: 'openWatch',
+      videoId: videoId,
+      href: String(url.pathname || '/watch') + String(url.search || ''),
+      title: meta.title,
+      thumbnailURL: meta.thumbnailURL
+    });
     log('info', 'browse tap → openWatch ' + videoId);
+  }
+
+  // Best-effort metadata for the native loading cover. The bridge decoder treats both fields
+  // as optional, so a changed YouTube card layout only means a plainer loading cover.
+  function cleanText(value) {
+    return String(value || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  }
+
+  function anchorMeta(anchor) {
+    var title = '';
+    var thumbnailURL = null;
+    try {
+      var titleNode = anchor.querySelector('#video-title, .yt-core-attributed-string, [class*="video-title"], h3');
+      title = cleanText((titleNode && titleNode.textContent) || anchor.getAttribute('title') || anchor.getAttribute('aria-label') || anchor.textContent);
+    } catch (e) { title = ''; }
+    if (!title) {
+      try { title = cleanText(anchor.getAttribute('aria-label') || anchor.getAttribute('title')); } catch (e2) { title = ''; }
+    }
+    try {
+      var img = anchor.querySelector('img');
+      var raw = img ? String(img.currentSrc || img.src || img.getAttribute('src') || '') : '';
+      if (/^https?:\/\//i.test(raw)) { thumbnailURL = raw; }
+    } catch (e3) { thumbnailURL = null; }
+    return { title: title || null, thumbnailURL: thumbnailURL };
   }
 
   // ===========================================================================

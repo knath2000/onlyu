@@ -33,7 +33,7 @@ Onlyu is a **web-native wrapper**: YouTube's mobile website is the entire produc
 │                                                                               │
 │ Injected (page world, all frames)                                              │
 │   documentStart: codec-guard.js → adblock.js → background.js → native-audio.js → fullscreen.js │
-│   documentEnd:   ui-cleanup.js → queue-bridge.js → miniplayer.js → watch-router.js → tab-bar.js (top frame) │
+│   documentEnd:   ui-cleanup.js → queue-bridge.js → watch-lifecycle.js → miniplayer.js → watch-router.js → tab-bar.js │
 │                                                                               │
 │ Native services (added in later phases)                                        │
 │   QueueStore · SleepTimer · Diagnostics                                       │
@@ -54,6 +54,7 @@ Onlyu is a **web-native wrapper**: YouTube's mobile website is the entire produc
 | Sleep timer | Swift timer → JS `video.pause()` | Trivial native capability |
 | Keep-in-app navigation | `WKNavigationDelegate` / `WKUIDelegate` | Prevent bounces to the native YouTube app and `youtube://` links; route browse `/watch` hard navigations/popups to the watch web view |
 | Miniplayer / home preserved | Two web views + Swift frame animation (`BrowserController`) + `watch-router.js` | Browse home is never navigated or reloaded; the watch web view owns the player and shrinks/grows in place over it (Stage 2, v0.9.9 — single-webview navigation destroys the watch player) |
+| Fast watch opens + synchronized reveal | Retained watch web view, `watch-lifecycle.js`, native `WatchLoadingCoverView` (`BrowserController`) | First open hard-loads `/watch`; dismissed watch views stay warm behind browse and later opens use YouTube's SPA router (no second cold boot). A cover with the tapped thumbnail hides intermediate paint until the lifecycle probe reports primary UI + playback ready, then fades out. The view is released on memory warnings |
 
 ## 3. Web view configuration (fixed decisions)
 
@@ -95,8 +96,9 @@ Scripts are plain `.js` files in `Onlyu/Scripts/`, copied into the bundle as res
 | 4 | `fullscreen.js` | document start | all | Make `requestFullscreen` route to `video.webkitEnterFullscreen()`; expose PiP helpers |
 | 5 | `ui-cleanup.js` | document end | all | CSS/JS cleanup: banners, feed ads, optional Shorts hiding, dark theme |
 | 6 | `queue-bridge.js` | document end | all | Inject "Play next/last in queue" into YouTube's three-dot video menu, report watch-player events/navigation, expose `window.__onlyuQueue` (top YouTube frame only) |
+| 6b | `watch-lifecycle.js` | document end | top frame only | Retained watch document lifecycle (watch role only): report SPA-router readiness (`watchShell`) and route id changes (`watchRoute`); `window.__onlyuWatch.navigate(id, token)` SPA-navigates via a synthetic `/watch` anchor, `attach(id, token)` arms a hard-loaded route, `suspend()` keeps a hidden retained page silent; reports `watchStage` (`route`/`ui`/`playing`/`frame`/`failed`) and performs one-shot autoplay nudges while the target route/player data settle |
 | 7 | `miniplayer.js` | document end | top frame only | Miniplayer (Stage 2): enters card mode inside the watch web view (viewport-filling CSS, in-player chevron, pause/play/close/tap-to-expand controls), posts `miniplayer active` (native shrinks the watch web view to the card frame over the untouched browse web view), expand/close post `action:"expand"|"close"`; exposes `window.__onlyuMini` |
-| 8 | `watch-router.js` | document end | top frame only | Stage 2 router: browse `/watch` link taps → `openWatch`; watch back → `watchExit`; watch home link/logo button → `tabSelect home` |
+| 8 | `watch-router.js` | document end | top frame only | Stage 2 router: browse `/watch` link taps → `openWatch` with optional title/thumbnail metadata for the native loading cover; watch back → `watchExit`; watch home link/logo button → `tabSelect home` |
 | 9 | `tab-bar.js` | document end | top frame only | Native bottom tab bar support: hide YouTube's pivot bar with opacity/pointer-events (keeping its layout so the avatar image lazy-loads), report selected tab + avatar URL (`tabState`), expose `window.__onlyuTabs.select(key)` clicking YouTube's real pivot tab for SPA navigation |
 
 `WebViewConfigurationBuilder` adds one tiny bootstrap `WKUserScript` before the modules (`window.__onlyuMediaPolicy = { version: 1, hardwareDecodeRequired: bool }`). It is not a separate module: it only tells `codec-guard.js` whether WebKit is already enforcing hardware decode.
@@ -130,8 +132,11 @@ All payloads are plain objects with a `type` string. Unknown types are ignored (
 | `log` | `{ script, level, message }` | Errors and milestones only | `os_log` / diagnostics |
 | `navigation` | `{ url }` | `origin + pathname + search` changed (hash ignored) | Queue context, diagnostics |
 | `miniplayer` | `{ state: "active" \| "closed", action?: "expand" \| "close" }` | Card opened (native shrinks watch web view) or closed (expand grows it back / close dismisses it) | Native watch-web-view frame animation |
-| `openWatch` | `{ videoId, href }` | Browse tap on a /watch link (`watch-router.js`) | Opens the video in the watch web view |
-| `watchExit` | `{}` | Watch back control (`watch-router.js`) | Dismisses the watch web view to browse |
+| `openWatch` | `{ videoId, href, title?, thumbnailURL? }` | Browse tap on a /watch link (`watch-router.js`) | Opens the video in the watch web view; optional metadata feeds the native loading cover |
+| `watchShell` | `{ state: "ready", reason, href }` | The watch document's SPA router is usable (`watch-lifecycle.js`) | Enables retained-page SPA navigation; a hard-loaded request is attached to the new document |
+| `watchStage` | `{ token, videoId, stage: "route" \| "ui" \| "playing" \| "frame" \| "failed" \| "fallback-hard", elapsedMs }` | Readiness of the native watch request identified by `token` (`watch-lifecycle.js`) | Reveal gate for the loading cover; stale tokens are ignored |
+| `watchRoute` | `{ videoId, href }` | The watch document's `/watch?v=` id changed (initial or SPA) | Keeps `currentWatchVideoId` aligned without a native page load |
+| `watchExit` | `{}` | Watch back control (`watch-router.js`) | Dismisses the watch presentation to browse (document retained) |
 | `tabState` | `{ active: "home" \| "shorts" \| "subscriptions" \| "you" \| null, avatarURL: string? }` | Browse pivot-bar selection / avatar changed (`tab-bar.js`) | Native `OnlyuTabBar` highlight + You avatar |
 | `tabSelect` | `{ tab: "home" }` | Watch top-left logo or `/` link tapped (`watch-router.js`) | Same path as tapping the native tab: miniplayer + browse tab switch |
 
@@ -140,7 +145,8 @@ All payloads are plain objects with a `type` string. Unknown types are ignored (
 Native drives the page with `evaluateJavaScript`. Two kinds of calls:
 
 - **Queue bridge commands** (Phase 5, `BrowserController` extension): `window.__onlyuQueue.playVideoById(id)`, `.pause()`, `.play()`, `.seekTo(s)`, `.setRate(r)`, `.getState()`, `.sweep()`. `playVideo(id:)` validates the id (`^[A-Za-z0-9_-]{6,20}$`) and JSON-quotes it before interpolating. `playVideoById` uses YouTube's own SPA router via a synthetic watch anchor (replay via `seekTo(0)` + `playVideo()` when the id is already current; hard-navigation fallback after 2.5 s).
-- **Module hooks** exposed as namespaced functions: `window.__onlyuBg.*` (background), `window.__onlyuFs.enterPiP()` (fullscreen/PiP), `window.__onlyuQueue.*` (queue), `window.__onlyuMini.canStartAt/prepare/commit/cancel/enter/exit/expand/state` (miniplayer), `window.__onlyuTabs.select(key)/state()` (native bottom bar).
+- **Module hooks** exposed as namespaced functions: `window.__onlyuBg.*` (background), `window.__onlyuFs.enterPiP()` (fullscreen/PiP), `window.__onlyuQueue.*` (queue), `window.__onlyuWatch.navigate(id, token)/attach(id, token)/suspend()/state()` (retained watch lifecycle), `window.__onlyuMini.canStartAt/prepare/commit/cancel/enter/exit/expand/state` (miniplayer), `window.__onlyuTabs.select(key)/state()` (native bottom bar).
+- **Watch open coordinator (`BrowserController`).** `openWatch` creates the watch web view on first use and hard-loads the requested URL. `dismissWatch` suspends playback and keeps the document in the hierarchy behind browse rather than destroying it. A later open with `watchDocumentReady && watchSpaReady` calls `window.__onlyuWatch.navigate(id, token)`; a hard load calls `attach(id, token)` when the new document reports `watchShell`. A native thumbnail cover is shown from tap until the request reports `ui` plus playback (`playing`/`frame`), with a 0.8 s UI-only grace period and a 6 s hard cap. The hidden retained view is released on a memory warning. `ONLYU_WATCH_PERF=1` turns on the JS lifecycle's timestamped `watch-lifecycle perf …` logs in Diagnostics. Retained SPA opening and the synchronized reveal were confirmed on device on 2026-12-22.
 - **Native bottom tab bar (`OnlyuTabBar.swift`).** `ContentView` lays out `WebViewContainer` and `OnlyuTabBar` in a `VStack`, so the web views and the miniplayer card end above the bar (the bar paints its dark frosted background down behind the home indicator). The bar mirrors YouTube's mobile pivot bar: exact Home/Shorts/Subscriptions SVG paths bundled as template assets (`TabHomeOutline/Filled`, `TabShortsOutline/Filled`, `TabSubsOutline/Filled`), the signed-in avatar from `.pivot-you img`, 56pt content height + bottom safe area, and the sampled dark navy gradient/hairline. `tab-bar.js` hides YouTube's own pivot bar with `opacity: 0; pointer-events: none` (not `display:none` — the avatar is lazy-loaded only while the bar has a layout box) and clicks the real `.pivot-*` tab so YouTube's SPA router handles navigation without reloading home. Tapping a tab while the watch view is full-screen enters the miniplayer card first (fallback: dismiss after 0.7 s if the page cannot enter), keeping playback alive while the browse view switches.
 - **Miniplayer calls are synchronous with respect to painting.** The gesture coordinator runs `canStartAt`/`prepare`/`commit` from a touch handler and waits for the result on the runloop (bounded ~0.2 s); the page handlers are pure DOM/player calls so they return in the first turn. `commit` must keep that contract.
 

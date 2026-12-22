@@ -108,8 +108,10 @@ enum WebViewConfigurationBuilder {
         let safeRole = role == "watch" ? "watch" : "browse"
         let disableNativeAudio = ProcessInfo.processInfo.environment["ONLYU_DISABLE_NATIVE_AUDIO"] == "1"
         let flag = disableNativeAudio ? "true" : "false"
+        let watchPerf = ProcessInfo.processInfo.environment["ONLYU_WATCH_PERF"] == "1"
+        let perfFlag = watchPerf ? "true" : "false"
         configuration.userContentController.addUserScript(WKUserScript(
-            source: "window.__onlyuRole = \"\(safeRole)\"; window.__onlyuDisableNativeAudio = \(flag);",
+            source: "window.__onlyuRole = \"\(safeRole)\"; window.__onlyuDisableNativeAudio = \(flag); window.__onlyuWatchPerf = \(perfFlag);",
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
