@@ -66,6 +66,8 @@ final class NativeAudioHandoff {
     private var pageYielded = false
     private var handoffQueuedTime: Double?
     private var handoffQueuedRate: Double?
+    private var handoffGeneration = 0
+    private var handoffSeekPending = false
     private var handoffAborted = false
 
     // Lock-screen Now Playing ownership while the native player is the audible source.
@@ -106,6 +108,7 @@ final class NativeAudioHandoff {
     /// True while the native player actually owns lock-screen playback (handoff begun or
     /// pending). The web-fallback remote controller stands down while this is true.
     var isHandoffActive: Bool { inHandoff || pendingHandoff }
+    var ownsRemoteCommands: Bool { inHandoff && !pendingHandoff && pageYielded }
 
     // MARK: Page messages
 
@@ -753,6 +756,8 @@ final class NativeAudioHandoff {
     }
 
     private func cancelHandoffTasks() {
+        handoffGeneration += 1
+        handoffSeekPending = false
         handoffFallbackTask?.cancel()
         handoffFallbackTask = nil
         handoffTimeoutTask?.cancel()
@@ -823,6 +828,7 @@ final class NativeAudioHandoff {
     /// ~0.5 s echo and ~1.5 s double-stream overlap).
     private func beginHandoff(at time: Double, rate: Double, source: String) {
         cancelHandoffTasks()
+        let generation = handoffGeneration
         pendingHandoff = false
         handoffQueuedTime = nil
         handoffQueuedRate = nil
@@ -843,14 +849,25 @@ final class NativeAudioHandoff {
         publishNowPlayingInfo(rate: 0)
         startNowPlayingRefresh()
         if needsSeek {
+            handoffSeekPending = true
             player.seek(
                 to: CMTime(seconds: target, preferredTimescale: 600),
                 toleranceBefore: .zero,
                 toleranceAfter: .zero
             ) { [weak self] finished in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.handoffGeneration == generation else { return }
+                    self.handoffSeekPending = false
                     self.log("handoff LEAVE seek finished=\(finished ? 1 : 0) target=\(self.fmt(target)) source=\(source)")
+                    guard finished else {
+                        self.abortPendingHandoff(reason: "seek-cancelled")
+                        return
+                    }
+                    guard self.lastWebPlaying else {
+                        player.pause()
+                        self.publishNowPlayingInfo(rate: 0)
+                        return
+                    }
                     self.unmuteAfterHandoffSeek(target: target, source: source, needsSeek: true)
                 }
             }
@@ -860,7 +877,7 @@ final class NativeAudioHandoff {
     }
 
     private func unmuteAfterHandoffSeek(target: Double, source: String, needsSeek: Bool) {
-        guard inHandoff, !pendingHandoff, prepared, let player, let item, item.status == .readyToPlay else {
+        guard inHandoff, !pendingHandoff, lastWebPlaying, prepared, let player, let item, item.status == .readyToPlay else {
             log("handoff LEAVE unmute skipped (handoff ended) source=\(source)")
             return
         }
@@ -970,7 +987,7 @@ final class NativeAudioHandoff {
     private func evaluateHandoffReturn(time: Double, playing: Bool, rate: Double) {
         let safeTime = time.isFinite ? max(0, time) : 0
         let safeRate = rate.isFinite && rate > 0 ? rate : 1
-        let payload = "{\"time\":\(safeTime),\"playing\":\(playing ? "true" : "false"),\"rate\":\(safeRate)}"
+        let payload = "{\"videoId\":\(jsString(videoId ?? "")),\"time\":\(safeTime),\"playing\":\(playing ? "true" : "false"),\"rate\":\(safeRate)}"
         evaluate("(function(){try{var a=window.__onlyuNativeAudio;" +
             "if(a&&a.handoffReturn)a.handoffReturn(\(payload));}catch(e){}})()")
     }
@@ -1040,6 +1057,8 @@ final class NativeAudioHandoff {
 
     private func handleRemotePlay() {
         guard inHandoff, prepared, let player else { return }
+        lastWebPlaying = true
+        guard !handoffSeekPending else { return }
         _ = ensureExclusiveSession(reason: "remote-play", alwaysLog: false)
         player.isMuted = false
         let rate = Float(lastWebRate)
@@ -1060,8 +1079,8 @@ final class NativeAudioHandoff {
     }
 
     private func handleRemoteToggle() {
-        guard let player else { return }
-        if player.rate != 0 {
+        guard player != nil else { return }
+        if lastWebPlaying {
             handleRemotePause()
         } else {
             handleRemotePlay()

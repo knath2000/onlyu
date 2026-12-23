@@ -121,7 +121,9 @@
     // the exact media time before native unmutes its AVPlayer (no overlap / echo), then
     // restores the mute state on handoffReturn.
     preHandoffMuted: false,
-    pausedByHandoff: false
+    pausedByHandoff: false,
+    yieldedVideo: null,
+    yieldedVideoId: ''
   };
 
   var handoffAckTimer = null;
@@ -686,13 +688,16 @@
     state.pendingYieldVideoId = '';
     state.pendingYieldWasPlaying = false;
     if (!wasYielding) { return; }
-    var video = currentVideo();
+    var video = state.yieldedVideo || currentVideo();
     var restoreMuted = !!state.preHandoffMuted;
+    state.yieldedVideo = null;
+    state.yieldedVideoId = '';
     state.preHandoffMuted = false;
     info('handoff rollback (' + reason + ') -> restoring web video');
     if (!video) { return; }
     try { video.muted = restoreMuted; } catch (e) { warn('handoff rollback unmute failed: ' + e); }
-    if (resume !== false && !video.ended && video.paused) {
+    if (resume !== false && video === currentVideo() && !video.ended && video.paused &&
+        !(window.__onlyuBg && window.__onlyuBg.isExplicitlyPaused && window.__onlyuBg.isExplicitlyPaused())) {
       try {
         var promise = video.play();
         if (promise && typeof promise.then === 'function') {
@@ -736,6 +741,8 @@
     var rate = Number(video.playbackRate) || 1;
     state.preHandoffMuted = !!video.muted;
     state.pausedByHandoff = true;
+    state.yieldedVideo = video;
+    state.yieldedVideoId = videoId;
     state.lastWebTime = time;
     state.lastWebRate = rate;
     state.lastWebPlaying = true;
@@ -786,7 +793,8 @@
       var video = currentVideo();
       var pendingId = state.pendingYieldVideoId;
       var wasPlaying = state.pendingYieldWasPlaying;
-      if (video && wasPlaying && !video.ended) {
+      if (video && wasPlaying && !video.paused && !video.ended && videoIdFromLocation() === pendingId &&
+          !(window.__onlyuBg && window.__onlyuBg.isExplicitlyPaused && window.__onlyuBg.isExplicitlyPaused())) {
         info('native ready during leave -> yielding web video now video=' + pendingId);
         yieldToNative(video, pendingId, 'prepared');
       } else {
@@ -832,7 +840,7 @@
 
   api.handoffReturn = function (payload) {
     var data = payload || {};
-    var video = currentVideo();
+    var video = state.yieldedVideo || currentVideo();
     var time = Number(data.time);
     var playing = !!data.playing;
     var rate = Number(data.rate) || 1;
@@ -849,6 +857,10 @@
         ' rate=' + rate + ' video=' + Boolean(video));
       return;
     }
+    if (data.videoId && data.videoId !== state.yieldedVideoId) { return; }
+    var isCurrent = video === currentVideo() && videoIdFromLocation() === state.yieldedVideoId;
+    state.yieldedVideo = null;
+    state.yieldedVideoId = '';
     clearHandoffAckTimer();
     state.handoffActive = false;
     state.handoffPending = false;
@@ -865,6 +877,7 @@
         state.pausedByHandoff = false;
         state.preHandoffMuted = false;
       }
+      if (!isCurrent) { return; }
       if (isFinite(time) && time >= 0) {
         var target = time;
         if (isFinite(video.duration) && video.duration > 0) {

@@ -305,8 +305,7 @@
   bg.leaveForeground = function () {
     var now = Date.now();
     hiddenAt = now;
-    userPausedInCycle = false;
-    lastRemotePauseAt = 0;
+    // Preserve explicit pauses across a rapid leave until playback actually resumes.
     var startVideo = currentVideo();
     var startTime = Number(startVideo && startVideo.currentTime);
     stallLastTime = isFinite(startTime) ? startTime : 0;
@@ -355,8 +354,6 @@
     inBackgroundCycle = false;
     hiddenAt = 0;
     wasPlaying = false;
-    userPausedInCycle = false;
-    lastRemotePauseAt = 0;
     stallLastTime = 0;
     stallLastProgressAt = 0;
     stallLastKickAt = 0;
@@ -393,6 +390,7 @@
     if (!lastPauseAt) { return false; }
     var delta = now - lastPauseAt;
     if (delta < 0 || delta > SLOW_TRANSITION_TOLERANCE_MS) { return false; }
+    if (isUserInitiatedPause(lastPauseAt)) { return false; }
     if (delta <= TRANSITION_PAUSE_TOLERANCE_MS) { return true; }
     return !isUserInitiatedPause(lastPauseAt);
   }
@@ -435,6 +433,11 @@
       }
 
       lastPauseAt = Date.now();
+      if (isUserInitiatedPause(lastPauseAt)) {
+        userPausedInCycle = true;
+        stopHealTimer();
+        return;
+      }
       if (userPausedInCycle) {
         log('debug', 'pause after remote user pause -> respected ' + stateText());
         stopHealTimer();
@@ -577,7 +580,7 @@
    */
   bg.resumeAfterInterruption = function () {
     try {
-      if (handoffActive()) { return false; }
+      if (handoffActive() || userPausedInCycle) { return false; }
       var video = currentVideo();
       if (!video || isPlaying(video) || video.ended) { return false; }
       return tryPlay(video, 'interruption');
@@ -585,6 +588,18 @@
       return false;
     }
   };
+
+  bg.hasPlayableVideo = function () {
+    var video = currentVideo();
+    return !!video && !video.ended;
+  };
+  bg.isExplicitlyPaused = function () { return userPausedInCycle; };
+  document.addEventListener('playing', function (event) {
+    if (event.target === currentVideo() && !event.target.paused) {
+      userPausedInCycle = false;
+      lastRemotePauseAt = 0;
+    }
+  }, true);
 
   post({ type: 'scriptInstalled', script: 'background', version: VERSION });
 })();

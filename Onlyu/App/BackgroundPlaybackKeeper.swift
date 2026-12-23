@@ -21,6 +21,7 @@ final class BackgroundPlaybackKeeper {
     private static let enterForegroundJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.enterForeground && window.__onlyuBg.enterForeground());}catch(e){return false;}})()"
     private static let resumeJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.resume && window.__onlyuBg.resume());}catch(e){return false;}})()"
     private static let isPlayingJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.isPlaying && window.__onlyuBg.isPlaying());}catch(e){return false;}})()"
+    private static let hasPlayableVideoJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.hasPlayableVideo && window.__onlyuBg.hasPlayableVideo());}catch(e){return false;}})()"
     private static let resumeAfterInterruptionJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.resumeAfterInterruption && window.__onlyuBg.resumeAfterInterruption());}catch(e){return false;}})()"
 
     /// Background resume cadence: one attempt immediately on `didEnterBackground`, then one
@@ -53,6 +54,8 @@ final class BackgroundPlaybackKeeper {
     private var resumeTask: Task<Void, Never>?
     private var taskExpiryTask: Task<Void, Never>?
     private var wasPlayingAtInterruption = false
+    private var lifecycleGeneration = 0
+    private var interruptionGeneration = 0
 
     init(
         webViewProvider: @escaping () -> WKWebView?,
@@ -139,14 +142,17 @@ final class BackgroundPlaybackKeeper {
     /// Fires while the app is still on screen (lock button, Home, app switcher). The video has
     /// not been paused by the system yet, so this is the authoritative "was playing" snapshot.
     private func handleWillResignActive() {
+        lifecycleGeneration += 1
+        let generation = lifecycleGeneration
         let activated = PlaybackAudioSession.activate()
         let session = audioSessionStatus(activated)
         // Latch the handoff synchronously (the page yield + handoffStart message drives the
         // actual seek/unmute, including when the AVPlayer item is not ready yet).
         nativeHandoff?.willResignActive()
         Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.lifecycleGeneration == generation else { return }
             let playing = await self.evaluateBool(Self.leaveForegroundJS)
+            guard self.lifecycleGeneration == generation else { return }
             Log.background.debug("willResignActive: \(session, privacy: .public) leaveForeground -> \(playing, privacy: .public)")
             self.diagnostics.appendLog(
                 script: "background",
@@ -156,7 +162,9 @@ final class BackgroundPlaybackKeeper {
             // Web-fallback lock-screen controls: if the native handoff arms later its own
             // handlers take over (this controller declines while the handoff is active); if the
             // handoff aborts / never arms, these are the only route for a lock-screen pause.
-            if playing {
+            let hasVideo = playing ? true : await self.evaluateBool(Self.hasPlayableVideoJS)
+            guard self.lifecycleGeneration == generation else { return }
+            if hasVideo {
                 self.webFallbackRemote?.install()
             }
         }
@@ -164,6 +172,9 @@ final class BackgroundPlaybackKeeper {
 
     /** Fires when the app is interactive again, or after a transient inactive state (Control Center). */
     private func handleDidBecomeActive() {
+        lifecycleGeneration += 1
+        let generation = lifecycleGeneration
+        resumeTask?.cancel()
         endBackgroundTask()
         // Deliberately do NOT activate the audio session in the foreground: an active,
         // non-mixed main-process session interrupted WebKit's audio when the watch video
@@ -183,7 +194,7 @@ final class BackgroundPlaybackKeeper {
             message: "didBecomeActive (audio session restored to inactive mixable, wasExclusive=\(wasExclusive ? 1 : 0))"
         )
         Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.lifecycleGeneration == generation else { return }
             _ = await self.evaluateBool(Self.enterForegroundJS)
             Log.background.debug("didBecomeActive: enterForeground")
         }
@@ -292,6 +303,9 @@ final class BackgroundPlaybackKeeper {
 
         switch type {
         case .began:
+            interruptionGeneration += 1
+            let generation = interruptionGeneration
+            wasPlayingAtInterruption = false
             let reasonRaw = (info[AVAudioSessionInterruptionReasonKey] as? NSNumber)?.uintValue
             let reasonText = reasonRaw.map(String.init) ?? "none"
             let nativePrepared = nativeHandoff?.isPrepared == true
@@ -304,6 +318,7 @@ final class BackgroundPlaybackKeeper {
             Task { [weak self] in
                 guard let self else { return }
                 let playing = await self.evaluateBool(Self.isPlayingJS)
+                guard self.interruptionGeneration == generation else { return }
                 self.wasPlayingAtInterruption = playing
                 self.diagnostics.appendLog(
                     script: "background",
@@ -314,6 +329,7 @@ final class BackgroundPlaybackKeeper {
             }
 
         case .ended:
+            interruptionGeneration += 1
             let rawOptions = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
             let shouldResume = options.contains(.shouldResume)
@@ -329,7 +345,7 @@ final class BackgroundPlaybackKeeper {
             guard shouldResume else { return }
 
             PlaybackAudioSession.activate()
-            if nativeHandoff?.isPrepared == true {
+            if nativeHandoff?.ownsRemoteCommands == true {
                 nativeHandoff?.resumeAfterInterruption()
                 return
             }

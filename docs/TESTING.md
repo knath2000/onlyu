@@ -258,6 +258,18 @@ Diagnostics to stop it. Results appear in Recent logs and Copy diagnostics.
 **Phase 0 go/no-go (fill after device run):** record whether Test A and/or Test B played, seeked,
 locked, achieved acceptable quality/throughput, and whether the overlay/touch surface worked.
 
+## 12. Playback continuity after rapid actions
+
+The playback transition changes address stale lifecycle callbacks, native seek completion after a pause, remote command ownership while handoff is pending, and restoring the correct web video after navigation. Explicit pauses are preserved through background and interruption recovery. Locking with a paused video now installs web fallback controls when a playable video exists.
+
+The signed Debug build compiled and installed on the paired iPhone. Device verification of these scenarios is pending.
+
+- Lock and unlock immediately, then repeat while playback is starting. Check that audio and controls match the final app state.
+- Pause during handoff or seek, then play again from the lock screen. Confirm no unexpected restart after pausing.
+- Pause before locking and confirm lock-screen play resumes the video.
+- Switch videos or dismiss the watch view during a handoff. Confirm the new video keeps its own position and playback state.
+- Interrupt audio with another app or a call. Pause during the interruption and confirm playback stays paused afterward.
+
 ## 7. Smoke test for the weekly re-sign
 
 1. Play the first ad-test video; confirm a few minutes of uninterrupted playback.

@@ -162,7 +162,7 @@ final class WebFallbackRemoteControl {
     }
 
     /// The native handoff owns lock-screen commands while it is actually handling playback.
-    private var nativeOwnsPlayback: Bool { nativeHandoff.isHandoffActive }
+    private var nativeOwnsPlayback: Bool { nativeHandoff.ownsRemoteCommands }
 
     // MARK: Now Playing info from the web player
 
@@ -233,6 +233,11 @@ final class WebFallbackRemoteControl {
 
     private func clearNowPlaying() {
         guard nowPlayingPublished else { return }
+        if nativeOwnsPlayback {
+            nowPlayingPublished = false
+            nowPlayingLoggedKey = nil
+            return
+        }
         let center = MPNowPlayingInfoCenter.default()
         center.nowPlayingInfo = nil
         center.playbackState = .stopped
@@ -285,6 +290,7 @@ final class WebFallbackRemoteControl {
         log("remote-control: \(label) received (web fallback)")
         Task { [weak self] in
             guard let self else { return }
+            guard self.active, !self.nativeOwnsPlayback else { return }
             guard let webView = self.webViewProvider() else {
                 self.log("remote-control: \(label) failed (no web view)")
                 return
