@@ -637,6 +637,14 @@
       if (!target || target.tagName !== 'VIDEO') { return; }
       if (target !== currentVideo()) { return; }
       if (state.prepared || !state.earlyUnmuteAt) { return; }
+      // Native fullscreen controls do not necessarily emit a page click.
+      // Never use the early-unmute recovery to override a fullscreen pause.
+      if (target.webkitDisplayingFullscreen || target.webkitPresentationMode === 'fullscreen' ||
+          (window.__onlyuBg && window.__onlyuBg.isExplicitlyPaused && window.__onlyuBg.isExplicitlyPaused())) {
+        state.earlyUnmuteAt = 0;
+        info('early-unmute guard: preserving paused playback');
+        return;
+      }
       var now = Date.now();
       var elapsed = now - state.earlyUnmuteAt;
       if (elapsed < 0 || elapsed > EARLY_UNMUTE_WINDOW_MS) { state.earlyUnmuteAt = 0; return; }
@@ -730,6 +738,11 @@
   // reports `prepared` for this video (or was already prepared when leaving the foreground):
   // yielding to a not-yet-ready native player leaves both sources silent.
   function yieldToNative(video, videoId, source) {
+    if (!video || video.paused || video.ended ||
+        (window.__onlyuBg && window.__onlyuBg.isExplicitlyPaused && window.__onlyuBg.isExplicitlyPaused())) {
+      info('handoff yield skipped: web playback paused');
+      return;
+    }
     clearHandoffAckTimer();
     state.pendingYieldVideoId = '';
     state.pendingYieldWasPlaying = false;
@@ -886,7 +899,9 @@
         if (Math.abs(video.currentTime - target) > 0.05) { video.currentTime = target; }
       }
       if (isFinite(rate) && rate > 0) { video.playbackRate = rate; }
-      if (playing && !video.ended) {
+      var explicitlyPaused = window.__onlyuBg && window.__onlyuBg.isExplicitlyPaused &&
+        window.__onlyuBg.isExplicitlyPaused();
+      if (playing && !video.ended && !explicitlyPaused) {
         var promise = video.play();
         if (promise && typeof promise.then === 'function') {
           promise.then(function () { info('handoffReturn video.play resolved t=' + secondsText(video.currentTime)); },

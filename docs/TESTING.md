@@ -270,6 +270,27 @@ The signed Debug build compiled and installed on the paired iPhone. Device verif
 - Switch videos or dismiss the watch view during a handoff. Confirm the new video keeps its own position and playback state.
 - Interrupt audio with another app or a call. Pause during the interruption and confirm playback stays paused afterward.
 
+## 13. Paused playback across app transitions
+
+**Device-confirmed on the paired iPhone, 2026-12-23.** Pausing before locking
+keeps playback paused. The native fullscreen pause → switch apps flow also
+stays paused without repeated play/pause cycles.
+
+- Play, pause, then lock the screen. Verify silence and paused state on return.
+- Enter native fullscreen, pause, then immediately switch apps. Verify no
+  automatic restart or repeated play/pause on return.
+- Repeat after waiting a few seconds before switching.
+- Play without pausing, then lock or switch apps. Verify background audio continues.
+- Resume manually and repeat. Run `bash scripts/test-scripts.sh` for the
+  simulated transition and handoff checks.
+
+Fullscreen native controls can omit DOM clicks. `background.js` v0.5.4
+preserves a pause observed in native fullscreen before departure, including
+when the pause event is delayed. The early-unmute recovery in
+`native-audio.js` also stands down for fullscreen or explicit pauses.
+This conservative behavior can leave playback paused if iOS pauses it just
+before departure while fullscreen is active.
+
 ## 7. Smoke test for the weekly re-sign
 
 1. Play the first ad-test video; confirm a few minutes of uninterrupted playback.

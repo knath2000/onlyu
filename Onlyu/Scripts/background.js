@@ -21,7 +21,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.5.2';
+  var VERSION = '0.5.4';
 
   function post(payload) {
     try {
@@ -132,6 +132,49 @@
   // respect the user's press immediately, even inside the 3 s transition window (v0.5.2).
   var userPausedInCycle = false;
   var lastRemotePauseAt = 0;
+  var explicitPauseVideo = null;
+  var explicitPauseKey = '';
+  var fullscreenVideo = null;
+
+  function isNativeFullscreen(video) {
+    if (!video) { return false; }
+    return fullscreenVideo === video || video.webkitDisplayingFullscreen === true ||
+      video.webkitPresentationMode === 'fullscreen';
+  }
+
+  // Native fullscreen controls need not deliver a click to the page.
+  document.addEventListener('webkitbeginfullscreen', function (event) {
+    if (event.target && event.target.tagName === 'VIDEO') { fullscreenVideo = event.target; }
+  }, true);
+  document.addEventListener('webkitendfullscreen', function (event) {
+    if (event.target === fullscreenVideo) { fullscreenVideo = null; }
+  }, true);
+
+  function videoKey() {
+    try { var match = (location.search || '').match(/[?&]v=([^&]+)/); return (location.pathname || '') + ':' + (match ? match[1] : ''); }
+    catch (e) { return ''; }
+  }
+
+  function explicitlyPaused() {
+    if (!userPausedInCycle) { return false; }
+    if (explicitPauseVideo === currentVideo() && explicitPauseKey === videoKey()) { return true; }
+    clearPauseIntent();
+    return false;
+  }
+
+  function markPauseIntent() {
+    userPausedInCycle = true;
+    explicitPauseVideo = currentVideo();
+    explicitPauseKey = videoKey();
+    stopHealTimer();
+  }
+
+  function clearPauseIntent() {
+    userPausedInCycle = false;
+    explicitPauseVideo = null;
+    explicitPauseKey = '';
+    lastRemotePauseAt = 0;
+  }
 
   function currentVideo() {
     return document.querySelector('video.html5-main-video') || document.querySelector('video');
@@ -160,8 +203,9 @@
   }
 
   function tryPlay(video, source) {
-    if (!video || !video.paused || video.ended) { return false; }
+    if (explicitlyPaused() || !video || !video.paused || video.ended) { return false; }
     try {
+      log('debug', 'automatic playback request: ' + source);
       var promise = video.play();
       if (promise && typeof promise.then === 'function') {
         promise.then(function () {
@@ -225,7 +269,7 @@
 
   function healTick() {
     if (handoffActive()) { return; }
-    if (userPausedInCycle) { stopHealTimer(); return; }
+    if (explicitlyPaused()) { stopHealTimer(); return; }
     if (!inBackgroundCycle || !wasPlaying || !hiddenAt) { stopHealTimer(); return; }
     var now = Date.now();
     var elapsed = now - hiddenAt;
@@ -280,7 +324,7 @@
     // Re-issue play on the next task so the pause event from our own pause() drains first
     // (the pause listener ignores it); play() alone on a paused=false element is a no-op.
     setTimeout(function () {
-      if (!inBackgroundCycle || !wasPlaying || handoffActive() || userPausedInCycle) { return; }
+      if (!inBackgroundCycle || !wasPlaying || handoffActive() || explicitlyPaused()) { return; }
       if (currentVideo() !== video || !video.paused || video.ended) { return; }
       tryPlay(video, 'stall-kick');
     }, 0);
@@ -313,9 +357,16 @@
     stallLastKickAt = 0;
     internalPauseAt = 0;
     internalPauseVideo = null;
-    wasPlaying = isPlaying(startVideo);
-    var transitionPause = !wasPlaying && isTransitionPause(now);
-    if (transitionPause) {
+    // Fullscreen's native controls can pause without a DOM interaction or even a
+    // delivered pause event yet. Prefer the observed paused state at departure.
+    if (!inBackgroundCycle && isNativeFullscreen(startVideo) && startVideo.paused &&
+        !startVideo.ended && !handoffActive()) {
+      markPauseIntent();
+      log('debug', 'fullscreen paused at departure -> preserving pause');
+    }
+    wasPlaying = !explicitlyPaused() && isPlaying(startVideo);
+    var transitionPause = !wasPlaying && !explicitlyPaused() && isTransitionPause(now);
+    if (transitionPause && !explicitlyPaused()) {
       wasPlaying = true;
     }
     inBackgroundCycle = true;
@@ -346,7 +397,7 @@
     var wasPlayingInCycle = wasCycle && wasPlaying;
     var video = wasPlayingInCycle ? currentVideo() : null;
     var resumeOnReturn = !!(
-      !userPausedInCycle &&
+      !explicitlyPaused() &&
       video && video.paused && !video.ended &&
       lastPauseAt && now - lastPauseAt <= FOREGROUND_PAUSE_TOLERANCE_MS
     );
@@ -374,7 +425,16 @@
 
   // In-page user interaction tracking: a tap on YouTube's pause button (or a click / key)
   // fires these; the system home-indicator swipe does not reach the page.
-  function noteInteraction() { lastInteractionAt = Date.now(); }
+  function noteInteraction(event) {
+    lastInteractionAt = Date.now();
+    // Record intent before the media pause event, which can arrive after willResignActive.
+    var target = event && event.target;
+    var control = target && target.closest &&
+      target.closest('.ytp-play-button, .onlyu-mini-pause, .ytp-large-play-button');
+    if (!control || event.type !== 'click') { return; }
+    if (isPlaying(currentVideo())) { markPauseIntent(); }
+    else { clearPauseIntent(); }
+  }
   var INTERACTION_EVENTS = ['touchstart', 'pointerdown', 'mousedown', 'click', 'keydown'];
   for (var n = 0; n < INTERACTION_EVENTS.length; n++) {
     try { document.addEventListener(INTERACTION_EVENTS[n], noteInteraction, true); } catch (e) {}
@@ -433,12 +493,19 @@
       }
 
       lastPauseAt = Date.now();
+      // A pause observed in native fullscreen before departure may be a native
+      // control press. There is no reliable DOM indication of its origin.
+      if (!inBackgroundCycle && isNativeFullscreen(target) && !handoffActive() && !target.ended) {
+        markPauseIntent();
+        log('debug', 'fullscreen pause before departure -> preserving pause');
+        return;
+      }
       if (isUserInitiatedPause(lastPauseAt)) {
-        userPausedInCycle = true;
+        markPauseIntent();
         stopHealTimer();
         return;
       }
-      if (userPausedInCycle) {
+      if (explicitlyPaused()) {
         log('debug', 'pause after remote user pause -> respected ' + stateText());
         stopHealTimer();
         return;
@@ -471,7 +538,7 @@
   // mark an explicit user intent so the transition-pause logic never overrides a remote press.
   bg.remotePause = function () {
     var video = currentVideo();
-    userPausedInCycle = true;
+    markPauseIntent();
     lastRemotePauseAt = Date.now();
     stopHealTimer();
     if (!video || video.ended) {
@@ -496,8 +563,7 @@
       log('info', 'remote play -> no playable video ' + stateText());
       return false;
     }
-    userPausedInCycle = false;
-    lastRemotePauseAt = 0;
+    clearPauseIntent();
     var ok = tryPlay(video, 'remote-play');
     if (ok) {
       var t = Number(video.currentTime);
@@ -547,7 +613,7 @@
       var video = currentVideo();
       var status;
       if (handoffActive()) { status = 'skip:handoff-active'; }
-      else if (userPausedInCycle) { status = 'skip:user-paused'; }
+      else if (explicitlyPaused()) { status = 'skip:user-paused'; }
       else if (!inBackgroundCycle) { status = 'skip:not-in-cycle'; }
       else if (!wasPlaying) { status = 'skip:not-was-playing'; }
       else if (!hiddenAt || Date.now() - hiddenAt > TRANSITION_WINDOW_MS) { status = 'skip:window-expired'; }
@@ -580,7 +646,7 @@
    */
   bg.resumeAfterInterruption = function () {
     try {
-      if (handoffActive() || userPausedInCycle) { return false; }
+      if (handoffActive() || explicitlyPaused()) { return false; }
       var video = currentVideo();
       if (!video || isPlaying(video) || video.ended) { return false; }
       return tryPlay(video, 'interruption');
@@ -593,11 +659,11 @@
     var video = currentVideo();
     return !!video && !video.ended;
   };
-  bg.isExplicitlyPaused = function () { return userPausedInCycle; };
+  bg.isExplicitlyPaused = explicitlyPaused;
   document.addEventListener('playing', function (event) {
     if (event.target === currentVideo() && !event.target.paused) {
-      userPausedInCycle = false;
-      lastRemotePauseAt = 0;
+      // Playback has actually started, including keyboard and native media controls.
+      clearPauseIntent();
     }
   }, true);
 

@@ -97,7 +97,7 @@ vm.runInThisContext(code, { filename: 'background.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.5.2'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.5.4'),
   'scriptInstalled posted'
 );
 const bg = window.__onlyuBg;
@@ -205,6 +205,7 @@ assert.ok(logs().some((m) => m.includes('left foreground (not playing') === fals
 // --- 8. a user pause after the 3 s window is respected -------------------------
 bg.enterForeground();
 video.paused = false;
+for (const fn of docListeners.playing || []) fn({ target: video });
 assert.equal(bg.leaveForeground(), true);
 await sleep(3200);
 video.paused = true;
@@ -241,6 +242,7 @@ assert.equal(video.paused, true);
 // 1393 ms before leaveForeground and no in-page touch event fires for the system gesture.
 bg.enterForeground();
 video.paused = false;
+for (const fn of docListeners.playing || []) fn({ target: video });
 await sleep(10);
 video.paused = true;
 firePause(); // system pause at gesture recognition (no cycle active: just records lastPauseAt)
@@ -262,7 +264,58 @@ assert.equal(bg.leaveForeground(), false, 'in-app pause followed by swipe home i
 assert.equal(bg.resume(), false, 'it is not undone in the background');
 assert.equal(video.paused, true);
 
-// --- 9. interruption resume plays a paused video regardless of the window ------
+// A player pause click is recorded before the asynchronous media pause event.
+bg.enterForeground();
+video.paused = false;
+for (const fn of docListeners.playing || []) fn({ target: video });
+const pauseControl = { closest() { return this; } };
+for (const fn of docListeners.click || []) fn({ type: 'click', target: pauseControl });
+video.paused = true;
+// Simulate resign arriving before the pause event.
+assert.equal(bg.leaveForeground(), false, 'explicit pause wins over playing/transition snapshot');
+firePause();
+const callsAfterClickPause = video.playCalls;
+assert.equal(bg.resume(), false);
+assert.equal(bg.resumeAfterInterruption(), false);
+bg.enterForeground();
+assert.equal(video.paused, true);
+assert.equal(video.playCalls, callsAfterClickPause);
+for (const fn of docListeners.click || []) fn({ type: 'click', target: pauseControl });
+assert.equal(bg.isExplicitlyPaused(), false, 'play control clears pause intent');
+video.paused = false;
+
+// Native fullscreen controls do not dispatch a DOM click.
+function fullscreenEvent(type) {
+  for (const fn of docListeners[type] || []) fn({ target: video });
+}
+bg.enterForeground();
+video.paused = false;
+for (const fn of docListeners.playing || []) fn({ target: video });
+fullscreenEvent('webkitbeginfullscreen');
+video.paused = true;
+firePause();
+const fullscreenPauseCalls = video.playCalls;
+assert.equal(bg.leaveForeground(), false, 'native fullscreen pause survives immediate departure');
+assert.equal(bg.resume(), false);
+assert.equal(bg.resumeAfterInterruption(), false);
+await sleep(350);
+assert.equal(video.playCalls, fullscreenPauseCalls);
+bg.enterForeground();
+assert.equal(video.paused, true);
+video.paused = false;
+for (const fn of docListeners.playing || []) fn({ target: video });
+video.paused = true; // pause event has not arrived yet
+assert.equal(bg.leaveForeground(), false, 'fullscreen pause with delayed event is preserved');
+firePause();
+bg.enterForeground();
+video.paused = false;
+for (const fn of docListeners.playing || []) fn({ target: video });
+assert.equal(bg.leaveForeground(), true, 'playing fullscreen can background');
+bg.enterForeground();
+fullscreenEvent('webkitendfullscreen');
+
+// --- 9. interruption resume plays a system-paused video -------------------------
+video.paused = true;
 assert.equal(bg.resumeAfterInterruption(), true, 'resumeAfterInterruption plays');
 assert.equal(video.paused, false);
 assert.equal(bg.resumeAfterInterruption(), false, 'no-op when already playing');
@@ -413,6 +466,7 @@ assert.equal(video.paused, true, 'returning to the foreground leaves the remote-
 // --- 9g. a remote pause right before returning is not undone by return-resume ---
 bg.enterForeground();
 video.paused = false;
+for (const fn of docListeners.playing || []) fn({ target: video });
 assert.equal(bg.leaveForeground(), true);
 assert.equal(bg.remotePause(), true);
 await sleep(20); // pause event lands within the 500 ms return tolerance
@@ -425,6 +479,7 @@ assert.equal(video.playCalls, callsBeforeReturnRemotePaused, 'no play() on retur
 // --- 9h. remote play / toggle resumes (and restarts the watchdog) --------------
 bg.enterForeground();
 video.paused = false;
+for (const fn of docListeners.playing || []) fn({ target: video });
 assert.equal(bg.leaveForeground(), true);
 assert.equal(bg.remotePause(), true);
 await sleep(20);
