@@ -127,6 +127,41 @@ function fireInteraction() {
   }
 }
 
+// Temporary inactivity must not yield audio or start the background recovery loop.
+video.paused = false;
+const initialPauseCalls = video.pauseCalls;
+const initialPlayCalls = video.playCalls;
+assert.equal(bg.prepareDeparture(), true);
+assert.equal(video.pauseCalls, initialPauseCalls);
+assert.equal(video.playCalls, initialPlayCalls);
+assert.equal(handoffCalls.length, 0);
+video.paused = true; // WebKit interrupted playback while inactive
+firePause();
+bg.enterForeground();
+assert.equal(video.paused, false, 'temporary system interruption recovers on return');
+assert.equal(handoffCalls.filter(([action]) => action === 'leave').length, 0);
+handoffCalls.length = 0;
+
+// Background entry retains the pre-interruption intent and yields only once.
+assert.equal(bg.prepareDeparture(), true);
+video.paused = true;
+firePause();
+assert.equal(bg.leaveForeground(), true);
+assert.equal(video.paused, false);
+assert.deepEqual(handoffCalls, [['leave', true]]);
+bg.enterForeground();
+handoffCalls.length = 0;
+
+// An explicit pause during inactivity must survive returning to the app.
+assert.equal(bg.prepareDeparture(), true);
+bg.remotePause();
+bg.enterForeground();
+assert.equal(video.paused, true);
+bg.remotePlay();
+handoffCalls.length = 0;
+await Promise.resolve();
+messages.length = 0;
+
 // --- 2. leaveForeground snapshot + swallowed lifecycle events ------------------
 video.paused = false;
 for (const type of ['visibilitychange', 'webkitvisibilitychange', 'pagehide', 'freeze', 'blur']) {

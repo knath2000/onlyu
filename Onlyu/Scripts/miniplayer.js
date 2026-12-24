@@ -1569,12 +1569,35 @@
     try { return String(video.currentSrc || video.src || ''); } catch (e) { return ''; }
   }
 
+  var cardInlineStyles = [];
+
+  function rememberCardStyle(el, property) {
+    if (cardInlineStyles.some(function (entry) { return entry.el === el && entry.property === property; })) { return; }
+    var style = el.style;
+    cardInlineStyles.push({ el: el, property: property,
+      value: style.getPropertyValue(property), priority: style.getPropertyPriority(property) });
+  }
+
+  function restoreCardStyles() {
+    cardInlineStyles.forEach(function (entry) {
+      try {
+        if (entry.value) { entry.el.style.setProperty(entry.property, entry.value, entry.priority); }
+        else { entry.el.style.removeProperty(entry.property); }
+      } catch (e) { /* ignore detached nodes */ }
+    });
+    cardInlineStyles = [];
+  }
+
   function forceCardVisible(container, player, video) {
     var targets = [container, player, video];
     for (var i = 0; i < targets.length; i++) {
       var el = targets[i];
       if (!el || !el.style || typeof el.style.setProperty !== 'function') { continue; }
       try {
+        if (i < 2 && (el === container || el === player)) { rememberCardStyle(el, 'display'); }
+        rememberCardStyle(el, 'visibility');
+        rememberCardStyle(el, 'opacity');
+        if (el === container) { rememberCardStyle(el, 'pointer-events'); }
         if (i < 2 && (el === container || el === player)) { el.style.setProperty('display', 'block', 'important'); }
         el.style.setProperty('visibility', 'visible', 'important');
         el.style.setProperty('opacity', '1', 'important');
@@ -1670,6 +1693,7 @@
     if (state.kickTimer) { clearTimeout(state.kickTimer); state.kickTimer = null; }
     try { document.documentElement.classList.remove(HTML_CLASS); } catch (e) { /* ignore */ }
     removeCardControls();
+    restoreCardStyles();
     try { document.body.style.overflow = ''; } catch (e) { /* ignore */ }
     if (player) {
       setMinimized(player, false);
@@ -1677,7 +1701,7 @@
     }
     if (wasActive) {
       var action = (options && options.action) || 'close';
-      post({ type: 'miniplayer', state: 'closed', action: action });
+      if (!(options && options.silent)) { post({ type: 'miniplayer', state: 'closed', action: action }); }
       log('info', 'closed miniplayer (' + action + ') video=' + String(state.videoId || '-'));
       schedule(ensureChevron, 60);
     }

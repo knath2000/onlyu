@@ -121,6 +121,7 @@
   }
 
   var inBackgroundCycle = false;
+  var departure = null;
   var hiddenAt = 0;
   var wasPlaying = false;
   var healTimer = null;
@@ -364,17 +365,23 @@
       markPauseIntent();
       log('debug', 'fullscreen paused at departure -> preserving pause');
     }
-    wasPlaying = !explicitlyPaused() && isPlaying(startVideo);
+    var savedPlaying = departureMatches(startVideo) && departure.playing &&
+      !(lastPauseAt >= departure.at && isUserInitiatedPause(lastPauseAt));
+    wasPlaying = !explicitlyPaused() && (isPlaying(startVideo) || savedPlaying);
     var transitionPause = !wasPlaying && !explicitlyPaused() && isTransitionPause(now);
     if (transitionPause && !explicitlyPaused()) {
       wasPlaying = true;
     }
     inBackgroundCycle = true;
+    departure = null;
     resumeAttempts = 0;
     if (wasPlaying) { startHealTimer(); } else { stopHealTimer(); }
     log('debug', 'leaveForeground: playing=' + String(wasPlaying) +
       (transitionPause ? ' (system pause ' + String(now - lastPauseAt) + ' ms before resign)' : '') +
       ' ' + stateText());
+    // WebKit may already have paused during inactivity. Restore the intended state before
+    // asking the handoff to yield the web player; the fallback timer covers a failed play.
+    if (wasPlaying && savedPlaying && startVideo && startVideo.paused) { tryPlay(startVideo, 'background-entry'); }
     notifyHandoff('onLeaveForeground', wasPlaying);
     // Keep the heal timer alive even when a handoff is active: healTick() returns immediately
     // while handoffActive() is true, but if the handoff aborts / never arms (lock race with
@@ -394,6 +401,11 @@
   bg.enterForeground = function () {
     var now = Date.now();
     var wasCycle = inBackgroundCycle;
+    var transientVideo = !wasCycle ? currentVideo() : null;
+    var resumeTransient = departureMatches(transientVideo) && departure.playing &&
+      !explicitlyPaused() && transientVideo && transientVideo.paused && !transientVideo.ended &&
+      !(lastPauseAt >= departure.at && isUserInitiatedPause(lastPauseAt));
+    departure = null;
     var wasPlayingInCycle = wasCycle && wasPlaying;
     var video = wasPlayingInCycle ? currentVideo() : null;
     var resumeOnReturn = !!(
@@ -413,7 +425,9 @@
     // Let the handoff unwind/roll back first: it may restore and resume the web video itself,
     // and it may clear its active flag so the final resume below is no longer suppressed.
     notifyHandoff('onEnterForeground', wasPlayingInCycle);
-    if (resumeOnReturn && !handoffActive()) {
+    if (resumeTransient && !handoffActive()) {
+      tryPlay(transientVideo, 'inactive-return');
+    } else if (resumeOnReturn && !handoffActive()) {
       var played = tryPlay(video, 'enterForeground');
       log('debug', 'enterForeground: pause ' + String(now - lastPauseAt) + ' ms before return -> ' +
         (played ? 'resuming' : 'not resumed'));
@@ -453,6 +467,21 @@
     if (isUserInitiatedPause(lastPauseAt)) { return false; }
     if (delta <= TRANSITION_PAUSE_TOLERANCE_MS) { return true; }
     return !isUserInitiatedPause(lastPauseAt);
+  }
+
+  // Resigning active can be temporary. Remember intent without yielding the player,
+  // starting recovery timers, or changing the audio owner.
+  bg.prepareDeparture = function () {
+    var video = currentVideo();
+    var now = Date.now();
+    var playing = !explicitlyPaused() && (isPlaying(video) ||
+      (!!video && !video.ended && !isNativeFullscreen(video) && isTransitionPause(now)));
+    departure = { video: video, key: videoKey(), playing: playing, at: now };
+    return playing;
+  };
+
+  function departureMatches(video) {
+    return !!departure && departure.video === video && departure.key === videoKey();
   }
 
   // Swallow lifecycle events before YouTube's listeners see them. Capture phase on window

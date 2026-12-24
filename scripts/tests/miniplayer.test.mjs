@@ -34,7 +34,11 @@ class FakeElement {
     this.listeners = {};
     this.rect = { left: 0, top: 60, width: 393, height: 221 };
     this._customRect = null;
-    this.style = { cssText: '', overflow: '', _props: {}, setProperty(n, v) { this._props[n] = v; }, getPropertyValue(n) { return this._props[n] || ''; } };
+    this.style = { cssText: '', overflow: '', _props: {}, _priorities: {},
+      setProperty(n, v, p = '') { this._props[n] = v; this._priorities[n] = p; },
+      getPropertyValue(n) { return this._props[n] || ''; },
+      getPropertyPriority(n) { return this._priorities[n] || ''; },
+      removeProperty(n) { delete this._props[n]; delete this._priorities[n]; } };
     this.closest = (selector) => {
       const parts = selector.split(',').map((s) => s.trim());
       for (let node = this; node; node = node.parentNode) {
@@ -912,6 +916,25 @@ function recordAnchors(page) {
   assert.equal(page.player.stopped, true, 'close stops playback');
   const last = page.messages.filter((m) => m.type === 'miniplayer' && m.state === 'closed').at(-1);
   assert.equal(last.action, 'close', 'native told to dismiss the watch web view');
+}
+
+// Native opening a different video resets the card without sending a close command.
+{
+  const page = makePage();
+  page.playerContainer.style.setProperty('visibility', 'hidden', 'important');
+  const mini = page.run();
+  mini.enter();
+  page.go('/', ''); // browse render while the card is active forces player visibility
+  assert.equal(page.playerContainer.style.getPropertyValue('visibility'), 'visible');
+  assert.equal(mini.exit({ silent: true, action: 'navigate' }), true);
+  assert.equal(mini.isActive(), false);
+  assert.equal(page.document.documentElement.classList.contains('onlyu-miniplayer'), false);
+  assert.equal(page.playerContainer.style.getPropertyValue('visibility'), 'hidden');
+  assert.equal(page.playerContainer.style.getPropertyPriority('visibility'), 'important');
+  assert.equal(page.player.style.getPropertyValue('display'), '');
+  assert.equal(find(page.document.documentElement, (el) => String(el.className || '').includes('onlyu-miniplayer-controls')), null);
+  assert.equal(page.messages.some((m) => m.type === 'miniplayer' && m.state === 'closed'), false);
+  assert.equal(page.player.minimizedCalls.at(-1), false);
 }
 
 // --- 21. Auto-advance / next video inside the watch view keeps the card alive ----------

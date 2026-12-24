@@ -460,12 +460,14 @@ final class BrowserController: NSObject {
         stopBrowsePlayback(reason: "pre-watch")
         stopBrowsePlayback(reason: "pre-watch+400ms", delay: 0.4)
         stopBrowsePlayback(reason: "pre-watch+1200ms", delay: 1.2)
+        let resetMiniplayer = watchPresentation == .miniplayer
         presentWatchFullscreen(animated: watchPresentation != .hidden)
         beginWatchRequest(wv: wv,
                           videoId: videoId,
                           url: url,
                           title: title,
                           thumbnailURL: thumbnailURL.flatMap { URL(string: $0) },
+                          resetMiniplayer: resetMiniplayer,
                           source: source)
     }
 
@@ -727,6 +729,7 @@ final class BrowserController: NSObject {
                                    url: URL,
                                    title: String?,
                                    thumbnailURL: URL?,
+                                   resetMiniplayer: Bool,
                                    source: String) {
         cancelPendingWatch()
         watchRequestSerial += 1
@@ -739,7 +742,11 @@ final class BrowserController: NSObject {
         if watchDocumentReady, watchSpaReady, wv.url != nil {
             diagnostics.appendLog(script: "watch", level: "debug", message: "route via retained watch page (\(source))")
             request.attached = true
-            let js = "(function(){try{return !!(window.__onlyuWatch && window.__onlyuWatch.navigate(\(Self.jsString(videoId)), \(Self.jsString(token))))}catch(e){return false}})()"
+            // Reset the card and navigate in one evaluation to avoid racing its observers.
+            let js = "(function(){try{var m=window.__onlyuMini;" +
+                "if(\(resetMiniplayer ? "true" : "false") || (m && m.isActive && m.isActive())){" +
+                "if(!m || !m.exit || !m.exit({silent:true,action:'navigate'}))return false;}" +
+                "return !!(window.__onlyuWatch && window.__onlyuWatch.navigate(\(Self.jsString(videoId)), \(Self.jsString(token))))}catch(e){return false}})()"
             wv.evaluateJavaScript(js) { [weak self] result, error in
                 Task { @MainActor [weak self] in
                     guard let self, self.pendingWatch === request else { return }

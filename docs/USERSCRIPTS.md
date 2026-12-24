@@ -989,3 +989,9 @@ passive outside the top watch frame (non-watch roles get an inert API).
 Harness: `node scripts/tests/native-video.test.mjs Onlyu/Scripts/native-video.js` covers context,
 overlay enter (CSS/flag/pause/mute/rect), idempotent re-enter, exit with/without restore, and
 saved pause/mute/time restoration.
+
+### Temporary inactivity and opening a video from the miniplayer
+
+`background.js` snapshots intent with `prepareDeparture()` on resign-active. It starts the background cycle and handoff on actual background entry. On a transient return it can recover the same interrupted video while respecting explicit pauses. iOS may still interrupt WebKit during system gestures.
+
+When Home opens a different video while the watch view is minimized, native resets the card and navigates in one JavaScript evaluation. `__onlyuMini.exit({silent:true, action:'navigate'})` removes the card class and controls, restores the inline styles saved by the card, and suppresses the close bridge message. A failed reset uses the existing document-load fallback. Reopening the same video still expands in place.

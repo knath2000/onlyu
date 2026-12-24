@@ -17,6 +17,7 @@ import WebKit
 ///    when the system says `.shouldResume`.
 @MainActor
 final class BackgroundPlaybackKeeper {
+    private static let prepareDepartureJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.prepareDeparture && window.__onlyuBg.prepareDeparture());}catch(e){return false;}})()"
     private static let leaveForegroundJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.leaveForeground && window.__onlyuBg.leaveForeground());}catch(e){return false;}})()"
     private static let enterForegroundJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.enterForeground && window.__onlyuBg.enterForeground());}catch(e){return false;}})()"
     private static let resumeJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.resume && window.__onlyuBg.resume());}catch(e){return false;}})()"
@@ -56,6 +57,7 @@ final class BackgroundPlaybackKeeper {
     private var wasPlayingAtInterruption = false
     private var lifecycleGeneration = 0
     private var interruptionGeneration = 0
+    private var enteredBackground = false
 
     init(
         webViewProvider: @escaping () -> WKWebView?,
@@ -79,28 +81,28 @@ final class BackgroundPlaybackKeeper {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.handleWillResignActive() }
+            MainActor.assumeIsolated { self?.handleWillResignActive() }
         })
         observers.append(center.addObserver(
             forName: UIApplication.didBecomeActiveNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.handleDidBecomeActive() }
+            MainActor.assumeIsolated { self?.handleDidBecomeActive() }
         })
         observers.append(center.addObserver(
             forName: UIApplication.didEnterBackgroundNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.handleDidEnterBackground() }
+            MainActor.assumeIsolated { self?.handleDidEnterBackground() }
         })
         observers.append(center.addObserver(
             forName: UIApplication.willEnterForegroundNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.handleWillEnterForeground() }
+            MainActor.assumeIsolated { self?.handleWillEnterForeground() }
         })
         observers.append(center.addObserver(
             forName: AVAudioSession.interruptionNotification,
@@ -139,34 +141,21 @@ final class BackgroundPlaybackKeeper {
         return "audioSession=failed(\(detail))"
     }
 
-    /// Fires while the app is still on screen (lock button, Home, app switcher). The video has
-    /// not been paused by the system yet, so this is the authoritative "was playing" snapshot.
+    /// Inactivity can be temporary (including opening the app switcher). Snapshot intent
+    /// without yielding playback or changing the audio session until background entry.
     private func handleWillResignActive() {
         lifecycleGeneration += 1
         let generation = lifecycleGeneration
-        let activated = PlaybackAudioSession.activate()
-        let session = audioSessionStatus(activated)
-        // Latch the handoff synchronously (the page yield + handoffStart message drives the
-        // actual seek/unmute, including when the AVPlayer item is not ready yet).
-        nativeHandoff?.willResignActive()
+        enteredBackground = false
         Task { [weak self] in
-            guard let self, self.lifecycleGeneration == generation else { return }
-            let playing = await self.evaluateBool(Self.leaveForegroundJS)
+            guard let self, !self.enteredBackground, self.lifecycleGeneration == generation else { return }
+            let playing = await self.evaluateBool(Self.prepareDepartureJS)
             guard self.lifecycleGeneration == generation else { return }
-            Log.background.debug("willResignActive: \(session, privacy: .public) leaveForeground -> \(playing, privacy: .public)")
             self.diagnostics.appendLog(
                 script: "background",
                 level: "debug",
-                message: "willResignActive \(session) playing=\(playing)"
+                message: "willResignActive: departure snapshot playing=\(playing)"
             )
-            // Web-fallback lock-screen controls: if the native handoff arms later its own
-            // handlers take over (this controller declines while the handoff is active); if the
-            // handoff aborts / never arms, these are the only route for a lock-screen pause.
-            let hasVideo = playing ? true : await self.evaluateBool(Self.hasPlayableVideoJS)
-            guard self.lifecycleGeneration == generation else { return }
-            if hasVideo {
-                self.webFallbackRemote?.install()
-            }
         }
     }
 
@@ -181,13 +170,17 @@ final class BackgroundPlaybackKeeper {
         // unmuted (audio interruption .began -> WebKit paused the video). Activation happens
         // on willResignActive / didEnterBackground and after interruptions end.
         // Mute/pause the native player and ask the page to re-sync before WebKit returns.
-        nativeHandoff?.didBecomeActive()
-        webFallbackRemote?.uninstall()
+        let wasBackground = enteredBackground
+        enteredBackground = false
+        if wasBackground {
+            nativeHandoff?.didBecomeActive()
+            webFallbackRemote?.uninstall()
+        }
         // Drop any exclusive handoff session and return to the inactive mixable baseline so
         // WebKit's foreground audio is not interrupted and the lock screen Now Playing is
         // handed back to the web video.
         let wasExclusive = PlaybackAudioSession.isExclusive
-        PlaybackAudioSession.restoreForeground()
+        if wasBackground { PlaybackAudioSession.restoreForeground() }
         diagnostics.appendLog(
             script: "background",
             level: "debug",
@@ -201,7 +194,11 @@ final class BackgroundPlaybackKeeper {
     }
 
     private func handleDidEnterBackground() {
+        guard !enteredBackground else { return }
+        enteredBackground = true
+        let generation = lifecycleGeneration
         let activated = PlaybackAudioSession.activate()
+        nativeHandoff?.willResignActive()
         let session = audioSessionStatus(activated)
         let hasTask = beginBackgroundTask()
         Log.background.info("didEnterBackground: \(session, privacy: .public) task=\(hasTask, privacy: .public)")
@@ -210,6 +207,15 @@ final class BackgroundPlaybackKeeper {
             level: "debug",
             message: "entered background (\(session), task=\(hasTask))"
         )
+
+        Task { [weak self] in
+            guard let self, self.enteredBackground, self.lifecycleGeneration == generation else { return }
+            let playing = await self.evaluateBool(Self.leaveForegroundJS)
+            guard self.enteredBackground, self.lifecycleGeneration == generation else { return }
+            let hasVideo = playing ? true : await self.evaluateBool(Self.hasPlayableVideoJS)
+            guard self.enteredBackground, self.lifecycleGeneration == generation else { return }
+            if hasVideo { self.webFallbackRemote?.install() }
+        }
 
         resumeTask?.cancel()
         resumeTask = Task { [weak self] in

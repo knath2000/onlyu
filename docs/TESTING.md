@@ -298,3 +298,10 @@ before departure while fullscreen is active.
 3. Enter fullscreen → PiP → press Home; confirm the PiP window keeps playing.
 4. Queue two videos and confirm the second starts after the first ends.
 5. Open diagnostics and confirm every script shows the latest version.
+
+### Playback and miniplayer transition checks
+
+- While playing, open and dismiss the app switcher. Check playback recovery and repeat with a manually paused video.
+- Select another app and return. Check background audio, remote pause and playback position.
+- Minimize video A, then select video B from Home. Check normal player size, controls, title, description and related content. Repeat with rapid selections and a paused video.
+- Reopen the same video from Home to check in-place expansion. The script harness covers silent cleanup and style restoration.
