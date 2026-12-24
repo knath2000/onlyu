@@ -337,6 +337,7 @@
     token = String(token || '');
     if (!VIDEO_ID_RE.test(id)) { return false; }
     hidden = false;
+    try { if (window.__onlyuAudioGate) { window.__onlyuAudioGate.begin(token); } } catch (e) {}
     clearPending();
     var p = {
       id: id,
@@ -422,6 +423,7 @@
 
   function suspend() {
     hidden = true;
+    try { if (window.__onlyuAudioGate) { window.__onlyuAudioGate.begin('suspended'); } } catch (e) {}
     clearPending();
     if (hiddenPauseTimer) { clearTimeout(hiddenPauseTimer); hiddenPauseTimer = null; }
     var pauseNow = function () {

@@ -32,7 +32,7 @@ Onlyu is a **web-native wrapper**: YouTube's mobile website is the entire produc
 │     default Safari-like user agent (no applicationNameForUserAgent)            │
 │                                                                               │
 │ Injected (page world, all frames)                                              │
-│   documentStart: codec-guard.js → adblock.js → background.js → native-audio.js → fullscreen.js │
+│   documentStart: codec-guard.js → adblock.js → background.js → watch-audio-gate.js → native-audio.js → fullscreen.js │
 │   documentEnd:   ui-cleanup.js → queue-bridge.js → watch-lifecycle.js → miniplayer.js → watch-router.js → tab-bar.js │
 │                                                                               │
 │ Native services (added in later phases)                                        │

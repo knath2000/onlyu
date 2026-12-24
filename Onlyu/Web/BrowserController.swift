@@ -708,19 +708,23 @@ final class BrowserController: NSObject {
         rootView.bringSubviewToFront(cover)
     }
 
-    private func hideWatchCover(animated: Bool) {
-        guard let cover = watchCover else { return }
+    private func hideWatchCover(animated: Bool, completion: (() -> Void)? = nil) {
+        guard let cover = watchCover else { completion?(); return }
         cover.endLoading()
-        guard cover.superview != nil else { return }
+        guard cover.superview != nil else { completion?(); return }
         guard animated else {
             cover.removeFromSuperview()
+            completion?()
             return
         }
         UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
             cover.alpha = 0
         }, completion: { _ in
             // A new open may have re-shown the same cover while this fade was in flight.
-            if cover.alpha == 0 { cover.removeFromSuperview() }
+            if cover.alpha == 0 {
+                cover.removeFromSuperview()
+                completion?()
+            }
         })
     }
 
@@ -737,7 +741,7 @@ final class BrowserController: NSObject {
         let request = PendingWatchRequest(token: token, videoId: videoId, url: url, source: source)
         pendingWatch = request
         showWatchCover(title: title, thumbnailURL: thumbnailURL)
-        scheduleWatchRevealCheck(token: token, after: 6.0)
+        scheduleWatchRevealCheck(token: token, after: 6.0, force: true)
 
         if watchDocumentReady, watchSpaReady, wv.url != nil {
             diagnostics.appendLog(script: "watch", level: "debug", message: "route via retained watch page (\(source))")
@@ -789,10 +793,10 @@ final class BrowserController: NSObject {
         }
     }
 
-    private func scheduleWatchRevealCheck(token: String, after delay: TimeInterval) {
+    private func scheduleWatchRevealCheck(token: String, after delay: TimeInterval, force: Bool = false) {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, let request = self.pendingWatch, request.token == token, !request.didReveal else { return }
-            self.maybeRevealWatch(force: false)
+            self.maybeRevealWatch(force: force)
         }
     }
 
@@ -818,7 +822,14 @@ final class BrowserController: NSObject {
         }
         let summary = "ready \(request.videoId) in \(total)ms (\(request.source); route=\(offset(request.routeAt)) ui=\(offset(request.uiAt)) video=\(offset(request.playingAt)) frame=\(offset(request.frameAt)))\(force ? " [cap]" : "")"
         diagnostics.appendLog(script: "watch", level: "info", message: summary)
-        hideWatchCover(animated: true)
+        hideWatchCover(animated: true) { [weak self] in
+            guard let self, self.pendingWatch == nil,
+                  self.watchPresentation != .hidden,
+                  request.token == "w\(self.watchRequestSerial)",
+                  let wv = self.watchWebView else { return }
+            let js = "(function(){try{return !!(window.__onlyuAudioGate && window.__onlyuAudioGate.release(\(Self.jsString(request.token)), \(Self.jsString(request.videoId))))}catch(e){return false}})()"
+            wv.evaluateJavaScript(js, completionHandler: nil)
+        }
     }
 
     private func handleWatchStage(token: String, videoId: String?, stage: String) {

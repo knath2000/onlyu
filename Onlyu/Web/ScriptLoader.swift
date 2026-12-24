@@ -19,6 +19,7 @@ struct ScriptLoader {
         Module(name: "codec-guard", injectionTime: .atDocumentStart, forMainFrameOnly: false),
         Module(name: "adblock", injectionTime: .atDocumentStart, forMainFrameOnly: false),
         Module(name: "background", injectionTime: .atDocumentStart, forMainFrameOnly: false),
+        Module(name: "watch-audio-gate", injectionTime: .atDocumentStart, forMainFrameOnly: true),
         // Feasibility spike (native AVPlayer handoff): captures YouTube's audio stream URL and
         // reports playback state to NativeAudioHandoff.swift (top frame, watch role only).
         // The earlier audio-handoff.js MSE mirroring spike is disabled (file kept for reference).

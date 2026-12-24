@@ -60,6 +60,9 @@ Test-set note: keep a stable list of at least five videos that normally show a p
 | 3.12 | Look at the YouTube web header on home / watch / search | No "Open App" pill; search, menu and YouTube logo still visible and tappable |
 | 3.13 | Browse home feed / search / watch-next; leave thumbnails on screen and scroll slowly | No thumbnail starts playing video or audio; thumbnails stay static images; tapping one opens the watch page; the watch-page player and Shorts still play normally |
 
+| 3.14 | Immediately after swiping home, pause from Dynamic Island or Control Center; wait, then return to Onlyu | Playback stays paused until explicitly played |
+| 3.15 | Open a video from browse, then open the player settings gear and change a setting | Audio begins when the watch page is revealed; playback continues through settings |
+
 ## 4. Fullscreen & Picture-in-Picture (Phase 4)
 
 | ID | Steps | Expected |

@@ -917,7 +917,7 @@ final class NativeAudioHandoff {
     }
 
     private func kickNativePlayback(rate: Float, force: Bool) {
-        guard let player else { return }
+        guard lastWebPlaying, let player else { return }
         let needsKick = force
             || player.timeControlStatus != .playing
             || player.rate == 0
@@ -1033,17 +1033,6 @@ final class NativeAudioHandoff {
             (center.changePlaybackPositionCommand, seekToken)
         ]
         if logInstall { log("now playing: remote commands installed") }
-    }
-
-    /// Re-add our own targets (removing only our stored tokens) because WKWebView's media
-    /// handling can wipe remote-command targets / Now Playing state when its video pauses.
-    private func refreshRemoteCommands() {
-        guard !remoteCommandTokens.isEmpty else { return }
-        for (command, token) in remoteCommandTokens {
-            command.removeTarget(token)
-        }
-        remoteCommandTokens.removeAll()
-        installRemoteCommands(logInstall: false)
     }
 
     private func removeRemoteCommands() {
@@ -1192,8 +1181,7 @@ final class NativeAudioHandoff {
                 } else {
                     rate = self.lastWebPlaying ? self.lastWebRate : 0
                 }
-                self.refreshRemoteCommands()
-                self.publishNowPlayingInfo(rate: rate)
+                self.publishNowPlayingInfo(rate: self.lastWebPlaying ? rate : 0)
             }
         }
     }

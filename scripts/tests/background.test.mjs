@@ -239,7 +239,7 @@ assert.ok(logs().some((m) => m.includes('left foreground (not playing') === fals
 
 // --- 8. a user pause after the 3 s window is respected -------------------------
 bg.enterForeground();
-video.paused = false;
+bg.remotePlay(); // explicit user play starts the next scenario
 for (const fn of docListeners.playing || []) fn({ target: video });
 assert.equal(bg.leaveForeground(), true);
 await sleep(3200);
@@ -276,7 +276,7 @@ assert.equal(video.paused, true);
 // Device log v0.4.8 (15:29:33): playing in app, user swipes up slowly; the pause arrives
 // 1393 ms before leaveForeground and no in-page touch event fires for the system gesture.
 bg.enterForeground();
-video.paused = false;
+bg.remotePlay(); // explicit user play starts the next scenario
 for (const fn of docListeners.playing || []) fn({ target: video });
 await sleep(10);
 video.paused = true;
@@ -301,9 +301,9 @@ assert.equal(video.paused, true);
 
 // A player pause click is recorded before the asynchronous media pause event.
 bg.enterForeground();
-video.paused = false;
+bg.remotePlay(); // explicit user play starts the next scenario
 for (const fn of docListeners.playing || []) fn({ target: video });
-const pauseControl = { closest() { return this; } };
+const pauseControl = { closest(selector) { return selector.includes('.ytp-play-button') ? this : null; } };
 for (const fn of docListeners.click || []) fn({ type: 'click', target: pauseControl });
 video.paused = true;
 // Simulate resign arriving before the pause event.
@@ -324,7 +324,7 @@ function fullscreenEvent(type) {
   for (const fn of docListeners[type] || []) fn({ target: video });
 }
 bg.enterForeground();
-video.paused = false;
+bg.remotePlay(); // explicit user play starts the next scenario
 for (const fn of docListeners.playing || []) fn({ target: video });
 fullscreenEvent('webkitbeginfullscreen');
 video.paused = true;
@@ -337,13 +337,13 @@ await sleep(350);
 assert.equal(video.playCalls, fullscreenPauseCalls);
 bg.enterForeground();
 assert.equal(video.paused, true);
-video.paused = false;
+bg.remotePlay(); // explicit user play starts the next scenario
 for (const fn of docListeners.playing || []) fn({ target: video });
 video.paused = true; // pause event has not arrived yet
 assert.equal(bg.leaveForeground(), false, 'fullscreen pause with delayed event is preserved');
 firePause();
 bg.enterForeground();
-video.paused = false;
+bg.remotePlay(); // explicit user play starts the next scenario
 for (const fn of docListeners.playing || []) fn({ target: video });
 assert.equal(bg.leaveForeground(), true, 'playing fullscreen can background');
 bg.enterForeground();
@@ -492,6 +492,12 @@ assert.equal(video.paused, true, 'remote pause stays paused');
 await sleep(350); // self-heal ticks must not undo it
 assert.equal(video.paused, true, 'remote pause respected by self-heal timer');
 assert.equal(video.playCalls, callsBeforeRemotePause, 'no play() after remote pause');
+// A previously issued play may complete after the remote pause.
+video.paused = false;
+for (const fn of docListeners.playing || []) fn({ target: video });
+assert.equal(video.paused, true, 'late playing event cannot clear remote pause intent');
+assert.equal(bg.isExplicitlyPaused(), true);
+assert.equal(bg.resumeAfterInterruption(), false, 'interruption recovery respects the latch');
 assert.equal(bg.resume(), false, 'native resume() refuses after remote pause');
 assert.ok(logs().some((m) => m.includes('skip:user-paused')), 'skip:user-paused logged');
 assert.ok(logs().some((m) => m.includes('pause after remote user pause -> respected')), 'remote pause classified as user');
@@ -500,7 +506,7 @@ assert.equal(video.paused, true, 'returning to the foreground leaves the remote-
 
 // --- 9g. a remote pause right before returning is not undone by return-resume ---
 bg.enterForeground();
-video.paused = false;
+bg.remotePlay(); // explicit user play starts the next scenario
 for (const fn of docListeners.playing || []) fn({ target: video });
 assert.equal(bg.leaveForeground(), true);
 assert.equal(bg.remotePause(), true);
@@ -513,7 +519,7 @@ assert.equal(video.playCalls, callsBeforeReturnRemotePaused, 'no play() on retur
 
 // --- 9h. remote play / toggle resumes (and restarts the watchdog) --------------
 bg.enterForeground();
-video.paused = false;
+bg.remotePlay(); // explicit user play starts the next scenario
 for (const fn of docListeners.playing || []) fn({ target: video });
 assert.equal(bg.leaveForeground(), true);
 assert.equal(bg.remotePause(), true);

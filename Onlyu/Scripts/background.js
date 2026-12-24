@@ -158,7 +158,8 @@
 
   function explicitlyPaused() {
     if (!userPausedInCycle) { return false; }
-    if (explicitPauseVideo === currentVideo() && explicitPauseKey === videoKey()) { return true; }
+    if (explicitPauseKey === videoKey() &&
+        (/[?&]v=/.test(location.search || '') || explicitPauseVideo === currentVideo())) { return true; }
     clearPauseIntent();
     return false;
   }
@@ -440,9 +441,16 @@
   // In-page user interaction tracking: a tap on YouTube's pause button (or a click / key)
   // fires these; the system home-indicator swipe does not reach the page.
   function noteInteraction(event) {
-    lastInteractionAt = Date.now();
     // Record intent before the media pause event, which can arrive after willResignActive.
     var target = event && event.target;
+    var settings = target && target.closest && target.closest(
+      '[data-onlyu-top-kind="settings"], .ytp-settings-button, [class*="settings-button"], ytm-settings-button, [aria-label="Settings"], ' +
+      '.ytp-settings-menu, .ytp-popup, ytm-menu-popup-renderer, .ytSpecBottomSheetLayoutContentWrapper, [role="menu"], ytm-sheet'
+    );
+    // Settings interactions may cause WebKit to pause the video. They do not
+    // represent a request to pause playback.
+    if (settings) { lastInteractionAt = 0; return; }
+    lastInteractionAt = Date.now();
     var control = target && target.closest &&
       target.closest('.ytp-play-button, .onlyu-mini-pause, .ytp-large-play-button');
     if (!control || event.type !== 'click') { return; }
@@ -568,6 +576,7 @@
   bg.remotePause = function () {
     var video = currentVideo();
     markPauseIntent();
+    log('info', 'remote pause intent latched ' + stateText());
     lastRemotePauseAt = Date.now();
     stopHealTimer();
     if (!video || video.ended) {
@@ -690,10 +699,10 @@
   };
   bg.isExplicitlyPaused = explicitlyPaused;
   document.addEventListener('playing', function (event) {
-    if (event.target === currentVideo() && !event.target.paused) {
-      // Playback has actually started, including keyboard and native media controls.
-      clearPauseIntent();
-    }
+    if (event.target !== currentVideo() || event.target.paused || !explicitlyPaused()) { return; }
+    // A late play() from a transition or interruption must not cancel user intent.
+    log('warn', 'unexpected playing while user-paused -> pausing');
+    try { event.target.pause(); } catch (e) {}
   }, true);
 
   post({ type: 'scriptInstalled', script: 'background', version: VERSION });

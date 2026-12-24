@@ -826,6 +826,27 @@ assert.equal(hiddenCC.getAttribute('data-onlyu-top-kind'), null, 'hidden duplica
   await wait(1350);
   hiddenBoth('after releasing the control');
 
+  // A settings-induced pause resumes only a previously playing video.
+  let settingsResumes = 0;
+  mainVideo.play = () => { settingsResumes++; mainVideo.paused = false; return Promise.resolve(); };
+  mainVideo.paused = false;
+  fire(docListeners, 'pointerdown', settingsButton);
+  autohideMenu.visible = true;
+  mainVideo.paused = true;
+  fire(docListeners, 'pause', mainVideo);
+  await wait(150);
+  assert.equal(settingsResumes, 1, 'settings pause resumes playback');
+  fire(docListeners, 'yt-navigate-start', playerNode);
+  mainVideo.paused = true;
+  fire(docListeners, 'pause', mainVideo);
+  await wait(150);
+  assert.equal(settingsResumes, 1, 'navigation cancels settings recovery');
+  fire(docListeners, 'pointerdown', settingsButton);
+  fire(docListeners, 'pause', mainVideo);
+  await wait(150);
+  assert.equal(settingsResumes, 1, 'opening settings while paused stays paused');
+  autohideMenu.visible = false;
+
   // The controller logs the transitions for device diagnostics.
   assert.ok(logs().some((m) => /playback controls auto-hidden/.test(m)), 'auto-hide is logged');
   assert.ok(logs().some((m) => /playback controls shown/.test(m)), 'show is logged');

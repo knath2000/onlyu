@@ -1879,6 +1879,47 @@
     showPlaybackControls('paused');
   }
 
+  // Opening a player settings sheet can make WebKit pause the media element.
+  // Remember a playing session only for a settings interaction on this video.
+  var settingsPlayback = null;
+  function settingsAncestor(target, selector) {
+    try { return target && target.closest ? target.closest(selector) : null; } catch (e) { return null; }
+  }
+  function settingsInteraction(event) {
+    var target = event && (event.target || event.srcElement);
+    var gear = settingsAncestor(target, '[data-onlyu-top-kind="settings"], .ytp-settings-button, [class*="settings-button"], ytm-settings-button, [aria-label="Settings"]');
+    var menu = settingsAncestor(target, AUTOHIDE_MENU_SELECTOR);
+    var pauseControl = settingsAncestor(target, '.ytp-play-button, .ytp-large-play-button, .onlyu-mini-pause');
+    if (pauseControl && !menu) { settingsPlayback = null; return; }
+    if (gear) {
+      var video = mainVideo();
+      if (video && !video.paused && !video.ended) {
+        settingsPlayback = { video: video, href: String(location.href), at: Date.now(), attempts: 0 };
+      } else if (event.type === 'pointerdown') { settingsPlayback = null; }
+    } else if (!menu) {
+      settingsPlayback = null;
+    } else if (settingsPlayback) {
+      settingsPlayback.at = Date.now();
+    }
+  }
+
+  function recoverSettingsPause(event) {
+    var session = settingsPlayback;
+    if (!session || event.target !== session.video || session.attempts >= 3) { return; }
+    setTimeout(function () {
+      if (settingsPlayback !== session || mainVideo() !== session.video ||
+          String(location.href) !== session.href || session.video.ended || !session.video.paused ||
+          (!hasOpenPlaybackMenu() && Date.now() - session.at > 900) ||
+          (window.__onlyuBg && window.__onlyuBg.isExplicitlyPaused && window.__onlyuBg.isExplicitlyPaused())) { return; }
+      if (session.video.webkitDisplayingFullscreen || session.video.webkitPresentationMode === 'fullscreen') { return; }
+      session.attempts++;
+      try {
+        var result = session.video.play();
+        if (result && result.catch) { result.catch(function () {}); }
+      } catch (e) {}
+    }, 100);
+  }
+
   function installTopControls() {
     // Capture the first instance only (fullscreen.js loads before miniplayer.js).
     try { if (window.__onlyuTopControls && window.__onlyuTopControls.__onlyu) { return; } } catch (e) {}
@@ -1911,6 +1952,15 @@
       try { document.addEventListener(releaseTypes[r], onPlaybackRelease, true); } catch (e) {}
     }
     try { document.addEventListener('click', onPlaybackClick, true); } catch (e) {}
+    try {
+      document.addEventListener('pointerdown', settingsInteraction, true);
+      document.addEventListener('click', settingsInteraction, true);
+      document.addEventListener('pause', recoverSettingsPause, true);
+      document.addEventListener('keydown', function (event) {
+        if (event.key === ' ' || event.key === 'k' || event.key === 'MediaPlayPause') { settingsPlayback = null; }
+      }, true);
+      document.addEventListener('yt-navigate-start', function () { settingsPlayback = null; }, true);
+    } catch (e) {}
     // Actual press diagnostics (throttled): the element the finger hit, and whether it is
     // one of the top controls. `press target=… kind=…` on a portal control confirms the
     // portal is on top; `hit=div.player-controls-background` in the hit test means it is not.
