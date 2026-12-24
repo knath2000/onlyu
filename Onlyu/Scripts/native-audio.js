@@ -945,6 +945,18 @@
       return;
     }
     var video = currentVideo();
+    if (video && (
+      (typeof document !== 'undefined' && document.pictureInPictureElement === video) ||
+      video.webkitPresentationMode === 'picture-in-picture' ||
+      video.webkitPresentationMode === 'minimized'
+    )) {
+      clearHandoffAckTimer();
+      state.handoffActive = false;
+      state.handoffPending = false;
+      state.handoffConfirmed = false;
+      info('hook LEAVE skipped: Picture-in-Picture active');
+      return;
+    }
     var videoId = state.lastVideoId || videoIdFromLocation() || state.candidateVideoId || '';
     // A candidate is only usable if the page actually posted a playable URL for this video,
     // or native confirmed a prepared player (e.g. one found through an alternate client).

@@ -178,10 +178,22 @@
     } catch (e) {}
   }
 
+  /** Keep PiP disabled by default so iOS never auto-enters PiP on swipe-up to home. */
+  function disallowPiP(video) {
+    if (!isVideo(video)) { return; }
+    try { video.disablePictureInPicture = true; } catch (e) {}
+    try {
+      if (video.setAttribute) { video.setAttribute('disablePictureInPicture', ''); }
+    } catch (e) {}
+  }
+
   function allowPiPAll() {
     var videos;
     try { videos = document.querySelectorAll('video'); } catch (e) { videos = []; }
-    for (var i = 0; i < videos.length; i++) { allowPiP(videos[i]); }
+    for (var i = 0; i < videos.length; i++) {
+      if (pipWanted) { allowPiP(videos[i]); }
+      else { disallowPiP(videos[i]); }
+    }
   }
 
   // ===========================================================================
@@ -357,6 +369,7 @@
     pipWanted = false;
     pipStartedLogged = false;
     if (pipVerifyTimer !== null) { try { clearTimeout(pipVerifyTimer); } catch (e) {} pipVerifyTimer = null; }
+    disallowPiP(video);
     updateButtonState();
     log('info', 'PiP ended (' + how + '); ' + describeVideo(video));
   }
@@ -364,11 +377,21 @@
   // Our capture listeners are registered at document start, before YouTube's player adds its
   // own, so they run first. Entry events are swallowed; exit events propagate so YouTube can
   // restore the inline player.
+  var originalSetPM = null;
   window.addEventListener('webkitpresentationmodechanged', function (event) {
     var video = event && event.target;
     if (!isVideo(video)) { return; }
     var mode = presentationMode(video);
     if (mode === 'picture-in-picture' || mode === 'minimized') {
+      if (!pipWanted) {
+        log('warn', 'PiP guard: unsolicited ' + mode + ' (user did not tap PiP); exiting');
+        disallowPiP(video);
+        try {
+          if (typeof originalSetPM === 'function') { originalSetPM.call(video, 'inline'); }
+          else if (typeof video.webkitSetPresentationMode === 'function') { video.webkitSetPresentationMode('inline'); }
+        } catch (e) {}
+        return;
+      }
       markPiPStarted(video, 'presentationmodechanged -> ' + mode);
       suppressEvent(event);
       logSuppressed('webkitpresentationmodechanged(' + mode + ')', video);
@@ -382,6 +405,11 @@
   window.addEventListener('enterpictureinpicture', function (event) {
     var video = event && event.target;
     if (!isVideo(video)) { return; }
+    if (!pipWanted) {
+      log('warn', 'PiP guard: unsolicited enterpictureinpicture (user did not tap PiP); ignoring');
+      disallowPiP(video);
+      return;
+    }
     markPiPStarted(video, 'enterpictureinpicture');
     suppressEvent(event);
     logSuppressed('enterpictureinpicture', video);
@@ -401,7 +429,7 @@
   if (window.HTMLVideoElement && HTMLVideoElement.prototype) {
     try {
       var videoProto = HTMLVideoElement.prototype;
-      var originalSetPM = videoProto.webkitSetPresentationMode;
+      originalSetPM = videoProto.webkitSetPresentationMode;
       if (typeof originalSetPM === 'function' && !videoProto.__onlyuSetPMGuarded) {
         var guardedSetPM = function (mode) {
           if (pipWanted && mode === 'inline' && isInPiP(this)) {

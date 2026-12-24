@@ -440,10 +440,9 @@ assert.ok(
   'scriptInstalled posted'
 );
 
-// --- disablePictureInPicture stripped before any fullscreen/PiP call -------------
-assert.equal(mainVideo.disablePictureInPicture, false, 'disablePictureInPicture property cleared');
-assert.equal(mainVideo.hasAttribute('disablePictureInPicture'), false, 'disablePictureInPicture attribute removed');
-assert.equal(mainVideo.getAttribute('controlsList'), 'nodownload', 'nopictureinpicture removed from controlsList');
+// --- disablePictureInPicture stays true by default (opt-in PiP) ------------------
+assert.equal(mainVideo.disablePictureInPicture, true, 'disablePictureInPicture stays enabled by default');
+assert.equal(mainVideo.hasAttribute('disablePictureInPicture'), true, 'disablePictureInPicture attribute present by default');
 
 // --- Fullscreen API restored -----------------------------------------------------
 assert.equal(document.fullscreenEnabled, true, 'fullscreenEnabled spoofed');
@@ -580,14 +579,12 @@ assert.equal(document.fullscreenElement, mainVideo, 'fullscreenElement set on na
 mainVideo._mode = 'picture-in-picture';
 const endWhilePiP = fire(winListeners, 'webkitendfullscreen', mainVideo);
 assert.equal(endWhilePiP.stopped, true, 'end-fullscreen swallowed while switching to PiP');
+// Unsolicited PiP entry (e.g. swipe-up to Home from fullscreen): do not arm the guard,
+// let the event propagate, and immediately exit back to inline.
 const sysPipEntry = fire(winListeners, 'webkitpresentationmodechanged', mainVideo);
-assert.equal(sysPipEntry.stopped, true, 'system PiP entry event swallowed');
-assert.ok(logs().some((m) => /PiP started \(presentationmodechanged -> picture-in-picture\)/.test(m)), 'system PiP start logged');
-mainVideo.webkitSetPresentationMode('inline');
-assert.equal(mainVideo.nativeSetPMCalls.filter((m) => m === 'inline').length, 1, 'system-PiP guard also refuses YouTube inline exit');
-// Clean up PiP.
-window.__onlyuFs.exitPiP();
-assert.equal(mainVideo._mode, 'inline', 'helper exitPiP switches back inline');
+assert.equal(sysPipEntry.stopped, false, 'unsolicited PiP entry event is not swallowed');
+assert.ok(logs().some((m) => /unsolicited picture-in-picture/.test(m)), 'unsolicited PiP exit logged');
+assert.equal(mainVideo._mode, 'inline', 'unsolicited PiP immediately exited back to inline');
 
 // --- enterPiP helper from page context ------------------------------------------
 assert.equal(window.__onlyuFs.enterPiP(), true, 'enterPiP helper works');

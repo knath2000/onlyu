@@ -138,6 +138,18 @@
   var explicitPauseKey = '';
   var fullscreenVideo = null;
 
+  function isInPiP(video) {
+    if (!video) { return false; }
+    try {
+      if (document.pictureInPictureElement === video) { return true; }
+    } catch (e) {}
+    try {
+      if (video.webkitPresentationMode === 'picture-in-picture' ||
+          video.webkitPresentationMode === 'minimized') { return true; }
+    } catch (e) {}
+    return false;
+  }
+
   function isNativeFullscreen(video) {
     if (!video) { return false; }
     return fullscreenVideo === video || video.webkitDisplayingFullscreen === true ||
@@ -542,6 +554,14 @@
       }
 
       lastPauseAt = Date.now();
+      // A pause while in Picture-in-Picture comes from the floating PiP window's native
+      // controls; always respect it as a user pause so pause-net never restarts playback.
+      if (isInPiP(target) && !target.ended) {
+        markPauseIntent();
+        stopHealTimer();
+        log('debug', 'pause while in PiP -> treated as user pause ' + stateText());
+        return;
+      }
       // A pause observed in native fullscreen before departure may be a native
       // control press. There is no reliable DOM indication of its origin.
       if (!inBackgroundCycle && isNativeFullscreen(target) && !handoffActive() && !target.ended) {
@@ -719,6 +739,11 @@
   }, true);
   document.addEventListener('playing', function (event) {
     if (event.target !== currentVideo() || event.target.paused || !explicitlyPaused()) { return; }
+    if (isInPiP(event.target)) {
+      clearPauseIntent();
+      log('debug', 'playing while in PiP cleared pause intent');
+      return;
+    }
     if (!inBackgroundCycle && !handoffActive() && isUserInitiatedPlay(Date.now())) {
       clearPauseIntent();
       log('debug', 'user-initiated playing cleared pause intent');

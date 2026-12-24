@@ -66,26 +66,58 @@ final class WebFallbackRemoteControl {
 
     var isActive: Bool { active }
 
+    /// Check whether any video in the watch web view is currently in native PiP.
+    private func isPiPActive() async -> Bool {
+        guard let wv = webViewProvider() else { return false }
+        let js = """
+        (function(){
+          try {
+            if (document.pictureInPictureElement) return true;
+            var v = document.querySelectorAll('video');
+            for (var i = 0; i < v.length; i++) {
+              var m = v[i].webkitPresentationMode;
+              if (m === 'picture-in-picture' || m === 'minimized') return true;
+            }
+          } catch (e) {}
+          return false;
+        })()
+        """
+        return await withCheckedContinuation { cont in
+            wv.evaluateJavaScript(js) { result, _ in
+                cont.resume(returning: (result as? Bool) == true)
+            }
+        }
+    }
+
     /// Called when the app leaves the foreground with web playback in control (or as a
     /// fallback that will take over if the native handoff aborts).
     func install() {
         guard !active else { return }
-        active = true
-        remotePaused = false
-        pausedVideoKey = ""
-        lastVideoKey = ""
-        lastPublishedPlaying = true
-        commandGeneration += 1
-        installTargets()
-        // Build 39: the mixable session cannot receive lock-screen remote commands. Upgrade
-        // to the non-mixable exclusive category so Onlyu owns Now Playing for the web video.
-        let exclusiveOK = PlaybackAudioSession.activateExclusive()
-        lastExclusiveOK = exclusiveOK
-        log("remote-control: installed (web fallback) exclusive=\(exclusiveOK ? 1 : 0) " +
-            "session=\(PlaybackAudioSession.statusText())",
-            level: exclusiveOK ? "info" : "warn")
-        startRefresh()
-        Task { [weak self] in await self?.publishNowPlayingNow() }
+        let gen = commandGeneration + 1
+        commandGeneration = gen
+        Task { [weak self] in
+            guard let self else { return }
+            if await self.isPiPActive() {
+                self.log("remote-control: skipped (Picture-in-Picture active)", level: "info")
+                return
+            }
+            guard !self.active, self.commandGeneration == gen else { return }
+            self.active = true
+            self.remotePaused = false
+            self.pausedVideoKey = ""
+            self.lastVideoKey = ""
+            self.lastPublishedPlaying = true
+            self.installTargets()
+            // Build 39: the mixable session cannot receive lock-screen remote commands. Upgrade
+            // to the non-mixable exclusive category so Onlyu owns Now Playing for the web video.
+            let exclusiveOK = PlaybackAudioSession.activateExclusive()
+            self.lastExclusiveOK = exclusiveOK
+            self.log("remote-control: installed (web fallback) exclusive=\(exclusiveOK ? 1 : 0) " +
+                "session=\(PlaybackAudioSession.statusText())",
+                level: exclusiveOK ? "info" : "warn")
+            self.startRefresh()
+            await self.publishNowPlayingNow()
+        }
     }
 
     /// Called on returning to the foreground: drop our targets, clear Now Playing and stop

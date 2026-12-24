@@ -293,6 +293,10 @@
       scheduleReadiness(p, 110);
       return;
     }
+    if (!p.routeSent) {
+      reportRoute(id);
+      stageOnce(p, 'routeSent', 'route');
+    }
     var player = getPlayer();
     var video = getVideo();
 
@@ -393,6 +397,10 @@
       try { if (anchor.parentNode) { anchor.parentNode.removeChild(anchor); } } catch (e) { /* ignore */ }
     }, 1500);
 
+    // Start polling immediately in case m.youtube.com updates the URL via pushState
+    // without dispatching yt-navigate-finish / yt-page-data-updated.
+    scheduleReadiness(p, 110);
+
     // Hard-navigation fallback only when the SPA router did not even start a route change.
     p.fallbackTimer = setTimeout(function () {
       if (p !== pending || p.cancelled) { return; }
@@ -482,6 +490,9 @@
       if (!target.paused && !target.ended && Number(target.readyState || 0) >= 2) {
         pending.playStarted = true;
         if (pending.playTimer) { clearTimeout(pending.playTimer); pending.playTimer = null; }
+        if (!pending.routeSent) {
+          onRouteReadyForPending(pending, 'media');
+        }
         stageOnce(pending, 'playingSent', 'playing');
         armFrame(pending);
       }

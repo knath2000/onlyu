@@ -314,4 +314,29 @@ function makePage({ role = 'watch', pathname = '/', search = '', hostname = 'm.y
   assert.equal(page.messages.filter((m) => m.type === 'watchShell' && m.state === 'router').length, 1, 'router signal emitted once');
 }
 
+// 9. SPA navigation that updates the URL without firing yt-navigate-finish / yt-page-data-updated
+//    still emits route, ui, playing, and frame promptly (does not stall until the 6s native cap).
+{
+  const page = makePage({ role: 'watch', pathname: '/watch', search: '?v=OLDVIDEO123' });
+  page.state.player = page.player;
+  page.state.video = page.video;
+  page.state.dataId = 'OLDVIDEO123';
+  page.state.chrome = true;
+  page.doc.fire('yt-navigate-finish');
+  assert.equal(page.win.__onlyuWatch.navigate('NEWVIDEO456', 'tok-silent'), true);
+  assert.equal(page.anchorClicks.length, 1, 'synthetic anchor clicked');
+  // Simulate m.youtube.com updating the URL via pushState without any router event.
+  page.doc.setRoute('/watch', '?v=NEWVIDEO456');
+  page.state.dataId = 'NEWVIDEO456';
+  await sleep(160);
+  assert.ok(page.stage('route', 'tok-silent'), 'route emitted via polling without router event');
+  assert.ok(page.stage('ui', 'tok-silent'), 'ui emitted via polling without router event');
+  page.video.paused = false;
+  page.fireMedia('playing');
+  await sleep(80);
+  page.frame();
+  assert.ok(page.stage('playing', 'tok-silent'), 'playing emitted');
+  assert.ok(page.stage('frame', 'tok-silent'), 'frame emitted');
+}
+
 console.log('watch-lifecycle.js harness: all checks passed');
