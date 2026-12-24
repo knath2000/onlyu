@@ -3,93 +3,166 @@ import UIKit
 import WebKit
 
 /// Native loading surface shown above the watch web view while a video is being opened.
-/// It gives immediate feedback (the tapped thumbnail + a spinner) and hides the watch
-/// document's intermediate states until the lifecycle probe reports its primary UI and
+/// Displays a dark watch-page skeleton until the lifecycle probe reports its primary UI and
 /// playback are ready — so the page is revealed as a finished screen rather than in
 /// YouTube's video-first paint order.
 final class WatchLoadingCoverView: UIView {
-    private let imageView = UIImageView()
-    private let gradient = CAGradientLayer()
-    private let spinner = UIActivityIndicatorView(style: .medium)
-    private let titleLabel = UILabel()
-    private var imageTask: URLSessionDataTask?
-    private var imageGeneration = 0
+    private let skeletonContainer = UIView()
+    private let playerBox = UIView()
+    private let titleLine1 = UIView()
+    private let titleLine2 = UIView()
+    private let metaLine = UIView()
+    private let avatarCircle = UIView()
+    private let channelLine = UIView()
+    private let subscribePill = UIView()
+    private let actionPills: [UIView] = (0..<4).map { _ in UIView() }
+    private let commentsCard = UIView()
+    private let commentsLine1 = UIView()
+    private let commentsLine2 = UIView()
+    private let upNextThumb1 = UIView()
+    private let upNextTitle1a = UIView()
+    private let upNextTitle1b = UIView()
+    private let upNextThumb2 = UIView()
+    private let upNextTitle2a = UIView()
+    private let upNextTitle2b = UIView()
+
+    private static let surfaceColor = UIColor(red: 0x0F / 255.0, green: 0x0F / 255.0, blue: 0x0F / 255.0, alpha: 1)
+    private static let boneColor = UIColor(red: 0x24 / 255.0, green: 0x24 / 255.0, blue: 0x24 / 255.0, alpha: 1)
+    private static let subtleBoneColor = UIColor(red: 0x1A / 255.0, green: 0x1A / 255.0, blue: 0x1A / 255.0, alpha: 1)
+    private static let pulseKey = "onlyu.skeleton.pulse"
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .black
+        backgroundColor = Self.surfaceColor
         clipsToBounds = true
         isUserInteractionEnabled = true
         accessibilityIdentifier = "watch-loading-cover"
         accessibilityLabel = "Loading video"
 
-        imageView.contentMode = .scaleAspectFill
-        imageView.clipsToBounds = true
-        imageView.backgroundColor = .black
-        addSubview(imageView)
+        skeletonContainer.backgroundColor = .clear
+        skeletonContainer.clipsToBounds = true
+        addSubview(skeletonContainer)
 
-        gradient.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.88).cgColor]
-        gradient.locations = [0.30, 1.0]
-        layer.addSublayer(gradient)
+        playerBox.backgroundColor = Self.subtleBoneColor
+        skeletonContainer.addSubview(playerBox)
 
-        titleLabel.textColor = .white
-        titleLabel.font = .systemFont(ofSize: 19, weight: .semibold)
-        titleLabel.numberOfLines = 2
-        titleLabel.lineBreakMode = .byTruncatingTail
-        addSubview(titleLabel)
+        let bones: [(UIView, CGFloat)] = [
+            (titleLine1, 4), (titleLine2, 4), (metaLine, 4),
+            (channelLine, 4), (subscribePill, 16),
+            (commentsLine1, 4), (commentsLine2, 4),
+            (upNextThumb1, 8), (upNextTitle1a, 4), (upNextTitle1b, 4),
+            (upNextThumb2, 8), (upNextTitle2a, 4), (upNextTitle2b, 4),
+        ]
+        for (view, radius) in bones {
+            view.backgroundColor = Self.boneColor
+            view.layer.cornerRadius = radius
+            skeletonContainer.addSubview(view)
+        }
 
-        spinner.color = .white
-        spinner.hidesWhenStopped = false
-        addSubview(spinner)
+        avatarCircle.backgroundColor = Self.boneColor
+        avatarCircle.clipsToBounds = true
+        skeletonContainer.addSubview(avatarCircle)
+
+        for pill in actionPills {
+            pill.backgroundColor = Self.boneColor
+            pill.layer.cornerRadius = 16
+            skeletonContainer.addSubview(pill)
+        }
+
+        commentsCard.backgroundColor = Self.subtleBoneColor
+        commentsCard.layer.cornerRadius = 12
+        skeletonContainer.addSubview(commentsCard)
+        skeletonContainer.bringSubviewToFront(commentsLine1)
+        skeletonContainer.bringSubviewToFront(commentsLine2)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        imageView.frame = bounds
-        gradient.frame = bounds
-        spinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
-        let side: CGFloat = 24
-        let maxWidth = max(0, bounds.width - side * 2)
-        let availableHeight = titleLabel.sizeThatFits(CGSize(width: maxWidth, height: .greatestFiniteMagnitude)).height
-        let reservedBottom = 26 + max(12, safeAreaInsets.bottom)
-        titleLabel.frame = CGRect(x: side, y: bounds.height - reservedBottom - availableHeight, width: maxWidth, height: availableHeight)
+        skeletonContainer.frame = bounds
+        let w = bounds.width
+        let pad: CGFloat = 12
+        let contentW = max(0, w - pad * 2)
+
+        // 16:9 player placeholder pinned at top.
+        let playerH = w * 9.0 / 16.0
+        playerBox.frame = CGRect(x: 0, y: 0, width: w, height: playerH)
+
+        var y = playerH + 14
+        // Title + views/date meta lines.
+        titleLine1.frame = CGRect(x: pad, y: y, width: contentW * 0.90, height: 16)
+        y += 23
+        titleLine2.frame = CGRect(x: pad, y: y, width: contentW * 0.58, height: 16)
+        y += 25
+        metaLine.frame = CGRect(x: pad, y: y, width: contentW * 0.44, height: 12)
+        y += 26
+
+        // Channel avatar + name + subscribe pill.
+        let avatarSize: CGFloat = 34
+        avatarCircle.frame = CGRect(x: pad, y: y, width: avatarSize, height: avatarSize)
+        avatarCircle.layer.cornerRadius = avatarSize / 2
+        let subW: CGFloat = 92
+        subscribePill.frame = CGRect(x: w - pad - subW, y: y + 1, width: subW, height: 32)
+        let chanX = pad + avatarSize + 10
+        let chanW = max(0, subscribePill.frame.minX - chanX - 12)
+        channelLine.frame = CGRect(x: chanX, y: y + 10, width: min(chanW, contentW * 0.42), height: 14)
+        y += avatarSize + 16
+
+        // Action chips row.
+        let pillWidths: [CGFloat] = [96, 76, 78, 72]
+        var px = pad
+        for (pill, pw) in zip(actionPills, pillWidths) {
+            let clamped = min(pw, max(0, w - pad - px))
+            pill.frame = CGRect(x: px, y: y, width: clamped, height: 32)
+            pill.isHidden = clamped < 36
+            px += pw + 8
+        }
+        y += 32 + 16
+
+        // Comments preview card.
+        commentsCard.frame = CGRect(x: pad, y: y, width: contentW, height: 68)
+        commentsLine1.frame = CGRect(x: pad + 12, y: y + 16, width: contentW * 0.32, height: 12)
+        commentsLine2.frame = CGRect(x: pad + 12, y: y + 38, width: contentW * 0.72, height: 12)
+        y += 68 + 18
+
+        // Up-next video list placeholders.
+        let thumbW = contentW
+        let thumbH = thumbW * 9.0 / 16.0
+        upNextThumb1.frame = CGRect(x: pad, y: y, width: thumbW, height: thumbH)
+        y += thumbH + 10
+        upNextTitle1a.frame = CGRect(x: pad, y: y, width: contentW * 0.80, height: 14)
+        y += 20
+        upNextTitle1b.frame = CGRect(x: pad, y: y, width: contentW * 0.48, height: 12)
+        y += 26
+
+        upNextThumb2.frame = CGRect(x: pad, y: y, width: thumbW, height: thumbH)
+        y += thumbH + 10
+        upNextTitle2a.frame = CGRect(x: pad, y: y, width: contentW * 0.74, height: 14)
+        y += 20
+        upNextTitle2b.frame = CGRect(x: pad, y: y, width: contentW * 0.42, height: 12)
     }
 
     func configure(title: String?, thumbnailURL: URL?) {
-        let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        titleLabel.text = cleanTitle.isEmpty ? nil : cleanTitle
-        titleLabel.isHidden = cleanTitle.isEmpty
+        // Intentionally ignore tapped thumbnail/title metadata: the watch-page skeleton
+        // avoids zoomed-in portrait crops and scraped duration badges during load.
         setNeedsLayout()
-
-        imageTask?.cancel()
-        imageTask = nil
-        imageGeneration += 1
-        let generation = imageGeneration
-        imageView.image = nil
-        guard let thumbnailURL, ["http", "https"].contains(thumbnailURL.scheme?.lowercased() ?? "") else { return }
-
-        let task = URLSession.shared.dataTask(with: thumbnailURL) { [weak self] data, _, _ in
-            guard let data, let image = UIImage(data: data) else { return }
-            DispatchQueue.main.async {
-                guard let self, self.imageGeneration == generation else { return }
-                self.imageView.image = image
-            }
-        }
-        imageTask = task
-        task.resume()
     }
 
     func beginLoading() {
-        spinner.startAnimating()
+        skeletonContainer.layer.removeAnimation(forKey: Self.pulseKey)
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 0.55
+        pulse.toValue = 1.0
+        pulse.duration = 0.95
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        skeletonContainer.layer.add(pulse, forKey: Self.pulseKey)
     }
 
     func endLoading() {
-        spinner.stopAnimating()
-        imageTask?.cancel()
-        imageTask = nil
-        imageGeneration += 1
+        skeletonContainer.layer.removeAnimation(forKey: Self.pulseKey)
     }
 }
 

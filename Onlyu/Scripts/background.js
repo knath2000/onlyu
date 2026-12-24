@@ -21,7 +21,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.5.4';
+  var VERSION = '0.5.5';
 
   function post(payload) {
     try {
@@ -133,6 +133,7 @@
   // respect the user's press immediately, even inside the 3 s transition window (v0.5.2).
   var userPausedInCycle = false;
   var lastRemotePauseAt = 0;
+  var lastAutoPlayAt = 0;
   var explicitPauseVideo = null;
   var explicitPauseKey = '';
   var fullscreenVideo = null;
@@ -207,6 +208,7 @@
   function tryPlay(video, source) {
     if (explicitlyPaused() || !video || !video.paused || video.ended) { return false; }
     try {
+      lastAutoPlayAt = Date.now();
       log('debug', 'automatic playback request: ' + source);
       var promise = video.play();
       if (promise && typeof promise.then === 'function') {
@@ -452,7 +454,11 @@
     if (settings) { lastInteractionAt = 0; return; }
     lastInteractionAt = Date.now();
     var control = target && target.closest &&
-      target.closest('.ytp-play-button, .onlyu-mini-pause, .ytp-large-play-button');
+      target.closest(
+        '.ytp-play-button, .onlyu-mini-pause, .ytp-large-play-button, ' +
+        'player-control-play-pause-icon, .player-middle-controls button, ' +
+        '[aria-label*="Play" i], [aria-label*="Resume" i]'
+      );
     if (!control || event.type !== 'click') { return; }
     if (isPlaying(currentVideo())) { markPauseIntent(); }
     else { clearPauseIntent(); }
@@ -465,6 +471,12 @@
   function isUserInitiatedPause(pauseAt) {
     if (!lastInteractionAt || !pauseAt) { return false; }
     return lastInteractionAt >= pauseAt - USER_INTERACTION_LOOKBACK_MS && lastInteractionAt <= pauseAt + 100;
+  }
+
+  function isUserInitiatedPlay(playAt) {
+    if (!playAt || !lastInteractionAt) { return false; }
+    if (lastAutoPlayAt && lastAutoPlayAt >= lastInteractionAt && playAt - lastAutoPlayAt <= 1500) { return false; }
+    return lastInteractionAt >= playAt - USER_INTERACTION_LOOKBACK_MS && lastInteractionAt <= playAt + 100;
   }
 
   /** True when a pause recorded before/at leaveForeground belongs to the app-leave transition. */
@@ -698,8 +710,20 @@
     return !!video && !video.ended;
   };
   bg.isExplicitlyPaused = explicitlyPaused;
+  document.addEventListener('play', function (event) {
+    if (event.target !== currentVideo() || !explicitlyPaused()) { return; }
+    if (!inBackgroundCycle && !handoffActive() && isUserInitiatedPlay(Date.now())) {
+      clearPauseIntent();
+      log('debug', 'user-initiated play cleared pause intent');
+    }
+  }, true);
   document.addEventListener('playing', function (event) {
     if (event.target !== currentVideo() || event.target.paused || !explicitlyPaused()) { return; }
+    if (!inBackgroundCycle && !handoffActive() && isUserInitiatedPlay(Date.now())) {
+      clearPauseIntent();
+      log('debug', 'user-initiated playing cleared pause intent');
+      return;
+    }
     // A late play() from a transition or interruption must not cancel user intent.
     log('warn', 'unexpected playing while user-paused -> pausing');
     try { event.target.pause(); } catch (e) {}

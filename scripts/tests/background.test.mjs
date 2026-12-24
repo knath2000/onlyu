@@ -97,7 +97,7 @@ vm.runInThisContext(code, { filename: 'background.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.5.4'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.5.5'),
   'scriptInstalled posted'
 );
 const bg = window.__onlyuBg;
@@ -540,6 +540,36 @@ assert.equal(video.paused, false, 'toggle resumed the video');
 assert.equal(bg.remoteSeek(12.5), true, 'remoteSeek sets currentTime');
 assert.equal(video.currentTime, 12.5, 'remoteSeek applied');
 bg.enterForeground();
+
+// --- 9i. foreground pause then mobile tap Play (generic div) resumes cleanly ----
+// Device log 17:34 (build 42): tapping Pause marked userPausedInCycle=true, then tapping
+// YouTube mobile's Play button (a generic <div>) did not match desktop selectors, so the
+// playing listener immediately re-paused the video ("unexpected playing while user-paused").
+bg.enterForeground();
+video.paused = false;
+const genericDiv = { tagName: 'DIV', closest() { return null; } };
+for (const fn of docListeners.click || []) fn({ type: 'click', target: genericDiv });
+video.paused = true;
+firePause();
+assert.equal(bg.isExplicitlyPaused(), true, 'foreground user pause sets explicit pause intent');
+for (const fn of docListeners.click || []) fn({ type: 'click', target: genericDiv });
+video.paused = false;
+for (const fn of docListeners.playing || []) fn({ target: video });
+assert.equal(bg.isExplicitlyPaused(), false, 'mobile Play tap clears pause intent on playing');
+assert.equal(video.paused, false, 'video stays playing after user-initiated mobile Play tap');
+
+// --- 9j. delayed playing after user-initiated play (slow buffering >1.2s) stays playing ----
+for (const fn of docListeners.click || []) fn({ type: 'click', target: genericDiv });
+video.paused = true;
+firePause();
+assert.equal(bg.isExplicitlyPaused(), true, 'paused again before buffering test');
+for (const fn of docListeners.click || []) fn({ type: 'click', target: genericDiv });
+for (const fn of docListeners.play || []) fn({ target: video });
+assert.equal(bg.isExplicitlyPaused(), false, 'user-initiated play clears pause intent immediately');
+video.paused = false;
+await sleep(1300);
+for (const fn of docListeners.playing || []) fn({ target: video });
+assert.equal(video.paused, false, 'delayed playing after user play stays playing');
 
 // --- 10. passive in sub-frames / non-YouTube hosts ------------------------------
 bg.enterForeground();

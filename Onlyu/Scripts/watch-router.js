@@ -111,7 +111,7 @@
     var thumbnailURL = null;
     try {
       var titleNode = anchor.querySelector('#video-title, .yt-core-attributed-string, [class*="video-title"], h3');
-      title = cleanText((titleNode && titleNode.textContent) || anchor.getAttribute('title') || anchor.getAttribute('aria-label') || anchor.textContent);
+      title = cleanText((titleNode && titleNode.textContent) || anchor.getAttribute('aria-label') || anchor.getAttribute('title'));
     } catch (e) { title = ''; }
     if (!title) {
       try { title = cleanText(anchor.getAttribute('aria-label') || anchor.getAttribute('title')); } catch (e2) { title = ''; }

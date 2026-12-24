@@ -25,11 +25,17 @@ Onlyu does not rebuild YouTube. It wraps YouTube's own mobile web client (`m.you
 | 6c | Native pinned bottom tab bar | ✅ v0.10.0 (build 42, confirmed on device 2026-12-22, user: "Awesome job that worked perfectly"): `OnlyuTabBar.swift` renders YouTube's mobile pivot bar — Home / Shorts / Subscriptions / You — natively on every page including the watch view, using the exact YouTube outline/filled SVG paths bundled as template assets, the signed-in You avatar from the browse DOM, 56pt content + bottom safe area, and the sampled dark navy frosted gradient/hairline. `tab-bar.js` hides YouTube's own pivot bar with opacity/pointer-events (keeping its layout so the avatar lazy-loads), reports selected tab + avatar via `tabState`, and selects tabs by clicking YouTube's real `.pivot-*` element for SPA navigation (no home reload). Tapping a tab during full-screen watch enters the miniplayer card first so playback continues, then switches the browse tab; `watch-router.js` now intercepts the watch top-left `<ytm-home-logo>` button and routes it through the same tab switch instead of navigating the watch view to a fresh home (`TESTING.md` §8.12–8.12c, `ARCHITECTURE.md`, `USERSCRIPTS.md` §8b) |
 
 **Playback pause across app transitions (device-confirmed 2026-12-23):**
-`background.js` v0.5.4 preserves explicit pauses across lock and app switching,
-including native fullscreen controls that do not send page clicks. Automatic
-recovery and native handoff respect the pause; fullscreen early-unmute recovery
-also stands down. Script tests passed and the user confirmed both lock-screen
-and fullscreen app-switch flows. See [TESTING.md §13](docs/TESTING.md#13-paused-playback-across-app-transitions).
+`background.js` v0.5.5 (superseding v0.5.4) preserves explicit pauses across lock and app switching,
+including native fullscreen controls that do not send page clicks, while clearing pause intent on
+foreground user-initiated mobile Play taps (`play`/`playing`) so pausing and resuming never spins.
+Automatic recovery and native handoff respect explicit pauses; fullscreen early-unmute recovery
+also stands down.
+
+**Watch skeleton loading screen (device-confirmed 2026-12-23):**
+`WatchLoadingCoverView` in `BrowserController.swift` now renders a dark `#0F0F0F` watch-page
+skeleton with a subtle pulse until the existing reveal gate confirms UI + playback are ready,
+and `watch-router.js` no longer falls back to `anchor.textContent` (eliminating the zoomed-in
+thumbnail crop and bottom-corner duration badge while loading). See [TESTING.md §14](docs/TESTING.md#14-watch-skeleton--foreground-pause-resume-device-confirmed-2026-12-23).
 
 **v0.10.0 (build 42, native pinned bottom tab bar — ✅ confirmed on device 2026-12-22):** YouTube's mobile pivot bar is now pinned across both web views, including video pages. The native bar mirrors the reference screenshot (56pt content + bottom safe area, sampled dark navy frosted gradient, hairline, exact Home/Shorts/Subscriptions icons filled when active/outlined otherwise, signed-in avatar under You). `tab-bar.js` hides YouTube's own bar with `opacity: 0; pointer-events: none` (not `display: none` — YouTube lazy-loads the You avatar only while the bar has a layout box) and clicks the real `.pivot-*` tab, keeping navigation in YouTube's SPA router with no home reload. Tapping a tab while a video is full-screen enters the miniplayer card first so playback keeps running, then switches the browse tab; the watch top-left YouTube logo is intercepted by `watch-router.js` v0.2.0 and takes the same path instead of navigating the watch web view to `/`. Verified on device: SPA switching Subscriptions → You → Home → Subscriptions preserved the DOM marker, watch logo → miniplayer card + Home, avatar loaded from `.pivot-you img`; harness `tab-bar.test.mjs` added.
 

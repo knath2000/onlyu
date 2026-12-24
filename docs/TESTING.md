@@ -308,3 +308,9 @@ before departure while fullscreen is active.
 - Select another app and return. Check background audio, remote pause and playback position.
 - Minimize video A, then select video B from Home. Check normal player size, controls, title, description and related content. Repeat with rapid selections and a paused video.
 - Reopen the same video from Home to check in-place expansion. The script harness covers silent cleanup and style restoration.
+
+## 14. Watch skeleton & foreground pause-resume (device-confirmed 2026-12-23)
+
+- **Watch skeleton loading screen** (`BrowserController.swift` `WatchLoadingCoverView`, `watch-router.js`): replaced the `.scaleAspectFill` full-screen thumbnail cover and bottom title label with a dark `#0F0F0F` watch-page skeleton (16:9 player box, title/meta bars, channel row, action pills, comments card, up-next cards, opacity pulse) held until the existing reveal gate confirms `ui` + playback. Removed the `anchor.textContent` fallback in `watch-router.js` so duration badges are never scraped into `openWatch` titles. Confirmed on device: no zoomed-in preview or duration badge while loading.
+- **Foreground pause-then-resume infinite spinner** (`background.js` v0.5.5, `scripts/tests/background.test.mjs` §9i–9j): fixed `unexpected playing while user-paused -> pausing` when tapping Play on YouTube mobile (generic `<div>` not matching desktop `.ytp-play-button`). Broadened mobile play-control selectors, tracked `lastAutoPlayAt` inside `tryPlay()`, and added `isUserInitiatedPlay()` (rejecting only when `lastAutoPlayAt >= lastInteractionAt` within 1.5 s) to clear pause intent on foreground user-initiated `play` and `playing` events while preserving lock-screen/remote-pause protection. Confirmed on device.
+
