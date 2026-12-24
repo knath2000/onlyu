@@ -370,6 +370,12 @@ Fix — one portal per watch page, embedded player only (native fullscreen `webk
 - Diagnostics: `hit test (placed|sweep): PiP rect=… hit=self | chevron … | autoplay … | CC … | settings …`, `press target=<tag> video=<bool> kind=<autoplay|CC|settings|onlyu|-> portal=<bool> xy=… shown=…`, and `playback controls auto-hidden|shown (<reason>)` on state changes. `hit=div.player-controls-background` or `portal=false` on a control means the portal is not on top.
 - Harness `scripts/tests/fullscreen.test.mjs`: portal is the last child of `.player-controls-content`; real buttons moved + tagged + placed; `elementFromPoint` at each control returns the control (none hit the background); presses on the video, background, bottom chrome and portal controls keep both groups up and capture handlers stop; re-render re-homes the portal; hidden duplicates ignored; portal CSS checks; and the real-timer state machine covers auto-hide after play, tap-on-release to show, swipe/drag ignored, paused stays visible, resume hides, open-menu suspension and held-control suspension. `miniplayer.test.mjs`: chevron joins a portal under `#player-container-id` as well as inside `#movie_player`.
 
+### 3.10 Top-row layout normalization + initial-load retry
+
+Follow-up to §3.9 in `fullscreen.js`:
+- **Layout, spacing, and alignment:** `placeOnlyuSlots()` and `placePortalChild()` now share `TOP_ROW_PAD_X = 12`, `TOP_ROW_Y = 8`, `TOP_ROW_BTN_SIZE = 40`, and `TOP_ROW_GAP = 8`. Every control sits on the same horizontal axis (`y = 8`, `height = 40`); `chevron`, `CC`, `settings`, and `PiP` share a uniform `40×40` circular `rgba(0, 0, 0, 0.38)` background, while `autoplay` uses a `40px`-high rounded pill with `8px` spacing between all adjacent right-side controls.
+- **Initial-load visibility:** `portalMissingTopControls()` checks whether `autoplay`, `CC`, and `settings` have all been moved into the portal. While any are missing, `placeTopControls()` schedules a fast retry (`200 ms`, capped at `ROW_RETRY_MAX = 10` per navigation) and `showPlaybackControls('video-tap'|'video-click')` / `onPlaybackPlay()` force a rescan instead of waiting for the 2 s sweep, so all top-row buttons appear together from the start rather than showing only PiP until a second tap.
+
 ### 3.8 v0.2.4 performance pass (app v0.7.0)
 
 Reduced main-thread work during playback while keeping the PiP button and spacing intact:

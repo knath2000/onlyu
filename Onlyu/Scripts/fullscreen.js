@@ -626,12 +626,14 @@
         '}',
         'html.onlyu-controls [data-onlyu-top-controls="1"] svg { fill: currentColor !important; }',
         'html.onlyu-controls [data-onlyu-top-controls="1"] > [data-onlyu-top-kind="autoplay"] {',
-        '  width: auto !important; min-width: 40px !important; padding: 0 6px !important;',
+        '  width: auto !important; min-width: 40px !important; height: 40px !important; padding: 0 8px !important;',
         '  display: inline-flex !important; align-items: center !important; justify-content: center !important;',
-        '  background: rgba(0, 0, 0, 0.38) !important; border-radius: 18px !important; font-size: 12px !important;',
+        '  background: rgba(0, 0, 0, 0.38) !important; border-radius: 20px !important; font-size: 12px !important;',
         '}',
         'html.onlyu-controls [data-onlyu-top-controls="1"] > [data-onlyu-top-kind="CC"],',
-        'html.onlyu-controls [data-onlyu-top-controls="1"] > [data-onlyu-top-kind="settings"] {',
+        'html.onlyu-controls [data-onlyu-top-controls="1"] > [data-onlyu-top-kind="settings"],',
+        'html.onlyu-controls [data-onlyu-top-controls="1"] > [data-onlyu-top-kind="PiP"],',
+        'html.onlyu-controls [data-onlyu-top-controls="1"] > [data-onlyu-top-kind="chevron"] {',
         '  display: inline-flex !important; align-items: center !important; justify-content: center !important;',
         '  width: 40px !important; height: 40px !important; border-radius: 50% !important;',
         '  background: rgba(0, 0, 0, 0.38) !important;',
@@ -1296,11 +1298,18 @@
   var TOP_LAYER_ATTR = 'data-onlyu-top-controls';
   var TOP_PORTAL_Z = '2147483647';
   var TOP_ROW_HEIGHT = 44;
+  var TOP_ROW_PAD_X = 12;
+  var TOP_ROW_Y = 8;
+  var TOP_ROW_BTN_SIZE = 40;
+  var TOP_ROW_GAP = 8;
   var topCtl = {
     shown: true, placedAt: 0, lastHitKey: '', lastWarnAt: 0, installedAt: 0, lastPressLogAt: 0, lastHitAt: 0,
-    portalReason: '', portalParent: null, lastScanLogAt: 0, subtreeLoggedAt: 0, lastMoveLogAt: 0
+    portalReason: '', portalParent: null, lastScanLogAt: 0, subtreeLoggedAt: 0, lastMoveLogAt: 0,
+    retryTimer: null, retryCount: 0
   };
   var ROW_SCAN_MS = 2000;
+  var ROW_RETRY_MS = 200;
+  var ROW_RETRY_MAX = 10;
   var lastRowScanAt = 0;
 
   // --- Playback-controls auto-hide -----------------------------------------------------
@@ -1375,9 +1384,33 @@
     }
   }
 
+  function portalMissingTopControls(layer) {
+    if (!layer || !layer.querySelector) { return true; }
+    try {
+      return !layer.querySelector('[data-onlyu-top-kind="autoplay"]') ||
+        !layer.querySelector('[data-onlyu-top-kind="CC"]') ||
+        !layer.querySelector('[data-onlyu-top-kind="settings"]');
+    } catch (e) { return true; }
+  }
+
+  function scheduleTopControlsRetry() {
+    if (topCtl.retryTimer !== null || topCtl.retryCount >= ROW_RETRY_MAX) { return; }
+    topCtl.retryCount += 1;
+    topCtl.retryTimer = setTimeout(function () {
+      topCtl.retryTimer = null;
+      try { placeTopControls(true); } catch (e) {}
+    }, ROW_RETRY_MS);
+  }
+
   function showPlaybackControls(reason) {
     cancelPlaybackHide();
     applyPlaybackControlsHidden(false, reason);
+    if (reason === 'video-tap' || reason === 'video-click') {
+      try {
+        var layer = findTopLayer();
+        if (portalMissingTopControls(layer)) { placeTopControls(true); }
+      } catch (e) {}
+    }
   }
 
   function playbackHideTick(reason) {
@@ -1593,8 +1626,8 @@
     // lists each control by its kind.
     if (!isOnlyu) { isolatePortalControl(el); }
     rememberSlot(el, kind, slot);
-    var w = isOnlyu ? 40 : Math.round(slot.w);
-    var h = isOnlyu ? 40 : Math.round(slot.h);
+    var w = (isOnlyu || kind === 'CC' || kind === 'settings') ? TOP_ROW_BTN_SIZE : Math.max(TOP_ROW_BTN_SIZE, Math.round(slot.w));
+    var h = TOP_ROW_BTN_SIZE;
     try {
       el.style.setProperty('position', 'absolute', 'important');
       el.style.setProperty('left', Math.round(slot.x) + 'px', 'important');
@@ -1632,24 +1665,26 @@
         }
       } catch (eC) {}
     }
-    var left = 8;
-    var right = pr.width - 8;
+    var left = TOP_ROW_PAD_X;
+    var right = pr.width - TOP_ROW_PAD_X;
     var chevronX = left;
-    var chevronY = 8;
-    var pipX = right - 40;
-    var pipY = 8;
+    var chevronY = TOP_ROW_Y;
+    var pipX = right - TOP_ROW_BTN_SIZE;
+    var pipY = TOP_ROW_Y;
     if (chevron) {
-      placePortalChild(chevron, chevron.__onlyuSlot || { x: chevronX, y: chevronY, w: 40, h: 40 }, 'chevron', true);
-      chevron.__onlyuSlot = chevron.__onlyuSlot || { x: chevronX, y: chevronY, w: 40, h: 40 };
-      left = chevronX + 40 + 6;
+      var chevronSlot = { x: chevronX, y: chevronY, w: TOP_ROW_BTN_SIZE, h: TOP_ROW_BTN_SIZE };
+      placePortalChild(chevron, chevronSlot, 'chevron', true);
+      chevron.__onlyuSlot = chevronSlot;
+      left = chevronX + TOP_ROW_BTN_SIZE + TOP_ROW_GAP;
     }
     if (pip) {
-      placePortalChild(pip, pip.__onlyuSlot || { x: pipX, y: pipY, w: 40, h: 40 }, 'PiP', true);
-      pip.__onlyuSlot = pip.__onlyuSlot || { x: pipX, y: pipY, w: 40, h: 40 };
-      right = pipX - 6;
+      var pipSlot = { x: pipX, y: pipY, w: TOP_ROW_BTN_SIZE, h: TOP_ROW_BTN_SIZE };
+      placePortalChild(pip, pipSlot, 'PiP', true);
+      pip.__onlyuSlot = pipSlot;
+      right = pipX - TOP_ROW_GAP;
     }
-    // YouTube controls: keep their measured x/y/size, but clamp into [left, right] and push
-    // them apart so none overlap (the app's row: autoplay, CC, settings).
+    // YouTube controls: uniform row y & height, right-aligned between chevron and PiP with
+    // equal spacing so every button sits on one horizontal axis.
     var row = [];
     try {
       for (var k = 0; k < layer.children.length; k++) {
@@ -1663,14 +1698,12 @@
         var sw = parseInt(kd.getAttribute('data-onlyu-top-w'), 10);
         var sh = parseInt(kd.getAttribute('data-onlyu-top-h'), 10);
         if (isNaN(sx) || isNaN(sy) || isNaN(sw) || isNaN(sh)) { continue; }
-        row.push({ el: kd, x: sx, y: sy, w: sw, h: sh });
+        var normW = (kind === 'CC' || kind === 'settings') ? TOP_ROW_BTN_SIZE : Math.max(TOP_ROW_BTN_SIZE, sw);
+        row.push({ el: kd, x: sx, y: TOP_ROW_Y, w: normW, h: TOP_ROW_BTN_SIZE });
       }
     } catch (eRow) {}
     row.sort(function (a, b) { return a.x - b.x; });
-    // Right-align the group between the chevron and the PiP: start from the right edge and
-    // walk left so the measured order (autoplay, CC, settings) is kept and nothing overlaps.
-    // If the group does not fit, pack from the left edge instead.
-    var gap = 4;
+    var gap = TOP_ROW_GAP;
     var total = 0;
     for (var t = 0; t < row.length; t++) { total += row[t].w; if (t) { total += gap; } }
     var xPos = [];
@@ -1678,9 +1711,7 @@
       var cursor = Math.max(left, Math.round(right - total));
       for (var r = 0; r < row.length; r++) { xPos[r] = cursor; cursor += row[r].w + gap; }
     } else {
-      // Too wide: squeeze each control's x to its measured value clamped into the space.
       var cur = left;
-      var avail = right - left;
       for (var q = 0; q < row.length; q++) {
         var want = Math.max(cur, Math.min(row[q].x, right - row[q].w));
         xPos[q] = want;
@@ -1689,7 +1720,7 @@
     }
     for (var i2 = 0; i2 < row.length; i2++) {
       var it2 = row[i2];
-      placePortalChild(it2.el, { x: xPos[i2], y: it2.y, w: it2.w, h: it2.h }, it2.el.getAttribute('data-onlyu-top-kind'), false);
+      placePortalChild(it2.el, { x: xPos[i2], y: TOP_ROW_Y, w: it2.w, h: TOP_ROW_BTN_SIZE }, it2.el.getAttribute('data-onlyu-top-kind'), false);
     }
   }
 
@@ -1771,6 +1802,12 @@
         }
       } catch (e2) {}
       placeOnlyuSlots(layer, pr);
+      if (portalMissingTopControls(layer)) {
+        scheduleTopControlsRetry();
+      } else {
+        topCtl.retryCount = 0;
+        if (topCtl.retryTimer !== null) { try { clearTimeout(topCtl.retryTimer); } catch (eRt) {} topCtl.retryTimer = null; }
+      }
       topCtl.placedAt = Date.now();
       try { hitTestTopRow(forceScan ? 'placed' : 'sweep'); } catch (e3) {}
     } catch (e) {
@@ -1900,7 +1937,7 @@
 
   function onPlaybackPlay() {
     if (!isMiniplayerActive()) { armPlaybackHide('playing'); }
-    setTimeout(function () { placeTopControls(false); }, 50);
+    setTimeout(function () { placeTopControls(portalMissingTopControls(findTopLayer())); }, 50);
   }
 
   function onPlaybackPause() {
@@ -2011,6 +2048,7 @@
       document.addEventListener('yt-navigate-finish', function () {
         armLayer();
         topCtl.scanned = false;
+        topCtl.retryCount = 0;
         placeTopControls(true);
         refreshPlaybackControls('navigation');
       }, true);

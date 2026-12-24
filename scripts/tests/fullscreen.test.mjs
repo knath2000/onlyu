@@ -496,20 +496,21 @@ assert.equal(settingsButton.parentNode, portal, 'settings button moved into the 
 assert.equal(autoplayToggle.getAttribute('data-onlyu-top-kind'), 'autoplay');
 assert.equal(ccButton.getAttribute('data-onlyu-top-kind'), 'CC');
 assert.equal(settingsButton.getAttribute('data-onlyu-top-kind'), 'settings');
-// The row is right-aligned between the chevron (8..48) and the PiP (345..385):
-// autoplay 211..259, CC 263..299, settings 303..339 — no overlaps.
-for (const [name, node, x] of [['autoplay', autoplayToggle, 211], ['CC', ccButton, 263], ['settings', settingsButton, 303], ['PiP', buttons[0], 345]]) {
+// The row is right-aligned between the chevron (12..52) and the PiP (341..381):
+// autoplay 189..237 (48w), CC 245..285 (40w), settings 293..333 (40w) — uniform y=8, h=40, gap=8.
+for (const [name, node, x] of [['autoplay', autoplayToggle, 189], ['CC', ccButton, 245], ['settings', settingsButton, 293], ['PiP', buttons[0], 341]]) {
   assert.equal(node.style.props.position.value, 'absolute', name + ' absolutely positioned in the portal');
   assert.equal(node.style.props.left.value, x + 'px', name + ' placed at its measured x');
-  assert.equal(node.style.props.top.value, (name === 'autoplay' ? 12 : name === 'PiP' ? 8 : 14) + 'px', name + ' placed over the top strip of the video');
-  assert.equal(node.style.props.width.value, (name === 'autoplay' ? '48px' : name === 'PiP' ? '40px' : '36px'), name + ' keeps its own width');
+  assert.equal(node.style.props.top.value, '8px', name + ' placed over the top strip of the video');
+  assert.equal(node.style.props.width.value, (name === 'autoplay' ? '48px' : '40px'), name + ' keeps its normalized width');
+  assert.equal(node.style.props.height.value, '40px', name + ' keeps its normalized height');
   assert.equal(node.style.props['pointer-events'].value, 'auto', name + ' is interactive');
   assert.equal(node.style.props['z-index'].value, '2', name + ' paints above the portal baseline');
 }
 // The chevron (created by miniplayer.js) joins the portal at the top-left.
 const portalChevron = chevronButton;
 assert.equal(portalChevron.parentNode, portal, 'chevron joins the portal');
-assert.equal(portalChevron.style.props.left.value, '8px', 'chevron placed top-left');
+assert.equal(portalChevron.style.props.left.value, '12px', 'chevron placed top-left');
 assert.equal(portalChevron.style.props.top.value, '8px', 'chevron placed top-left');
 assert.equal(document.documentElement.classList.contains('onlyu-controls'), true, 'html.onlyu-controls set once the player exists');
 
