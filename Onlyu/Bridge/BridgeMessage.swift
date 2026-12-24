@@ -59,7 +59,7 @@ enum BridgeMessage: Equatable {
         case "player":
             self = .player(PlayerEvent(dictionary: dictionary))
         case "queue":
-            self = .queue(QueueCommand(dictionary: dictionary))
+            self = QueueCommand(dictionary: dictionary).map(BridgeMessage.queue) ?? .unknown(type: type)
         case "stats":
             self = .stats(ScriptStats(dictionary: dictionary))
         case "miniplayer":
@@ -116,6 +116,7 @@ struct PlayerEvent: Equatable {
     var event: String
     var videoId: String?
     var title: String?
+    var channel: String?
     var currentTime: Double?
     var duration: Double?
     var rate: Double?
@@ -124,14 +125,27 @@ struct PlayerEvent: Equatable {
         event = dictionary["event"] as? String ?? "unknown"
         videoId = dictionary["videoId"] as? String
         title = dictionary["title"] as? String
+        channel = dictionary["channel"] as? String
         currentTime = (dictionary["currentTime"] as? NSNumber)?.doubleValue
         duration = (dictionary["duration"] as? NSNumber)?.doubleValue
         rate = (dictionary["rate"] as? NSNumber)?.doubleValue
     }
 }
 
-/// Video metadata reported by `queue-bridge.js` for a three-dot menu action or the
-/// currently playing video.
+extension String {
+    /// YouTube video ids are 11 characters of `[A-Za-z0-9_-]`; accept a slightly wider range
+    /// so future formats do not break, but never interpolate anything else into JS.
+    var isYouTubeVideoID: Bool {
+        (6...20).contains(count) && unicodeScalars.allSatisfy { scalar in
+            switch scalar {
+            case "A"..."Z", "a"..."z", "0"..."9", "_", "-": return true
+            default: return false
+            }
+        }
+    }
+}
+
+/// Video metadata reported by `queue-bridge.js` for a three-dot menu action.
 struct QueueVideoInfo: Equatable {
     var videoId: String
     var title: String?
@@ -148,7 +162,7 @@ struct QueueVideoInfo: Equatable {
     }
 
     init?(dictionary: [String: Any]?) {
-        guard let dictionary, let id = dictionary["videoId"] as? String, !id.isEmpty else { return nil }
+        guard let dictionary, let id = dictionary["videoId"] as? String, id.isYouTubeVideoID else { return nil }
         videoId = id
         title = dictionary["title"] as? String
         channel = dictionary["channel"] as? String
@@ -166,12 +180,12 @@ struct QueueCommand: Equatable {
 
     var action: Action
     var video: QueueVideoInfo
-    var nowPlaying: QueueVideoInfo?
 
-    init(dictionary: [String: Any]) {
-        action = Action(rawValue: dictionary["action"] as? String ?? "") ?? .addLast
-        video = QueueVideoInfo(dictionary: dictionary["video"] as? [String: Any]) ?? QueueVideoInfo(videoId: "")
-        nowPlaying = QueueVideoInfo(dictionary: dictionary["nowPlaying"] as? [String: Any])
+    init?(dictionary: [String: Any]) {
+        guard let action = Action(rawValue: dictionary["action"] as? String ?? ""),
+              let video = QueueVideoInfo(dictionary: dictionary["video"] as? [String: Any]) else { return nil }
+        self.action = action
+        self.video = video
     }
 }
 

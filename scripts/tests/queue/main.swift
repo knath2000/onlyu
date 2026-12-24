@@ -1,0 +1,176 @@
+// Queue rules harness: the app's real QueueStore, QueueCoordinator and bridge decoding, on the Mac.
+// Run: scripts/tests/queue/run.sh
+import Foundation
+
+@MainActor final class FakeHost: QueuePlaybackHost {
+    var plays: [(id: String, style: QueuePlayStyle)] = []
+    var refused: Set<String> = []
+    var probes: [String: QueueProbe] = [:]
+    var ids: [String] { plays.map(\.id) }
+    func playQueueVideo(id: String, style: QueuePlayStyle) -> Bool {
+        plays.append((id, style))
+        return !refused.contains(id)
+    }
+    func probeQueueVideo(id: String) async -> QueueProbe { probes[id] ?? .loading }
+}
+
+@MainActor final class Rig {
+    let url: URL
+    let store: QueueStore
+    let host = FakeHost()
+    let queue: QueueCoordinator
+    init(url: URL? = nil) {
+        self.url = url ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent("onlyu-queue-\(UUID().uuidString)/queue.json")
+        store = QueueStore(fileURL: self.url)
+        queue = QueueCoordinator(store: store, checkInterval: .milliseconds(20)) { _, _ in }
+        queue.host = host
+    }
+    func add(_ id: String, _ action: String = "addLast") {
+        guard case let .queue(command) = BridgeMessage(type: "queue", dictionary: ["action": action, "video": ["videoId": id]]) else { return }
+        queue.add(command)
+    }
+    func event(_ name: String, _ id: String?, title: String? = nil, time: Double = 1) {
+        var body: [String: Any] = ["event": name, "currentTime": time]
+        if let id { body["videoId"] = id }
+        if let title { body["title"] = title }
+        queue.handle(PlayerEvent(dictionary: body))
+    }
+    /// A video the user opened, now playing.
+    func open(_ id: String) { queue.userOpened(QueueVideo(videoId: id)); event("playing", id) }
+    func finish(_ id: String) { event("ended", id) }
+    var order: String { store.items.map { String($0.videoId.last!) }.joined() }
+    var current: String { store.currentItem?.videoId ?? "-" }
+}
+
+var failures = 0
+@MainActor func check(_ ok: Bool, _ name: String, _ detail: @autoclosure () -> String = "") {
+    if !ok { failures += 1; print("FAIL \(name) \(detail())") }
+}
+func pause(_ ms: Int) async { try? await Task.sleep(for: .milliseconds(ms)) }
+let A = "video000A", B = "video000B", C = "video000C", D = "video000D", E = "video000E", X = "video000X", Y = "video000Y"
+
+@MainActor func run() async {
+    do { // Q1: adding while something is loaded never interrupts it, whichever view the menu was in.
+        let r = Rig(); r.open(A); r.add(B); r.add(C)
+        check(r.host.plays.isEmpty, "add does not interrupt")
+        check(r.order == "ABC" && r.current == A, "playing video seeds the queue", r.order)
+        r.finish(A)
+        check(r.host.ids == [B] && r.host.plays[0].style == .keepCurrentView, "advance keeps the view")
+        r.event("playing", B); r.finish(B); r.event("playing", C); r.finish(C)
+        check(r.host.ids == [B, C] && !r.store.isActive, "queue finishes and clears")
+    }
+    do { // Added while the opened video is still loading; nothing loaded; after closing.
+        let r = Rig(); r.queue.userOpened(QueueVideo(videoId: A)); r.add(B)
+        check(r.host.plays.isEmpty && r.order == "AB", "add while loading")
+        let s = Rig(); s.add(A)
+        check(s.host.ids == [A] && s.host.plays[0].style == .fullscreen, "empty queue starts")
+        let t = Rig(); t.open(A); t.queue.watchClosed(); t.add(B)
+        check(t.host.ids == [B], "closed video does not count as playing")
+    }
+    do { // Q2: shuffle plays everything once; with repeat, every round does.
+        for _ in 0..<300 {
+            let r = Rig(); r.open(A); for v in [B, C, D, E] { r.add(v) }
+            r.store.shuffleEnabled = true
+            var seen = [A], now = A
+            while true { r.finish(now); guard r.store.isActive else { break }; now = r.current; seen.append(now); r.event("playing", now) }
+            check(seen.count == 5 && Set(seen).count == 5, "shuffle plays each once", "\(seen)")
+            if failures > 0 { break }
+        }
+        let r = Rig(); r.open(A); for v in [B, C] { r.add(v) }
+        r.store.shuffleEnabled = true; r.store.repeatEnabled = true
+        var seen = [A], now = A
+        for _ in 0..<8 { r.finish(now); now = r.current; seen.append(now); r.event("playing", now) }
+        for start in [0, 3, 6] { check(Set(seen[start..<start + 3]).count == 3, "repeat+shuffle round", "\(seen)") }
+        check(zip(seen, seen.dropFirst()).allSatisfy { $0 != $1 }, "no immediate repeat", "\(seen)")
+    }
+    do { // Q3: detours join the queue and it carries on.
+        let r = Rig(); r.open(A); r.add(B); r.open(X)
+        check(r.order == "AXB" && r.current == X, "detour becomes current", r.order)
+        r.open(Y)
+        r.finish(Y)
+        check(r.host.ids == [B], "queue continues after a detour")
+        let q = Rig(); q.open(A); q.add(B); q.event("playing", X); q.finish(X)
+        check(q.host.ids == [B], "detour opened inside the watch page")
+        let saved = Rig(url: r.url)
+        check(saved.current == B, "restored current")
+        saved.open(X); saved.finish(X)
+        check(saved.host.ids == [B], "restored item still plays after a detour", saved.order)
+        let quick = Rig(); quick.open(A); quick.add(B)
+        quick.queue.userOpened(QueueVideo(videoId: X)); quick.open(Y); quick.finish(Y)
+        check(quick.host.ids == [B], "abandoned detour is not played later", quick.order)
+    }
+    do { // Tapping a different video while the next one loads.
+        let r = Rig(); r.open(A); r.add(B); r.finish(A); r.queue.userOpened(QueueVideo(videoId: X))
+        r.event("playing", B)
+        check(r.current == X, "late target does not take over")
+        r.event("playing", X); r.finish(X)
+        check(r.host.ids == [B, B], "interrupted item still gets its turn", r.order)
+    }
+    do { // Q10: late events from the old video.
+        let r = Rig(); r.open(A); r.add(B); r.add(C); r.finish(A)
+        r.event("videoChanged", A); r.event("playing", A); r.finish(A); r.finish(B)
+        check(r.current == B && r.host.ids == [B], "old events ignored while advancing", "\(r.host.ids)")
+        r.event("playing", B); r.finish(A)
+        check(r.current == B && r.host.ids == [B], "late ended ignored after advancing")
+    }
+    do { // Q9: failures.
+        let r = Rig(); r.open(A); r.add(B); r.add(C); r.host.probes[B] = .failed; r.finish(A); await pause(60)
+        check(r.host.ids == [B, C], "unavailable video skipped", "\(r.host.ids)")
+        let slow = Rig(); slow.open(A); slow.add(B); slow.add(C); slow.finish(A); await pause(45)
+        check(slow.host.ids == [B], "slow video gets time"); await pause(80)
+        check(slow.host.ids.prefix(2) == [B, C], "video that never loads is skipped", "\(slow.host.ids)")
+        let paused = Rig(); paused.open(A); paused.add(B); paused.add(C); paused.host.probes[B] = .ready; paused.finish(A); await pause(120)
+        check(paused.host.ids == [B] && paused.current == B, "loaded but paused is not skipped")
+        let offline = Rig(); offline.open(A); offline.add(B); offline.add(C); offline.host.probes[B] = .offline; offline.finish(A); await pause(150)
+        check(offline.host.ids == [B], "offline waits")
+        offline.queue.clear()
+        let refused = Rig(); refused.open(A); refused.add(B); refused.add(C); refused.host.refused = [B]; refused.finish(A)
+        check(refused.host.ids == [B, C], "refused video skipped")
+        let loop = Rig(); loop.open(A); loop.add(B); loop.store.repeatEnabled = true
+        loop.host.probes = [A: .failed, B: .failed]; loop.finish(A); await pause(300)
+        check(loop.host.plays.count == 2 && loop.store.isActive, "one pass, then stop", "\(loop.host.ids)")
+        let auto = Rig(); auto.open(A); auto.add(B); auto.finish(A); auto.event("playing", X); await pause(120)
+        check(auto.current == X && auto.order == "AXB", "another video won: keep it, keep the queue", auto.order)
+    }
+    do { // Repeat one, select, replay.
+        let r = Rig(); r.add(A); r.event("playing", A); r.store.repeatEnabled = true; r.finish(A)
+        check(r.host.ids == [A, A], "repeat one replays")
+        r.event("playing", A); r.queue.select(r.store.items[0])
+        check(r.host.plays.count == 2, "tapping the playing row does nothing")
+        r.queue.play(r.store.items[0])
+        check(r.host.plays.count == 3, "Replay restarts")
+        r.queue.watchClosed(); r.queue.select(r.store.items[0])
+        check(r.host.plays.count == 4, "tapping the current row plays it when closed")
+    }
+    do { // Q7: drag, both ways, and never above the current row.
+        let r = Rig(); r.open(A); for v in [B, C, D] { r.add(v) }
+        func id(_ v: String) -> UUID { r.store.items.first { $0.videoId == v }!.id }
+        r.store.move(itemID: id(B), onto: id(C)); check(r.order == "ACBD", "down one", r.order)
+        r.store.move(itemID: id(C), onto: id(D)); check(r.order == "ABDC", "to the end", r.order)
+        r.store.move(itemID: id(C), onto: id(B)); check(r.order == "ACBD", "up", r.order)
+        r.store.move(itemID: id(D), onto: id(A)); check(r.order == "ADCB", "not above current", r.order)
+        r.store.move(itemID: id(A), onto: id(B)); check(r.order == "ADCB", "current stays", r.order)
+    }
+    do { // Placement, moving instead of duplicating, metadata.
+        let r = Rig(); r.open(A); r.add(B); r.add(C, "addNext"); check(r.order == "ACB", "next", r.order)
+        r.add(B, "addNext"); check(r.order == "ABC", "moved, not duplicated", r.order)
+        r.add(A); check(r.order == "ABC", "current is not duplicated", r.order)
+        r.event("videoChanged", A, title: "Real title")
+        check(r.store.currentItem?.title == "Real title", "metadata refreshes")
+    }
+    do { // Input validation and lossy load.
+        let r = Rig(); r.add("bad id!"); r.add(A, "explode")
+        check(!r.store.isActive && r.host.plays.isEmpty, "bad id and unknown action rejected")
+        r.open(A); r.add(B); r.add(C)
+        var json = try! JSONSerialization.jsonObject(with: Data(contentsOf: r.url)) as! [String: Any]
+        var items = json["items"] as! [[String: Any]]
+        items[1].removeValue(forKey: "title"); json["items"] = items
+        try! JSONSerialization.data(withJSONObject: json).write(to: r.url)
+        check(Rig(url: r.url).order == "AC", "one bad entry is dropped alone", Rig(url: r.url).order)
+    }
+}
+
+await run()
+if failures > 0 { exit(1) }
+print("queue rules harness: all checks passed")

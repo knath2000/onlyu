@@ -273,6 +273,7 @@ Native side (`App/NativeAudioHandoff.swift`, owned by `BrowserController`, drive
   - Locking produces multiple WebKit pauses (see §2 v0.4.8): the 3 s transition window + 20 native retries is what makes lock-screen audio continue in the old fallback path while the native handoff is not prepared.
   - A single system pause can still leave WebKit ghost-playing (`paused=false`, clock frozen, no further pause event); see §2 v0.4.9 stall watchdog. The native `AVPlayerItem` unknown blocker remains to be fixed.
 **Build 38 device finding (2026-12-21, iOS build 38):** user confirmed the unmute → let play → lock flow now works. Needed diagnostics for the no-candidate case: `handoff not armed (no native candidate); web fallback stays in control`, `handoff ack timeout …`, `handoff rejected by native reason=…`, `handoff rollback (…) -> restoring web video`, `handoffStart rejected: …`, and `handoff LEAVE page never started a handoff; aborting (no-page-start)`.
+- **v0.2.6 (Stage 2A):** leaving in PiP posts `handoffSkip` (`reason: "pip"`) and drops a waiting yield. Before, native timed out after 1.8 s and the video stayed unprepared. `didBecomeActive()` also re-sends `setPrepared(true)` when the item is still ready. Native messages go to the watch view only, and `dismissWatch` stops the handoff before hiding it.
 - Diagnostics script name `native-audio`, prefix `native:`. Harness: `scripts/tests/native-audio.test.mjs` (covers no-URL/non-candidate leaves, rejection rollback, ack timeout rollback, accepted handoff, and foreground recovery).
 
 ---
@@ -432,7 +433,7 @@ Settings come from a `window.__onlyuSettings` object injected by Swift (or read 
 
 ## 5. `queue-bridge.js` — injected at document end, all frames
 
-Goal: put YouTube Premium's two queue actions at the top of every video's three-dot menu, tell the native side what is playing / when a video ends, and expose the small helper API the native queue drives. **Shorts are ignored entirely** (no Shorts-specific code or selectors). **v0.2.1**, app v0.7.0 (introduced in v0.2.0, app v0.6.0 build 20).
+Goal: put YouTube Premium's two queue actions at the top of every video's three-dot menu, tell the native side what is playing / when a video ends, and expose the small helper API the native queue drives. **Shorts are ignored entirely** (no Shorts-specific code or selectors). **v0.3.0** (introduced in v0.2.0, app v0.6.0 build 20).
 
 Only the top frame on a YouTube host (`youtube.com`, `youtube-nocookie.com`, `youtu.be`) is active; sub-frames and other hosts (Google sign-in, etc.) post only `scriptInstalled` and set `window.__onlyuQueue = { version, passive: true }`.
 
@@ -440,7 +441,7 @@ Only the top frame on a YouTube host (`youtube.com`, `youtube-nocookie.com`, `yo
 
 Mirrors the YouTube Premium mobile app: tapping ⋮ on a video opens the bottom sheet, whose **first two rows** are now **"Play next in queue"** (`playlist_play` icon) and **"Play last in queue"** (`playlist_add` icon), followed by YouTube's own rows.
 
-- **Context capture** — a capture-phase document `click` listener watches `button[aria-label="More actions" | "Action menu"]`. The video is resolved from the nearest renderer ancestor (see table) or, for the watch page action bar (`yt-compactify-video-action-bar-view-model` / `ytm-slim-video-metadata-section-renderer`), from the currently playing video. Context is kept for 15 s (`MENU_CONTEXT_TTL_MS`) and cleared after a queue action.
+- **Context capture** — a capture-phase document `click` listener watches `button[aria-label="More actions" | "Action menu"]`. The video is resolved from the nearest renderer ancestor (see table) or, for the watch page action bar (`yt-compactify-video-action-bar-view-model` / `ytm-slim-video-metadata-section-renderer`), from the currently playing video. Every press replaces the remembered video, including with none (channel, playlist), which also clears our rows from an open sheet. It is kept for 15 s (`MENU_CONTEXT_TTL_MS`) for the sheet to appear, and cleared after a queue action. Injected rows keep the video they were built for, however long the menu stays open.
 - **Sheet detection** — open wrapper: `.ytSpecBottomSheetLayoutContentWrapper`, `ytm-menu-popup-renderer` or `tp-yt-paper-dialog` (visible). Inside it:
   - *New list style*: `yt-list-view-model[role="menu"]` → rows are `yt-list-item-view-model` (sometimes wrapped in `toggleable-list-item-view-model`; the wrapper is unwrapped so the injected row is a plain `yt-list-item-view-model`). Clickable `button/a[role="menuitem"]`; title `span.ytListItemViewModelTitle`; leading `c3-icon svg`.
   - *Old bottom-sheet style* (related rows): `.bottom-sheet-media-menu-item` > `ytm-menu-navigation-item-renderer` > `ytm-menu-item` > `button.menu-item-button` (icon + `span.ytAttributedStringHost`).
@@ -448,7 +449,7 @@ Mirrors the YouTube Premium mobile app: tapping ⋮ on a video opens the bottom 
 - **Injection** — clones a YouTube row (so styling/height/ripple match), tags it `data-onlyu-queue-action="next" | "last"`, replaces `<a>` with `<button type="button" role="menuitem">` (`ytButtonOrAnchorAnchor` class swapped for `ytButtonOrAnchorButton` so a signed-out anchor template can never navigate), sets the title text and replaces the SVG `<path d>` with the Material `playlist_play` / `playlist_add` path. Both rows are inserted before the first original row (next, then last).
 - **Sheet height** — YouTube sets an inline `max-height` on the wrapper sized to its own row count, which clipped the injected rows. `enhanceEntry` sets `wrapper.style.maxHeight = 'none'` (and on the list element) so the sheet grows upward; verified live on m.youtube.com (host stays pinned to the bottom).
 - **Re-render safety** — runs from a `MutationObserver` (200 ms debounce) and a 1000 ms `setInterval` sweep; `enhanceOpenSheets()` returns immediately when no menu context was recorded, so playback mutations do not query the DOM; never duplicates rows (checks the first two children and the wrapper's `data-onlyu-queue-for` video id).
-- **Tap** — the injected button's capture click handler stops propagation, posts `{ type: "queue", action: "addNext" | "addLast", video, nowPlaying }`, logs `queued (addNext|addLast): <id> "<title>"`, clears the context and closes the sheet by clicking the visible `ytw-scrim` (fallback `.ytSpecBottomSheetLayoutScrim`, `tp-yt-iron-overlay-backdrop`, `[class*="BottomSheetLayoutScrim"]`).
+- **Tap** — the injected button's capture click handler stops propagation, posts `{ type: "queue", action: "addNext" | "addLast", video }`, logs `queued (addNext|addLast): <id> "<title>"`, clears the context and closes the sheet by clicking the visible `ytw-scrim` (fallback `.ytSpecBottomSheetLayoutScrim`, `tp-yt-iron-overlay-backdrop`, `[class*="BottomSheetLayoutScrim"]`).
 
 DOM table (verified live 2026-12-19, mobile web, iPhone UA):
 
@@ -465,30 +466,26 @@ DOM table (verified live 2026-12-19, mobile web, iPhone UA):
 | Watch action bar | `yt-overflow-menu-button-view-model` inside `yt-compactify-video-action-bar-view-model` inside `ytm-slim-video-metadata-section-renderer` |
 | Sheet wrapper | `.ytSpecBottomSheetLayoutContentWrapper`, `ytm-menu-popup-renderer`, `tp-yt-paper-dialog`; scrim `ytw-scrim` |
 
-Video payload sent to native: `{ videoId, title, channel, duration (seconds), thumbnailURL }` with `thumbnailURL = https://i.ytimg.com/vi/<id>/hqdefault.jpg`. `nowPlaying` is the same shape, or `null` when no main watch player is present (home feed hover previews never count).
+Video payload sent to native: `{ videoId, title, channel, duration (seconds), thumbnailURL }` with `thumbnailURL = https://i.ytimg.com/vi/<id>/hqdefault.jpg`.
 
 ### 5.2 Player events, navigation and helper API
 
-- Media events are captured at `document` (capture phase) and filtered to the **main** player's video (`play`, `playing`, `pause`, `ended`, `ratechange`, `timeupdate` throttled to 5 s). Each posts `{ type: "player", event, videoId, title, currentTime, duration, rate }`; `playing` also emits `videoChanged` if the video id differs from the last reported one. `ended` carries the ending video's id and title.
+- Media events are captured at `document` (capture phase) and filtered to the **main** player's video (`playing`, `pause`, `ended`, `ratechange`, `timeupdate` throttled to 5 s). Each posts `{ type: "player", event, videoId, title, channel, currentTime, duration, rate }`; `playing` also emits `videoChanged` if the video id differs from the last reported one. The id is the player's own; `ended` falls back to the last video seen playing, and only then to the address, which can already name the next video. Title, channel and duration are left out while the player still holds another video.
 - Navigation: a 1000 ms sweep compares `location.origin + pathname + search` (the hash is ignored — YouTube appends `#bottom-sheet` while a menu is open, which is not a navigation). On change it posts `{ type: "navigation", url }`, resets the reported video and posts `videoChanged` after 500 ms and 1800 ms so SPA switches are reported once the player settles. The initial URL posts one `navigation` at load.
-- `window.__onlyuQueue` (v0.2.1):
+- `window.__onlyuQueue` (v0.3.0):
 
   | Function | Behaviour |
   | --- | --- |
-  | `playVideoById(id)` | Validates `^[A-Za-z0-9_-]{6,20}$`. Same id as the current video → `player.seekTo(0, true)` + `playVideo()` (replay). Otherwise clicks a synthetic `a[href="/watch?v=<id>" rel="nofollow"]` to use YouTube's own SPA router (keeps the page alive; verified live). After 2.5 s, if the URL still is not that video, falls back to `location.href = "/watch?v=<id>"`; if the SPA switch happened but the player is still paused at 0, nudges `playVideo()` after 900 ms. |
-  | `pause()` / `play()` | `#movie_player.pauseVideo()` / `playVideo()`, then the main `<video>` element. |
-  | `seekTo(s)` | Rejects negative / non-numeric; `player.seekTo(s, true)` then `video.currentTime = s`. |
-  | `setRate(r)` | 0.25–4; `player.setPlaybackRate(r)` then `video.playbackRate = r`. |
+  | `probe(id)` | `'playing'`, `'ready'` (loaded, paused), `'failed'` (`playabilityStatus` is not `OK`) or `'loading'`. |
   | `getState()` | `{ videoId, title, channel, currentTime, duration, rate, paused, href }`. |
   | `sweep()` | Runs the navigation check + sheet enhancement now (diagnostics/testing). |
-  | `version` | `"0.2.1"`. |
+  | `version` | `"0.3.0"`. |
 
-- Native calls `window.__onlyuQueue.playVideoById(...)`, `.pause()`, `.play()`, `.seekTo(...)`, `.setRate(...)` through `BrowserController` (`playVideo(id:)`, `pausePlayback()`, `resumePlayback()`, `seekPlayback(to:)`, `setPlaybackRate(_:)`); ids are validated and JSON-quoted before interpolation.
 
 ### 5.3 Interaction with YouTube playlists/autoplay
 
 - Native queue empty → native ignores `ended` and lets YouTube autoplay/playlists behave exactly as before.
-- Native queue active → auto-advance only fires when the ended video is the queue's **current item** (`BrowserModel.handleEnded`). If the user wandered into unrelated videos, `ended` is ignored. `QueueStore.advanceAfterEnded` picks the next upcoming item (random among upcoming when shuffle is on; wraps to the first item with repeat on; otherwise `nil`, on which native clears the queue and lets YouTube continue).
+- Native queue active → `QueueCoordinator` decides (ARCHITECTURE §7). A video opened outside the queue becomes its current item, and the queue continues afterwards.
 - A video back in the feed that is already in the queue is moved to the requested slot rather than duplicated (`QueueStore.add`).
 
 ### 5.4 Failure modes / verification
@@ -497,9 +494,8 @@ Video payload sent to native: `{ videoId, title, channel, duration (seconds), th
 - **Sheet wrapped in a new container / different scrim** → the menu is not found or does not close after tapping; add the selector to `SHEET_WRAPPER_SELECTOR` / `closeSheet`.
 - **Signed-out templates are `<a href>`** → the injected row is always rebuilt as a `<button type="button" role="menuitem">` so tapping never navigates to the Google sign-in page.
 - **Hover-preview player mistaken for the watch player** → would report bogus `nowPlaying`/`ended` events; guarded by the `sticky-player` container check and covered by `queue-bridge.test.mjs`.
-- **SPA navigation without URL change / router change** → `playVideoById` hard-navigates after 2.5 s.
 - **Duplicate messages from iframes** → only the top frame runs the logic.
-- **Tapping an injected row twice quickly** → context is cleared immediately, so the second tap posts nothing.
+- **Tapping an injected row twice quickly** → the second tap within 600 ms posts nothing.
 - Harness: `node scripts/tests/queue-bridge.test.mjs Onlyu/Scripts/queue-bridge.js` (part of `scripts/test-scripts.sh`), and the live checks against m.youtube.com via headless Edge + CDP described in the Phase 5 work log.
 
 ---
@@ -1006,8 +1002,19 @@ When Home opens a different video while the watch view is minimized, native rese
 
 ## Watch audio gate and settings playback
 
-`watch-audio-gate.js` runs at document start in the watch view. It holds video audio muted while the native loading cover is present and restores the intended mute state after the cover is removed. Navigation tokens reject stale releases, and dismissing the watch page keeps it silent. The native reveal cap still releases the cover if readiness signals are missing.
+**Play/pause intent (`background.js` v0.6.0).** A pause counts as the user's only when it follows a press on a recognised play/pause control within 1.2 s, or a completed tap anywhere within 350 ms (swipes never count). Control labels are matched whole, so "Autoplay is on", "Playlist" and "Playback speed" are not the play control. `remotePlay()` marks the video as wanted for the rest of the background cycle and restarts the 8 s stall watch. After `enterForeground()` from a playing cycle, one non-user pause within 700 ms is undone. `interruptionBegan()` is called by native at `AVAudioSession` `.began`; a PiP pause that belongs to the interruption does not latch pause intent. Harness: `background-intent.test.mjs`.
+
+**Headphones (`background.js` v0.6.1).** `routeLost(away)` pauses when an external output disconnects. While the app is away it records a user pause, so recovery cannot restart it on the speaker. On screen it only pauses, because play in the fullscreen controls is not a tap the page can see.
+
+`watch-audio-gate.js` runs at document start in the watch view. It holds video audio muted while the native loading cover is present and restores the intended mute state after the cover is removed. Navigation tokens reject stale releases, and dismissing the watch page keeps it silent. The native reveal cap still releases the cover if readiness signals are missing. A release that arrives before the watch route changes (6 s cap) is remembered and applied when the route arrives; a newer `begin()` cancels it. When a document finishes loading after the cover is gone, `BrowserController` opens its gate from the `watchShell` message.
 
 `fullscreen.js` remembers whether the current video was playing when the settings gear was pressed. A short, bounded recovery handles pauses associated with the settings menu. Explicit pause controls, navigation and native fullscreen pauses are preserved. `background.js` excludes settings interactions from pause-intent attribution.
 
 Run `bash scripts/test-scripts.sh` for the JavaScript harnesses. Check watch loading, settings and remote pause on a physical iPhone because WebKit and system media controls require device verification.
+
+**Continuous queue playback (Stage 2B).**
+
+- `background.js` v0.6.2: when a video ends off screen and another plays, the 3 s system-pause window and the 8 s stall watch restart for the new video. Lock-screen pauses are still respected.
+- `native-audio.js` v0.2.7-spike: when native audio reaches the end, `handoffReturn({ finish: true })` plays the web video's last 0.3 s, so the page's own `ended` drives the queue or YouTube autoplay. If it hasn't ended after 2.5 s, the script reports `ended` itself.
+- `watch-lifecycle.js` v0.2.0 and `watch-audio-gate.js`: `navigate`/`attach` take `audible`, which opens the gate at once for a video that starts without a loading cover.
+- `miniplayer.js` v0.7.6: closes with action `lost` when YouTube removes the player container, so native can restore the card during a queue advance.

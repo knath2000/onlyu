@@ -30,7 +30,8 @@ struct ContentView: View {
         .sheet(isPresented: $model.isQueuePresented) {
             QueuePanelView(
                 queue: model.queue,
-                onSelect: { item in model.playQueueItem(item) },
+                onSelect: { item in model.selectQueueItem(item) },
+                onPlay: { item in model.playQueueItem(item) },
                 onClear: { model.clearQueue() }
             )
             .preferredColorScheme(.dark)

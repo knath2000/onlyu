@@ -16,6 +16,7 @@ Onlyu does not rebuild YouTube. It wraps YouTube's own mobile web client (`m.you
 | 3 | Background play | ✅ lock-screen fallback fixed in `background.js` v0.4.9 (build 33) — stall watchdog for ghost-playing (`paused=false` with frozen clock); confirmed working by the user on device (2026-12-20). Native AVPlayer handoff (build 38, `native-audio.js` v0.2.2-spike, `background.js` v0.5.1 — device-confirmed 2026-12-21: no-candidate lock now falls back/rolls back instead of pausing forever): the page yields (mutes/pauses) the web video and reports its exact clock before native unmutes; native upgrades to a non-mixable exclusive session only right before unmute (re-asserted every 500 ms tick against WebKit resetting the shared session) so it owns lock-screen Now Playing + remote commands — verified on device 2026-12-20 (build 37: `tcs=playing`, playerT advancing under lock); a handoff watchdog checks real AVPlayer progression and aborts to the web fallback if native isn't playing; a lock that races AVPlayer preparation latches the leave, queues the page yield until `readyToPlay`, and aborts back to the web path on timeout/failure. **Web-fallback lock-screen controls (builds 40–41, `WebFallbackRemoteControl.swift`, `background.js` v0.5.2, `native-audio.js` v0.2.5-spike — ✅ confirmed on device 2026-12-21: "lock screen controls show and video plays and pauses from lockscreen fine"):** when no native handoff owns playback the app upgrades to the non-mixable exclusive session, publishes Now Playing from the page, and receives lock-screen play/pause/toggle/seek via `MPRemoteCommandCenter`, forwarding them to `__onlyuBg.remotePause()`/`remotePlay()`/`remoteToggle()`/`remoteSeek()` which mark an explicit user pause the transition logic never overrides; the page yield is gated on native readiness (`prepared`) so an `item=unknown` alt-client candidate leaves the web video playing instead of pausing everything |
 | 4 | Fullscreen & Picture-in-Picture | 🟡 v0.5.3 installed on the iPhone — fullscreen PiP confirmed; standard-player PiP button now measures its rect and shifts any overlapping left-hand control (the autoplay toggle) left with CSS `translate` so autoplay — PiP — CC stay clearly spaced; verification pending |
 | 5 | Queue & sleep timer | 🟡 v0.6.0 (build 20) installed — queue core done: "Play next in queue" / "Play last in queue" at the top of YouTube's three-dot video menu (Shorts ignored), native queue panel + pill, drag reorder/remove, tap-to-play, auto-advance, repeat/shuffle, persistence; sleep timer still to come |
+| 5a | Playback & queue reliability | 🟡 Stages 1–2B confirmed 2026-12-24: play/pause intent, headphone loss and audio handoff, and a reworked queue (`QueueCoordinator`) that advances in the miniplayer, PiP and background. Next: lock-screen previous/next (Stage 3), then PiP/fullscreen (Stage 4) — see [PLAN.md](docs/PLAN.md#playback-and-queue-reliability-stages-14) |
 | 6 | Hardening & diagnostics | ⬜ |
 | NV | Native AVPlayer video (Approach A: hybrid) | ❌ **Phase 0 no-go (2026-12-21)** — native player/overlay mechanics validated with a bundled local clip (Test L/L2), but YouTube stream acquisition is blocked: page response is SABR-only for adaptive formats, the only direct muxed URL (itag 18, 360p) returns 403 even with page cookies and from inside the page, and 11/11 alternate InnerTube clients are rejected (bot check/PoToken). Web player stays primary; `NativeVideoSpike.swift` + `native-video.js` left **dormant** behind `ONLYU_NATIVE_VIDEO_SPIKE=1` (diagnostics section hidden by default). See `docs/PLAN.md` Phase 0 results |
 | 6a | Playback smoothness / >1080p | ✅ v0.8.0 (build 22) — VP9 handed back to WebKit (hardware-decoded up to 4K60 on the iPhone 14 Pro), AV1 stays hardware-only; 2K/4K confirmed smooth on device (2026-12-20) |
@@ -103,7 +104,7 @@ Requirements: macOS with Xcode 27+, the paired iPhone with Developer Mode enable
 # compile check, no signing
 scripts/build.sh
 
-# syntax-check injected scripts + all script harnesses (Node 18+)
+# syntax-check injected scripts + all harnesses in parallel (Node 18+; swiftc for the queue rules)
 scripts/test-scripts.sh
 
 # build + install + launch on the paired iPhone
@@ -120,13 +121,13 @@ Onlyu/
   App/                     App entry point, audio session, BrowserModel, root view
   Web/                     WKWebView configuration, script loader, content-rule loader, browser controller
   Bridge/                  Typed bridge messages + weak script-message handler
-  Features/                Diagnostics store/view, QueueStore + QueueView (queue panel/pill); SleepTimer to come
+  Features/                Diagnostics store/view, QueueStore + QueueCoordinator + QueueView (queue panel/pill); SleepTimer to come
   Support/                 os_log categories, app version info
   Scripts/                 Injected user scripts (bundled resources)
   Resources/               Content-blocker rules (adblock-rules.json)
   Assets.xcassets/         App icon and accent colour
 Config/Info.plist          Partial plist merged with generated keys (UIBackgroundModes, etc.)
-scripts/                   build.sh, run-device.sh, test-scripts.sh, tests/*.test.mjs (adblock, background, codec-guard, fullscreen, ui-cleanup, queue-bridge)
+scripts/                   build.sh, run-device.sh, test-scripts.sh, tests/*.test.mjs (one per script), tests/queue (queue rules)
 docs/                      Plan and design documents
 ```
 

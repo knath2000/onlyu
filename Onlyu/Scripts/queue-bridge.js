@@ -10,18 +10,15 @@
 //     wrapper's inline max-height is relaxed to `none` so the taller sheet is not clipped.
 //   - Tracks the main watch-page player (never feed previews) and posts `player` messages
 //     (videoChanged / playing / paused / ended / timeupdate) and `navigation` messages.
-//   - Exposes window.__onlyuQueue: playVideoById(id), pause(), play(), seekTo(s),
-//     setRate(r), getState(). playVideoById performs YouTube's own SPA navigation by
-//     clicking a synthetic /watch?v=ID anchor (keeps the page alive, no reload); same-video
-//     replay seeks to 0 and plays; hard navigation is the fallback when SPA navigation
-//     does not change the URL.
+//   - Exposes window.__onlyuQueue: probe(id), getState(). Native opens videos itself
+//     (watch-lifecycle.js); this script only reports.
 //
 // Only the top YouTube frame is active. Sub-frames and other hosts get only the version
 // marker and scriptInstalled message, so they can never fight the main player or open sheets.
 (function () {
   'use strict';
 
-  var VERSION = '0.2.1';
+  var VERSION = '0.3.0';
   var SCRIPT = 'queue-bridge';
 
   function post(payload) {
@@ -114,10 +111,10 @@
   var QUEUE_ACTIONS = [ACTION_NEXT, ACTION_LAST];
   var ACTION_ATTR = 'data-onlyu-queue-action';
 
+  // A press only applies to the sheet it opens, which appears well within this time.
   var MENU_CONTEXT_TTL_MS = 15000;
   var SWEEP_INTERVAL_MS = 1000;
   var NAV_SETTLE_MS = 500;
-  var NAV_FALLBACK_MS = 2500;
   var TIMEUPDATE_THROTTLE_MS = 5000;
   var VIDEO_ID_RE = /^[A-Za-z0-9_-]{6,20}$/;
 
@@ -272,29 +269,37 @@
     try { return player.getVideoData ? player.getVideoData() : null; } catch (e) { return null; }
   }
 
-  function currentPlayerResponse() {
-    try {
-      var pr = window.ytInitialPlayerResponse;
-      if (pr && pr.videoDetails) { return pr.videoDetails; }
-    } catch (e) { /* ignore */ }
+  function validId(value) {
+    return VIDEO_ID_RE.test(String(value || '')) ? String(value) : null;
+  }
+
+  // The live player first: ytInitialPlayerResponse is only ever the first video of this page.
+  function playerResponse() {
     var player = getMainPlayer();
     try {
       var live = player && player.getPlayerResponse ? player.getPlayerResponse() : null;
-      if (live && live.videoDetails) { return live.videoDetails; }
-    } catch (e2) { /* ignore */ }
-    return null;
+      if (live) { return live; }
+    } catch (e) { /* ignore */ }
+    try { return window.ytInitialPlayerResponse || null; } catch (e2) { return null; }
   }
 
+  // Details of the main player, or null fields where the player still holds another video.
   function getCurrentVideo() {
     var player = getMainPlayer();
     var video = getMainVideo();
     var watch = isWatchPath();
     var pd = currentPlayerData();
-    var details = currentPlayerResponse();
-    var videoId = (watch ? urlVideoId() : null) || (pd && VIDEO_ID_RE.test(String(pd.video_id || '')) ? pd.video_id : null) ||
-      (details && VIDEO_ID_RE.test(String(details.videoId || '')) ? details.videoId : null);
+    var response = playerResponse();
+    var details = response && response.videoDetails;
+    var playerId = validId(pd && pd.video_id);
+    var videoId = (watch ? urlVideoId() : null) || playerId || validId(details && details.videoId);
     if (!videoId) { return null; }
     if (!player && !video && !watch) { return null; }
+    if (playerId !== videoId) { pd = null; }
+    if (!details || details.videoId !== videoId) { details = null; }
+    if (!pd && !details) {
+      return { videoId: videoId, title: null, channel: null, duration: null, thumbnailURL: thumbFor(videoId) };
+    }
 
     var title = clean((pd && pd.title) || (details && details.title) || '');
     if (!title) { title = stripYouTubeSuffix(document.title); }
@@ -496,8 +501,9 @@
       if (!btn) { return; }
       var label = clean(btn.getAttribute('aria-label') || btn.getAttribute('title') || '');
       if (!MENU_BUTTON_LABEL_RE.test(label)) { return; }
-      var ctx = resolveContextForButton(btn);
-      if (ctx) { lastMenuContext = ctx; }
+      // Always replaced: a menu without a video (channel, playlist) must not reuse the last one.
+      lastMenuContext = resolveContextForButton(btn);
+      if (!lastMenuContext) { clearOpenSheets(); }
     } catch (e) { /* never break the page */ }
   }, true);
 
@@ -582,7 +588,7 @@
     } catch (e2) { /* keep the template icon if the SVG cannot be replaced */ }
   }
 
-  function buildNewStyleItem(entry, action) {
+  function buildNewStyleItem(entry, action, video) {
     var list = entry.list;
     var template = null;
     var kids = list.children || [];
@@ -620,11 +626,11 @@
     try { titleEl = clone.querySelector('.ytListItemViewModelTitle') || button.querySelector('[role="text"]') || button.querySelector('span'); } catch (e3) { titleEl = null; }
     if (titleEl) { titleEl.textContent = action.label; } else { button.textContent = action.label; }
     setIcon(clone, action.path);
-    clone.addEventListener('click', function (ev) { onQueueAction(action, ev); }, true);
+    clone.addEventListener('click', function (ev) { onQueueAction(action, video, ev); }, true);
     return clone;
   }
 
-  function buildOldStyleItem(entry, action) {
+  function buildOldStyleItem(entry, action, video) {
     var list = entry.list;
     var button = null;
     try { button = list.querySelector('button.menu-item-button, [role="menuitem"]'); } catch (e) { button = null; }
@@ -643,7 +649,7 @@
     try { labelEl = btn.querySelector('span[role="text"]') || btn.querySelector('.ytAttributedStringHost') || btn.querySelector('span'); } catch (e2) { labelEl = null; }
     if (labelEl) { labelEl.textContent = action.label; } else { btn.textContent = action.label; }
     setIcon(clone, action.path);
-    clone.addEventListener('click', function (ev) { onQueueAction(action, ev); }, true);
+    clone.addEventListener('click', function (ev) { onQueueAction(action, video, ev); }, true);
     return clone;
   }
 
@@ -670,6 +676,8 @@
     try {
       var wrapper = entry.wrapper;
       var ctx = freshContext();
+      // Rows already there keep the video they were built for, however long the menu is open.
+      if (!ctx && ownVideoRows(entry) && isVideoMenu(entry)) { return; }
       if (!isVideoMenu(entry) || !ctx) {
         removeOurItems(entry);
         if (wrapper && wrapper.removeAttribute) { wrapper.removeAttribute('data-onlyu-queue-for'); }
@@ -689,13 +697,13 @@
           if (kids[c].getAttribute && kids[c].getAttribute(ACTION_ATTR)) { already = false; break; }
         }
       }
-      if (!already) {
+      if (!already || !sameVideo) {
         removeOurItems(entry);
         var before = entry.list.firstElementChild || null;
         var built = [];
         for (var i = 0; i < QUEUE_ACTIONS.length; i++) {
           var action = QUEUE_ACTIONS[i];
-          var item = entry.type === 'list' ? buildNewStyleItem(entry, action) : buildOldStyleItem(entry, action);
+          var item = entry.type === 'list' ? buildNewStyleItem(entry, action, video) : buildOldStyleItem(entry, action, video);
           if (!item) { continue; }
           entry.list.insertBefore(item, before);
           built.push(item);
@@ -716,8 +724,21 @@
     // The first row of a video sheet only exists after a three-dot tap recorded a context.
     // Without one, skip the DOM queries entirely so playback mutations cost nothing.
     if (!lastMenuContext) { return; }
+    freshContext();
     var entries = collectMenuEntries();
     for (var i = 0; i < entries.length; i++) { enhanceEntry(entries[i]); }
+  }
+
+  function ownVideoRows(entry) {
+    return !!(entry.wrapper && entry.wrapper.getAttribute && entry.wrapper.getAttribute('data-onlyu-queue-for'));
+  }
+
+  function clearOpenSheets() {
+    var entries = collectMenuEntries();
+    for (var i = 0; i < entries.length; i++) {
+      removeOurItems(entries[i]);
+      try { entries[i].wrapper.removeAttribute('data-onlyu-queue-for'); } catch (e) { /* ignore */ }
+    }
   }
 
   function closeSheet() {
@@ -732,7 +753,8 @@
     return false;
   }
 
-  function onQueueAction(action, ev) {
+  var lastAction = { video: null, at: 0 };
+  function onQueueAction(action, video, ev) {
     if (ev) {
       try {
         if (ev.preventDefault) { ev.preventDefault(); }
@@ -740,20 +762,10 @@
         if (ev.stopImmediatePropagation) { ev.stopImmediatePropagation(); }
       } catch (e) { /* ignore */ }
     }
-    var ctx = freshContext();
-    var video = ctx ? ctx.video : getCurrentVideo();
-    if (!video || !video.videoId) {
-      log('warn', 'queue action tapped without a video context');
-      closeSheet();
-      return;
-    }
-    var nowPlaying = getCurrentVideo();
-    post({
-      type: 'queue',
-      action: action.message,
-      video: video,
-      nowPlaying: nowPlaying || null
-    });
+    // Double tap while the sheet closes. `video` is a new object for every menu press.
+    if (lastAction.video === video && Date.now() - lastAction.at < 600) { return; }
+    lastAction = { video: video, at: Date.now() };
+    post({ type: 'queue', action: action.message, video: video });
     log('info', 'queued (' + action.message + '): ' + video.videoId + ' "' + String(video.title || '').slice(0, 60) + '"');
     lastMenuContext = null;
     closeSheet();
@@ -774,20 +786,25 @@
     return video && isFinite(video.playbackRate) ? video.playbackRate : null;
   }
 
+  // The video the player last played. The address can already name the next one.
+  var lastPlayingId = null;
+
   function reportPlayerEvent(name, video) {
-    var details = currentPlayerResponse();
     var pd = currentPlayerData();
-    var videoId = urlVideoId() || (pd && pd.video_id) || (details && details.videoId) || null;
-    var payload = {
+    var videoId = validId(pd && pd.video_id) || (name === 'ended' ? lastPlayingId : null) || urlVideoId();
+    if (name === 'playing') { lastPlayingId = videoId; }
+    var cur = getCurrentVideo();
+    var known = cur && cur.videoId === videoId ? cur : null;
+    post({
       type: 'player',
       event: name,
       videoId: videoId,
-      title: (pd && pd.title) || (details && details.title) || stripYouTubeSuffix(document.title),
+      title: (known && known.title) || (pd && pd.title) || null,
+      channel: (known && known.channel) || (pd && pd.author) || null,
       currentTime: currentTimeOf(video),
       duration: video && isFinite(video.duration) ? video.duration : null,
       rate: rateOf(video)
-    };
-    post(payload);
+    });
   }
 
   function reportCurrentVideo(force) {
@@ -814,10 +831,7 @@
       if (!isMainVideoTarget(target)) { return; }
       var type = ev.type;
       var cur = getCurrentVideo();
-      if (type === 'play') {
-        reportPlayerEvent('playing', target);
-        if (cur && cur.videoId !== lastReportedVideoId) { reportCurrentVideo(false); }
-      } else if (type === 'playing') {
+      if (type === 'playing') {
         reportPlayerEvent('playing', target);
         if (cur && cur.videoId !== lastReportedVideoId) { reportCurrentVideo(false); }
       } else if (type === 'pause') {
@@ -835,7 +849,7 @@
     } catch (e) { /* never break playback */ }
   }
 
-  var MEDIA_EVENTS = ['play', 'playing', 'pause', 'ended', 'ratechange', 'timeupdate'];
+  var MEDIA_EVENTS = ['playing', 'pause', 'ended', 'ratechange', 'timeupdate'];
   for (var me = 0; me < MEDIA_EVENTS.length; me++) {
     document.addEventListener(MEDIA_EVENTS[me], handleMediaEvent, true);
   }
@@ -882,96 +896,18 @@
   // window.__onlyuQueue — native → page commands
   // ===========================================================================
 
-  function playVideoById(id) {
-    try {
-      id = String(id || '');
-      if (!VIDEO_ID_RE.test(id)) { return false; }
-      var currentId = urlVideoId();
-      var player = getMainPlayer();
-      var video = getMainVideo();
-      if (currentId === id && (player || video)) {
-        // Replay the same video (repeat / single-item queue).
-        try {
-          if (player && player.seekTo) { player.seekTo(0, true); player.playVideo(); return true; }
-          if (video) { video.currentTime = 0; if (video.play) { video.play(); } return true; }
-        } catch (e) { /* fall through to navigation */ }
-      }
-      if (!document.body) { location.href = '/watch?v=' + encodeURIComponent(id); return true; }
-      var anchor = document.createElement('a');
-      anchor.setAttribute('href', '/watch?v=' + encodeURIComponent(id));
-      anchor.setAttribute('rel', 'nofollow');
-      anchor.setAttribute('aria-hidden', 'true');
-      anchor.textContent = 'open';
-      anchor.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;';
-      document.body.appendChild(anchor);
-      anchor.click();
-      schedule(function () { try { if (anchor.parentNode) { anchor.parentNode.removeChild(anchor); } } catch (e) { /* ignore */ } }, 1500);
-      // Fallback: if YouTube's SPA router did not switch to this video, hard-navigate.
-      schedule(function () {
-        try {
-          if (urlVideoId() !== id) { location.href = '/watch?v=' + encodeURIComponent(id); return; }
-          // SPA navigation happened; nudge playback if YouTube left the new video cued/paused.
-          setTimeout(function () {
-            try {
-              var v2 = getMainVideo();
-              var p2 = getMainPlayer();
-              if (v2 && v2.paused && (v2.currentTime || 0) < 0.5) {
-                if (p2 && p2.playVideo) { p2.playVideo(); } else if (v2.play) { v2.play(); }
-                log('info', 'playVideoById: nudged playback for ' + id);
-              }
-            } catch (e2) { /* ignore */ }
-          }, 900);
-        } catch (e) { /* ignore */ }
-      }, NAV_FALLBACK_MS, 'play-fallback');
-      return true;
-    } catch (e) {
-      log('warn', 'playVideoById failed: ' + (e && e.message ? e.message : e));
-      return false;
-    }
-  }
-
-  function queuePlay() {
-    try {
-      var player = getMainPlayer();
-      if (player && player.playVideo) { player.playVideo(); return true; }
-      var video = getMainVideo();
-      if (video && video.play) { video.play(); return true; }
-    } catch (e) { /* ignore */ }
-    return false;
-  }
-
-  function queuePause() {
-    try {
-      var player = getMainPlayer();
-      if (player && player.pauseVideo) { player.pauseVideo(); return true; }
-      var video = getMainVideo();
-      if (video && video.pause) { video.pause(); return true; }
-    } catch (e) { /* ignore */ }
-    return false;
-  }
-
-  function queueSeekTo(seconds) {
-    try {
-      var s = Number(seconds);
-      if (!isFinite(s) || s < 0) { return false; }
-      var player = getMainPlayer();
-      if (player && player.seekTo) { player.seekTo(s, true); return true; }
-      var video = getMainVideo();
-      if (video) { video.currentTime = s; return true; }
-    } catch (e) { /* ignore */ }
-    return false;
-  }
-
-  function queueSetRate(rate) {
-    try {
-      var r = Number(rate);
-      if (!isFinite(r) || r < 0.25 || r > 4) { return false; }
-      var player = getMainPlayer();
-      if (player && player.setPlaybackRate) { player.setPlaybackRate(r); return true; }
-      var video = getMainVideo();
-      if (video) { video.playbackRate = r; return true; }
-    } catch (e) { /* ignore */ }
-    return false;
+  // How a requested video is doing: 'playing', 'ready' (loaded, paused), 'failed' or 'loading'.
+  function probe(id) {
+    var pd = currentPlayerData();
+    if (!pd || pd.video_id !== id) { return 'loading'; }
+    var response = playerResponse();
+    var details = response && response.videoDetails;
+    var status = response && response.playabilityStatus && response.playabilityStatus.status;
+    // A deleted video's response has no details to match.
+    if (status && status !== 'OK' && (!details || details.videoId === id)) { return 'failed'; }
+    var video = getMainVideo();
+    if (!video || video.ended || !(video.readyState >= 2)) { return 'loading'; }
+    return video.paused ? 'ready' : 'playing';
   }
 
   function queueGetState() {
@@ -991,11 +927,7 @@
 
   window.__onlyuQueue = {
     version: VERSION,
-    playVideoById: playVideoById,
-    pause: queuePause,
-    play: queuePlay,
-    seekTo: queueSeekTo,
-    setRate: queueSetRate,
+    probe: probe,
     getState: queueGetState,
     sweep: function () { try { checkNavigation(); enhanceOpenSheets(); } catch (e) { /* ignore */ } return true; }
   };

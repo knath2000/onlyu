@@ -3,7 +3,7 @@
 // Focus: queue actions injected at the top of YouTube's three-dot video menu (new list style,
 // old bottom-sheet style, watch action bar), video metadata extraction, the queue bridge
 // message, ignoring feed hover-preview players and non-video sheets, player event tracking,
-// window.__onlyuQueue transport + playVideoById SPA navigation/replay/fallback, passive frames.
+// window.__onlyuQueue probe, passive frames.
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
@@ -470,12 +470,12 @@ vm.runInThisContext(code, { filename: 'queue-bridge.js' });
 assert.ok(sweepFn, 'sweep interval registered');
 
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'queue-bridge' && m.version === '0.2.1'),
-  'scriptInstalled posted with version 0.2.1'
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'queue-bridge' && m.version === '0.3.0'),
+  'scriptInstalled posted with version 0.3.0'
 );
 const api = window.__onlyuQueue;
-assert.equal(api.version, '0.2.1', 'API version');
-for (const fn of ['playVideoById', 'pause', 'play', 'seekTo', 'setRate', 'getState']) {
+assert.equal(api.version, '0.3.0', 'API version');
+for (const fn of ['probe', 'getState']) {
   assert.equal(typeof api[fn], 'function', `window.__onlyuQueue.${fn} available`);
 }
 assert.equal(messages.filter((m) => m.type === 'navigation').length, 1, 'initial navigation message posted');
@@ -541,7 +541,6 @@ assert.deepEqual(queued[0].video, {
   duration: 208,
   thumbnailURL: 'https://i.ytimg.com/vi/AAAAAAAAAAA/hqdefault.jpg',
 }, 'video metadata extracted from the home lockup');
-assert.equal(queued[0].nowPlaying, null, 'no nowPlaying on the home feed (hover-preview player ignored)');
 assert.equal(scrimClicks, 1, 'sheet closed via scrim click after queueing');
 assert.ok(!sheet.holder.children.includes(sheet.wrapper), 'sheet removed from its holder after close');
 
@@ -576,19 +575,31 @@ scrimClicks = 0;
   Date.now = realNow;
 }
 
-// TTL expiry removes our rows from a sheet that is still open.
+// A sheet left open keeps its rows, and they still mean the video it was opened for.
 menuBtnA.click();
 sheet = makeNewStyleSheet(['Save to Watch Later', 'Save to playlist', 'Share']);
 sweepFn();
-assert.equal(sheet.wrapper.querySelectorAll('[data-onlyu-queue-action]').length, 2, 'injected before TTL expiry');
 {
   const realNow = Date.now;
   Date.now = () => realNow() + 20000;
   sweepFn();
-  assert.equal(sheet.wrapper.querySelectorAll('[data-onlyu-queue-action]').length, 0, 'stale context removes injected rows');
-  assert.equal(sheet.wrapper.getAttribute('data-onlyu-queue-for'), null, 'sheet marker cleared with stale context');
+  ours = sheet.wrapper.querySelectorAll('[data-onlyu-queue-action]');
+  assert.equal(ours.length, 2, 'rows stay while the sheet is open');
+  messages.length = 0;
+  const row = ours[1].querySelector('[role="menuitem"]');
+  row.click();
+  row.click();
+  assert.deepEqual(queueMessages().map((m) => m.video.videoId), ['AAAAAAAAAAA'], 'late tap queues the chosen video, once');
   Date.now = realNow;
 }
+// A press on a menu with no video forgets the last one, and clears rows from a reused sheet.
+menuBtnA.click();
+sheet = makeNewStyleSheet(['Save to playlist', 'Share']);
+sweepFn();
+assert.equal(sheet.wrapper.querySelectorAll('[data-onlyu-queue-action]').length, 2, 'injected for row A');
+channelMenuBtn.click();
+sweepFn();
+assert.equal(sheet.wrapper.querySelectorAll('[data-onlyu-queue-action]').length, 0, 'non-video menu has no queue rows');
 // sheet closes via its scrim
 sheet.wrapper.parentNode.querySelector('ytw-scrim').click();
 
@@ -620,7 +631,6 @@ assert.deepEqual(queued[0].video, {
   duration: 725,
   thumbnailURL: 'https://i.ytimg.com/vi/BBBBBBBBBBB/hqdefault.jpg',
 }, 'video metadata extracted from the related row');
-assert.equal(queued[0].nowPlaying, null, 'still home page: no nowPlaying');
 
 // context is cleared again
 oldSheet = makeOldStyleSheet(['Save to playlist']);
@@ -691,25 +701,6 @@ assert.deepEqual(queued[0].video, {
   duration: 213,
   thumbnailURL: 'https://i.ytimg.com/vi/WATCHVIDEO1/hqdefault.jpg',
 }, 'action-bar menu resolves the current watch video');
-assert.equal(queued[0].nowPlaying.videoId, 'WATCHVIDEO1', 'nowPlaying included while on the watch page');
-
-// --- transport controls ---
-assert.equal(api.pause(), true, 'pause() returns true');
-assert.equal(playerCalls.pauseVideo, 1, 'pause() uses the player API');
-assert.equal(mainVideo.paused, true, 'video paused');
-assert.equal(api.getState().paused, true, 'getState reflects paused');
-assert.equal(api.play(), true, 'play() returns true');
-assert.equal(playerCalls.playVideo, 1, 'play() uses the player API');
-assert.equal(api.getState().paused, false, 'getState reflects playing');
-assert.equal(api.seekTo(30), true, 'seekTo() returns true');
-assert.deepEqual(playerCalls.seekTo, [[30, true]], 'seekTo(seconds, true) called');
-assert.equal(mainVideo.currentTime, 30, 'video time updated');
-assert.equal(api.seekTo(-5), false, 'negative seek rejected');
-assert.equal(api.seekTo('abc'), false, 'non-numeric seek rejected');
-assert.equal(api.setRate(1.5), true, 'setRate() returns true');
-assert.deepEqual(playerCalls.setPlaybackRate, [1.5], 'setPlaybackRate(1.5) called');
-assert.equal(mainVideo.playbackRate, 1.5, 'video rate updated');
-assert.equal(api.setRate(99), false, 'out-of-range rate rejected');
 
 // --- media events on the main video ---
 function fireMedia(type, target = mainVideo) {
@@ -718,11 +709,14 @@ function fireMedia(type, target = mainVideo) {
 messages.length = 0;
 mainVideo.playbackRate = 1.25;
 fireMedia('play');
+assert.equal(playerMessages('playing').length, 0, 'a play request is not playback yet');
+fireMedia('playing');
 let playing = playerMessages('playing');
-assert.equal(playing.length, 1, 'play event posts a playing message');
+assert.equal(playing.length, 1, 'playing event posts a playing message');
 assert.equal(playing[0].videoId, 'WATCHVIDEO1', 'playing message videoId');
 assert.equal(playing[0].title, 'Watching Now', 'playing message title');
-assert.equal(playing[0].currentTime, 30, 'playing message currentTime');
+assert.equal(playing[0].channel, 'Watch Channel', 'playing message channel');
+assert.equal(playing[0].currentTime, 12, 'playing message currentTime');
 assert.equal(playing[0].duration, 213, 'playing message duration');
 assert.equal(playing[0].rate, 1.25, 'playing message rate');
 fireMedia('pause');
@@ -734,6 +728,24 @@ const ended = playerMessages('ended');
 assert.equal(ended.length, 1, 'ended event posts an ended message');
 assert.equal(ended[0].videoId, 'WATCHVIDEO1', 'ended message carries the videoId');
 assert.equal(ended[0].title, 'Watching Now', 'ended message carries the title');
+
+// The address can move on before `ended` arrives: report the video that ended.
+hrefValue = 'https://m.youtube.com/watch?v=UPNEXT00001';
+messages.length = 0;
+fireMedia('ended');
+assert.equal(playerMessages('ended')[0].videoId, 'WATCHVIDEO1', 'ended names the player\'s video, not the address');
+{
+  const getVideoData = watchPlayer.getVideoData;
+  watchPlayer.getVideoData = () => ({});
+  fireMedia('ended');
+  assert.equal(playerMessages('ended')[1].videoId, 'WATCHVIDEO1', 'falls back to the last video seen playing');
+  watchPlayer.getVideoData = getVideoData;
+}
+// Details never mix two videos while the page is switching.
+assert.equal(api.getState().videoId, 'UPNEXT00001');
+assert.equal(api.getState().title, null, 'old title not used for the new video');
+assert.equal(api.getState().duration, null, 'old duration not used for the new video');
+hrefValue = 'https://m.youtube.com/watch?v=WATCHVIDEO1';
 
 // timeupdate is throttled (one message per 5 s); a second immediate one is dropped.
 fireMedia('timeupdate');
@@ -747,51 +759,28 @@ fireMedia('pause', previewVideo);
 assert.equal(playerMessages().length, 0, 'preview player events are ignored');
 
 // =====================================================================================
-// playVideoById: SPA navigation, replay, invalid input, hard-navigation fallback
+// SPA navigation and the probe native uses to spot videos that never start
 // =====================================================================================
 messages.length = 0;
-anchorClicks.length = 0;
-locationAssignments.length = 0;
-assert.equal(api.playVideoById('NEWVIDEO123'), true, 'playVideoById returns true');
-assert.equal(anchorClicks.length, 1, 'synthetic anchor clicked');
-assert.equal(anchorClicks[0].href, '/watch?v=NEWVIDEO123', 'anchor targets the watch URL');
-assert.ok(docListeners.click && messages.filter((m) => m.type === 'navigation').length === 0, 'no navigation message before URL changes');
-
-// Simulate YouTube's SPA router: URL changes, player data changes, no reload.
 hrefValue = 'https://m.youtube.com/watch?v=NEWVIDEO123';
+mainVideo.readyState = 4;
+assert.equal(api.probe('NEWVIDEO123'), 'loading', 'player still holds the old video');
+let status = 'OK';
 watchPlayer.getVideoData = () => ({ video_id: 'NEWVIDEO123', title: 'New Video', author: 'New Channel' });
+watchPlayer.getPlayerResponse = () => ({ playabilityStatus: { status }, videoDetails: { videoId: 'NEWVIDEO123', title: 'New Video' } });
 mainVideo.currentTime = 0; mainVideo.paused = false; mainVideo.duration = 100;
 sweepFn();
-navs = messages.filter((m) => m.type === 'navigation');
-assert.equal(navs.length, 1, 'SPA navigation reported');
-assert.equal(navs[0].url, 'https://m.youtube.com/watch?v=NEWVIDEO123', 'SPA navigation URL');
-assert.equal(api.getState().videoId, 'NEWVIDEO123', 'state follows SPA navigation');
+assert.equal(messages.filter((m) => m.type === 'navigation').length, 1, 'SPA navigation reported');
 await sleep(700); // nav settle (500 ms) -> videoChanged
-let changed = playerMessages('videoChanged');
-assert.ok(changed.some((m) => m.videoId === 'NEWVIDEO123'), 'videoChanged reported after SPA navigation');
-assert.equal(locationAssignments.length, 0, 'no hard navigation while SPA navigation succeeded');
-
-// Same-video call replays: seek to 0 and play instead of navigating.
-anchorClicks.length = 0;
-mainVideo.currentTime = 40; mainVideo.paused = true;
-playerCalls.seekTo.length = 0; playerCalls.playVideo = 0;
-assert.equal(api.playVideoById('NEWVIDEO123'), true, 'same-video playVideoById returns true');
-assert.ok(anchorClicks.length === 0, 'same-video call does not click a navigation anchor');
-assert.deepEqual(playerCalls.seekTo, [[0, true]], 'same-video call seeks to 0');
-assert.equal(playerCalls.playVideo, 1, 'same-video call calls playVideo()');
-
-// Invalid ids never touch the DOM or location.
-anchorClicks.length = 0;
-assert.equal(api.playVideoById('bad id!'), false, 'invalid video id rejected');
-assert.equal(api.playVideoById(''), false, 'empty video id rejected');
-assert.equal(anchorClicks.length, 0, 'invalid id did not create/click an anchor');
-
-// SPA router silently fails: after the fallback delay, location.href is set to the watch URL.
-anchorClicks.length = 0;
-locationAssignments.length = 0;
-assert.equal(api.playVideoById('FALLBACK123'), true, 'fallback playVideoById returns true');
-await sleep(2750);
-assert.ok(locationAssignments.includes('/watch?v=FALLBACK123'), 'hard navigation fallback used when the URL did not change');
+const changed = playerMessages('videoChanged').find((m) => m.videoId === 'NEWVIDEO123');
+assert.equal(changed.title, 'New Video', 'first-load page data does not override the live player');
+assert.equal(api.probe('NEWVIDEO123'), 'playing');
+mainVideo.paused = true;
+assert.equal(api.probe('NEWVIDEO123'), 'ready');
+mainVideo.readyState = 0;
+assert.equal(api.probe('NEWVIDEO123'), 'loading');
+status = 'UNPLAYABLE';
+assert.equal(api.probe('NEWVIDEO123'), 'failed');
 assert.ok(logMessages().every((m) => !/^error/.test(m)), 'no error logs during the run');
 
 // =====================================================================================
@@ -813,7 +802,7 @@ assert.ok(logMessages().every((m) => !/^error/.test(m)), 'no error logs during t
   assert.equal(subMessages.length, 1, 'sub-frame posts only scriptInstalled');
   assert.equal(subMessages[0].type, 'scriptInstalled', 'sub-frame message type');
   assert.equal(sandbox.__onlyuQueue.passive, true, 'sub-frame marker is passive');
-  assert.equal(typeof sandbox.__onlyuQueue.playVideoById, 'undefined', 'sub-frame has no player API');
+  assert.equal(typeof sandbox.__onlyuQueue.probe, 'undefined', 'sub-frame has no player API');
 }
 {
   const otherMessages = [];

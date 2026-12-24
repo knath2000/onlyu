@@ -92,12 +92,12 @@ Sleep timer rows 5.14–5.16 are implemented in the Phase 5 follow-up; the queue
 | 5.4 | Add a video with "Play next in queue" while others are already queued/waiting | The new video is placed immediately after the current item (before previously appended items); re-adding a video already in the queue moves it instead of duplicating it |
 | 5.5 | On the home feed with nothing playing, tap ⋮ → "Play next in queue" / "Play last in queue" | Video is added as the current item, starts playing in the watch page and the pill appears reading `Queue • 1/1` |
 | 5.6 | Tap the queue pill | Queue sheet slides up (dark #0F0F0F): drag handle, header `Queue` + `• n/total`, X close, repeat + shuffle icons (left) and ⋮ menu with "Clear queue" (right); list rows show a ≡ drag handle, 16:9 thumbnail with duration badge, 2-line title, channel, trailing ⋮; the current row has a gold thumbnail ring and a gold waveform badge instead of the duration; the pill hides while the sheet is open and returns on close |
-| 5.7 | Drag a non-current row by its ≡ handle onto another upcoming row | Order updates to the dropped position; the current (playing) row never moves and upcoming rows cannot be moved above it; the new order persists after relaunch |
+| 5.7 | Drag a non-current row by its ≡ handle onto another upcoming row, including the last one | It takes that row's place, so the end is reachable; the current (playing) row never moves and upcoming rows cannot be moved above it; the new order persists after relaunch |
 | 5.8 | Tap a row's ⋮ → "Remove from queue" | Row disappears; the header count updates; the removed item stays gone after relaunch; the current row's menu only offers Play now/Replay (no Remove) |
 | 5.9 | Tap a queued row (not the current one) | Sheet closes; that video becomes the current item (gold ring, `Queue • n/total` advances) and starts playing in the page; no double audio |
 | 5.10 | Play a queued item through to its natural end | The next item starts automatically within a few seconds with audio; current marker and pill count advance; diagnostics logs `auto-advance → "<title>" (n/total)`; when the last item ends the queue clears and YouTube's own autoplay continues (`queue finished`) |
-| 5.11 | With repeat on, let the last item end; with shuffle on, let items end | Repeat wraps to the first item; shuffle picks a random upcoming item (and wraps when repeat is also on); toggling repeat/shuffle is reflected by the icon colour (white = on) and persists |
-| 5.12 | With the native queue empty, let a normal video end; play a YouTube playlist | Nothing native interferes: YouTube's own autoplay/playlist advances exactly as before; if you navigate to unrelated videos while a queue is active, their `ended` events are ignored |
+| 5.11 | With repeat on, let the last item end; with shuffle on, let items end | Repeat wraps to the first item; shuffle plays every remaining item once (with repeat, a new shuffled round follows); toggling repeat/shuffle is reflected by the icon colour (white = on) and persists |
+| 5.12 | With the native queue empty, let a normal video end; play a YouTube playlist | Nothing native interferes: YouTube's own autoplay/playlist advances exactly as before; opening an unrelated video while a queue is active makes it the current item and the queue continues after it |
 | 5.13 | Force-quit and relaunch after 5.3/5.7/5.8 | Queue items, order, current item, repeat and shuffle are restored from `Application Support/Onlyu/queue.json`; the pill reappears |
 | 5.14 | Sleep timer (queue sheet/controls, Phase 5 follow-up): 5 min | Audio stops at ~5 minutes; no crash; lock-screen state shows paused |
 | 5.15 | Sleep timer "end of video" on a video with ~1 minute left | Stops at the end; next video does not start from the native queue |
@@ -145,7 +145,7 @@ Use a normal long-form video (not a Short, not made-for-kids). The build 27 top-
 | 8.9 | Swipe down on the video, on comments, and on the feed | Nothing minimises; scrolling and double-tap seek behave as before |
 | 8.9b | In full-screen watch with a video playing, scroll down through the title, description, "All / From channel / Related / For you" chips row and comments, then back up | The player (with its chevron/top controls) and the chips row move up and out of view with the page instead of staying pinned at the top; comments can be read at the top of the screen; scrolling back up restores them; playback continues throughout. Shorts stay pinned, and the miniplayer card stays pinned bottom-right after entering via the chevron and when expanded again |
 | 8.10 | With the card open: rotate, background the app for 30 s, enter PiP if possible | Card re-anchors (frame recalculated on layout), audio continues, no crash |
-| 8.11 | Diagnostics | `miniplayer v0.7.5`, `watch-router v0.3.0`, `watch-lifecycle v0.1.0`, `tab-bar v0.1.0`, `fullscreen v0.2.7` installed (install counts double because both web views inject the scripts); logs include `browse tap → openWatch …`, `open … (browse-tap)`, `miniplayer card frame WxH`, `expanded watch view (miniplayer-expand)`, `dismissed (… )`; top-control portal logs as in 8.0–8.1 |
+| 8.11 | Diagnostics | `miniplayer v0.7.6`, `watch-router v0.3.0`, `watch-lifecycle v0.2.0`, `tab-bar v0.1.0`, `fullscreen v0.2.7` installed (install counts double because both web views inject the scripts); logs include `browse tap → openWatch …`, `open … (browse-tap)`, `miniplayer card frame WxH`, `expanded watch view (miniplayer-expand)`, `dismissed (… )`; top-control portal logs as in 8.0–8.1 |
 | 8.12 | Look at the bottom bar on Home, Subscriptions, Shorts and You | Pinned native bar matches YouTube's pivot bar: dark navy frosted gradient, hairline top, exact Home/Shorts/Subscriptions vector icons (outline inactive, filled active), white labels, signed-in avatar circle (K) under You; YouTube's own bar is not visible beneath it; no extra bottom gap in feeds |
 | 8.12a | Tap each of Home, Shorts, Subscriptions and You | Each switches destination via YouTube's SPA (no page reload / no home refresh), the selected tab's icon turns filled and label/avatar state follows `aria-selected`; diagnostics log `tab select <key>` and `select <key>` |
 | 8.12b | Open a video in full-screen watch, then tap any bottom-bar tab (or the top-left YouTube logo) | The watch view shrinks into the miniplayer card (playback keeps running), the browse view switches to the chosen tab underneath, and diagnostics log `select <tab>` / `miniplayer card frame …`; the top-left logo does not navigate the watch view to a fresh home. If the watch page cannot enter the card, it is dismissed after ~0.7 s and the tab still switches |
@@ -324,3 +324,46 @@ before departure while fullscreen is active.
   - `background.js`: added `isInPiP(video)` helper; treated pauses inside PiP as user pauses (skipping `pause-net`), and cleared pause intent on `playing` while in PiP so tapping Play in the floating PiP window resumes cleanly.
   - Verified with `watch-lifecycle.test.mjs`, `fullscreen.test.mjs`, `background.test.mjs`, `native-audio.test.mjs`, and confirmed on device.
 
+
+## 16. Play/pause intent (Stage 1, ✅ confirmed by the user 2026-12-24)
+
+`background.js` v0.6.0, `watch-audio-gate.js`, `BackgroundPlaybackKeeper.swift`, `BrowserController.swift`.
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 16.1 | While playing, tap the Autoplay toggle, wait 5 s, lock | Audio continues |
+| 16.2 | Tap the video to show the controls, then swipe Home at once | Audio continues |
+| 16.3 | Pause in the app, swipe Home at once | Stays paused |
+| 16.4 | Pause, lock, press play on the lock screen, wait 10 s, open the app | Still playing |
+| 16.5 | Play, leave and return 10 times, some within a second | Never left paused or silent |
+| 16.6 | While playing in the background, trigger Siri or take a call, then end it | Resumes afterwards |
+| 16.7 | On a slow connection, open a video that takes over 6 s | Has sound once it plays; Unmute works |
+
+## 17. Audio ownership and handoff (Stage 2A, ✅ confirmed on device 2026-12-24)
+
+`background.js` v0.6.1, `native-audio.js` v0.2.6-spike, `BackgroundPlaybackKeeper.swift`, `WebFallbackRemoteControl.swift`, `NativeAudioHandoff.swift`, `BrowserController.swift`. The Swift changes have no automated tests.
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 17.1 | Play with headphones, lock, disconnect them, wait 10 s | Pauses and stays paused; nothing plays on the speaker |
+| 17.2 | After 17.1, press play on the lock screen | Resumes on the speaker |
+| 17.3 | With the app open, disconnect the headphones, press play, then lock | Pauses, then plays, then keeps playing when locked |
+| 17.4 | Leave and return within a second, 10 times | Never left paused or silent |
+| 17.5 | Start PiP, lock, wait 10 s, unlock and open the app, close PiP, lock again | Audio continues both times; lock-screen controls work |
+| 17.6 | Close a video, open the same one again, lock | Audio continues; the closed video never plays |
+
+## 18. Queue (Stage 2B, ✅ confirmed by the user 2026-12-24)
+
+`QueueCoordinator.swift`, `QueueStore.swift`, `queue-bridge.js` v0.3.0, `background.js` v0.6.2, `native-audio.js` v0.2.7-spike, `watch-lifecycle.js` v0.2.0, `miniplayer.js` v0.7.6. The queue rules run on the Mac with `scripts/tests/queue/run.sh`; the watch-view and background-task changes have no automated tests.
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 18.1 | Play a video in the miniplayer, add two from Home | Playback isn't interrupted; both play afterwards |
+| 18.2 | Queue five videos, turn on shuffle, skip to near the end of each | Each plays once |
+| 18.3 | Let a three-video queue run while locked, then in the miniplayer, then in PiP | The next video starts with sound; the view doesn't change |
+| 18.4 | 18.3 with YouTube Autoplay on | The queue's video plays, not YouTube's |
+| 18.5 | With a queue, open another video and let it end | The queue continues after it |
+| 18.6 | Queue a private or deleted video between two others | It is skipped |
+| 18.7 | One video, repeat on, in the miniplayer | It restarts in the miniplayer |
+| 18.8 | Drag a row to the end, then force-quit and relaunch | It stays last; the order is restored |
+| 18.9 | Tap the row that is playing | The panel closes; the video doesn't restart |

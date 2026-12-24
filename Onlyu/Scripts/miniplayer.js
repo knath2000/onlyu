@@ -154,7 +154,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.7.5';
+  var VERSION = '0.7.6';
   var SCRIPT = 'miniplayer';
 
   function post(payload) {
@@ -1914,7 +1914,7 @@
     if (!container || !player) {
       // YouTube tore the player down (mobile web sometimes unmounts it); close cleanly.
       if (!container) {
-        exit();
+        exit({ action: 'lost' });
         return;
       }
       return;
@@ -1994,7 +1994,7 @@
       var observer = new MutationObserver(function () {
         if (state.active) {
           if (!document.getElementById(PLAYER_CONTAINER_ID)) {
-            exit();
+            exit({ action: 'lost' });
             return;
           }
           applyCard();

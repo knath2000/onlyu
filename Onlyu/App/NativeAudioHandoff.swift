@@ -180,7 +180,7 @@ final class NativeAudioHandoff {
             lastWebEnded = message.ended ?? lastWebEnded
             if let player, player.rate != 0 { player.pause() }
             restoreMixableIfExclusive(reason: "handoffSkip")
-            log("handoff LEAVE page reports not playing (ended=\(lastWebEnded ? 1 : 0)); native stays muted")
+            log("handoff LEAVE page declined (playing=\(message.playing == true ? 1 : 0) ended=\(lastWebEnded ? 1 : 0)); native stays muted")
         case "sync":
             guard let incomingId = message.videoId, incomingId == videoId else { return }
             // During a left-foreground session / handoff the page reports its muted/paused web
@@ -697,14 +697,16 @@ final class NativeAudioHandoff {
         prepared = false
         player.pause()
         if wasInHandoff {
-            log("ended during handoff playerT=\(fmt(player.currentTime().seconds)) (no auto-advance in spike)")
+            log("ended during handoff playerT=\(fmt(player.currentTime().seconds)) ; web player finishes the video")
             inHandoff = false
             resetHandoffWatchdog()
             endNowPlaying()
             restoreMixableIfExclusive(reason: "ended")
             let duration = item?.duration.seconds ?? 0
             let time = (duration.isFinite && duration > 0) ? duration : lastWebTime
-            let payload = "{\"time\":\(time),\"playing\":false,\"rate\":\(lastWebRate)}"
+            // The web player plays the last moment, so its own `ended` drives the queue or
+            // YouTube autoplay.
+            let payload = "{\"videoId\":\(jsString(videoId ?? "")),\"time\":\(time),\"playing\":true,\"finish\":true,\"rate\":\(lastWebRate)}"
             evaluate("(function(){try{var a=window.__onlyuNativeAudio;" +
                 "if(a&&a.handoffReturn)a.handoffReturn(\(payload));}catch(e){}})()")
         } else {
@@ -982,6 +984,25 @@ final class NativeAudioHandoff {
         } else {
             log("active: not in handoff")
         }
+        // An aborted handoff told the page native was not prepared. If the item is still usable,
+        // say so again, or every later lock of this video would fall back to web audio.
+        if prepared, let item, item.status == .readyToPlay {
+            setPagePrepared(true, reason: "returned", videoId: videoId)
+        }
+    }
+
+    /// The headphones (or another external output) disconnected. Returns true when the native
+    /// player owned playback and is now paused. Otherwise any handoff still in progress is
+    /// cancelled so it cannot start on the speaker, and the caller pauses the web video.
+    func pauseForRouteLoss() -> Bool {
+        if ownsRemoteCommands, prepared, player != nil {
+            handleRemotePause()
+            return true
+        }
+        guard leftForeground else { return false }
+        lastWebPlaying = false
+        abortPendingHandoff(reason: "route-lost")
+        return false
     }
 
     private func evaluateHandoffReturn(time: Double, playing: Bool, rate: Double) {

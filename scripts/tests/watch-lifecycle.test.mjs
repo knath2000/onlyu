@@ -339,4 +339,16 @@ function makePage({ role = 'watch', pathname = '/', search = '', hostname = 'm.y
   assert.ok(page.stage('frame', 'tok-silent'), 'frame emitted');
 }
 
+// 10. A queue advance has no loading cover, so its audio is not gated. Covered opens still are.
+{
+  const page = makePage({ pathname: '/watch', search: '?v=OLDVIDEO123' });
+  const calls = [];
+  page.win.__onlyuAudioGate = { begin: (t) => calls.push('begin ' + t), open: () => calls.push('open') };
+  page.win.__onlyuWatch.navigate('NEWVIDEO456', 't1', true);
+  page.win.__onlyuWatch.navigate('NEWVIDEO789', 't2');
+  page.doc.setRoute('/watch', '?v=NEWVIDEO789');
+  page.win.__onlyuWatch.attach('NEWVIDEO789', 't3', true);
+  assert.deepEqual(calls, ['open', 'begin t2', 'open']);
+}
+
 console.log('watch-lifecycle.js harness: all checks passed');

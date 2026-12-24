@@ -1,0 +1,249 @@
+// Play/pause intent regressions for Onlyu/Scripts/background.js (docs/USERSCRIPTS.md §2).
+// Run: node scripts/tests/background-intent.test.mjs Onlyu/Scripts/background.js
+// Every case gets its own page, so the real timing windows are waited out concurrently.
+import fs from 'node:fs';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+
+const code = fs.readFileSync(process.argv[2], 'utf8');
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function makePage() {
+  const listeners = {};
+  const fire = (type, event = {}) => {
+    for (const fn of listeners[type] || []) fn({ type, ...event });
+  };
+  const video = {
+    tagName: 'VIDEO', paused: false, ended: false, currentTime: 0, frozen: false, playCalls: 0,
+    play() { this.playCalls += 1; this.paused = false; return Promise.resolve(); },
+    pause() { this.paused = true; setTimeout(() => fire('pause', { target: video }), 0); },
+  };
+  const clock = setInterval(() => {
+    if (!video.paused && !video.frozen) video.currentTime += 0.025;
+  }, 25);
+  clock.unref();
+  class Document {
+    addEventListener(type, fn) { (listeners[type] ||= []).push(fn); }
+    querySelector() { return video; }
+  }
+  const win = {
+    Document, document: new Document(), URLSearchParams,
+    location: { hostname: 'm.youtube.com', pathname: '/watch', search: '?v=VIDEO000001' },
+    setTimeout, clearTimeout, setInterval, clearInterval,
+    addEventListener() {},
+  };
+  win.window = win;
+  win.top = win;
+  vm.runInNewContext(code, win);
+  // A fake element: `label` is its aria-label, `cls` a class selector it answers to.
+  const element = ({ label, cls } = {}) => {
+    const el = {
+      tagName: 'BUTTON',
+      getAttribute: (name) => (name === 'aria-label' ? label ?? null : null),
+      closest(selector) {
+        if (cls && selector.includes(cls)) return el;
+        if (label && selector.trim() === '[aria-label]') return el;
+        if (label && /aria-label\*="Play" i/.test(selector) && /play/i.test(label)) return el;
+        return null;
+      },
+    };
+    return el;
+  };
+  const tap = (target) => {
+    for (const type of ['touchstart', 'pointerdown', 'click']) fire(type, { target });
+  };
+  const systemPause = () => { video.paused = true; fire('pause', { target: video }); };
+  return { bg: win.__onlyuBg, video, fire, tap, element, systemPause };
+}
+
+const cases = {
+  // 1. Labels that merely contain "play" are not the play/pause control.
+  async 'autoplay toggle is not a pause'() {
+    for (const label of ['Autoplay is on', 'Playlist', 'Playback speed', 'Play next in queue']) {
+      const { bg, video, fire, tap, element } = makePage();
+      tap(element({ label }));
+      assert.equal(bg.isExplicitlyPaused(), false, label);
+      assert.equal(bg.leaveForeground(), true, `${label}: background audio continues`);
+      bg.enterForeground();
+      fire('playing', { target: video });
+      assert.equal(video.paused, false, `${label}: a rebuffer does not pause`);
+    }
+  },
+  async 'real play/pause labels still count'() {
+    for (const label of ['Pause', 'Pause video', 'Pause (k)', 'Pause keyboard shortcut k']) {
+      const { bg, tap, element } = makePage();
+      tap(element({ label }));
+      assert.equal(bg.isExplicitlyPaused(), true, label);
+      assert.equal(bg.leaveForeground(), false, label);
+    }
+    const { bg, tap, element } = makePage();
+    tap(element({ label: 'Next video', cls: '.player-middle-controls button' }));
+    assert.equal(bg.isExplicitlyPaused(), false, 'next video is not a pause');
+  },
+  // 2. Touching the video shortly before leaving is not a pause request.
+  async 'tap on the video, then swipe home'() {
+    const { bg, video, tap, element, systemPause } = makePage();
+    tap(element());
+    await sleep(500);
+    systemPause();
+    assert.equal(bg.leaveForeground(), true);
+    assert.equal(bg.resume(), true);
+    assert.equal(video.paused, false);
+  },
+  async 'a swipe that starts on the page is not a tap'() {
+    const { bg, fire, element, systemPause } = makePage();
+    const target = element();
+    fire('touchstart', { target, touches: [{ clientX: 100, clientY: 700 }] });
+    fire('touchend', { target, changedTouches: [{ clientX: 100, clientY: 400 }] });
+    systemPause();
+    assert.equal(bg.leaveForeground(), true);
+  },
+  async 'a tap whose click was cancelled still pauses'() {
+    const { bg, fire, element, systemPause } = makePage();
+    const target = element();
+    fire('touchstart', { target, touches: [{ clientX: 100, clientY: 200 }] });
+    fire('touchend', { target, changedTouches: [{ clientX: 102, clientY: 201 }] });
+    systemPause();
+    assert.equal(bg.leaveForeground(), false);
+  },
+  // 3. Play from the lock screen after leaving paused.
+  async 'remote play survives returning to the app'() {
+    const { bg, video, tap, element, systemPause } = makePage();
+    tap(element({ label: 'Pause' }));
+    systemPause();
+    assert.equal(bg.leaveForeground(), false);
+    assert.equal(bg.remotePlay(), true);
+    await sleep(200);
+    systemPause();
+    bg.enterForeground();
+    assert.equal(video.paused, false);
+  },
+  async 'remote play long after leaving gets stall recovery'() {
+    const { bg, video } = makePage();
+    bg.leaveForeground();
+    bg.remotePause();
+    await sleep(8300);
+    video.frozen = true;
+    bg.remotePlay();
+    const calls = video.playCalls;
+    await sleep(1500);
+    assert.ok(video.playCalls > calls, 'stalled remote play is kicked');
+  },
+  // 4. The app-return pause can land just after enterForeground().
+  async 'late return pause is undone once'() {
+    const { bg, video, systemPause } = makePage();
+    bg.leaveForeground();
+    await sleep(3100);
+    bg.enterForeground();
+    await sleep(100);
+    systemPause();
+    assert.equal(video.paused, false, 'first late pause undone');
+    systemPause();
+    assert.equal(video.paused, true, 'only once');
+  },
+  async 'user pause right after returning sticks'() {
+    const { bg, video, tap, element, systemPause } = makePage();
+    bg.leaveForeground();
+    bg.enterForeground();
+    tap(element({ label: 'Pause' }));
+    systemPause();
+    assert.equal(video.paused, true);
+  },
+  async 'pause after the return grace sticks'() {
+    const { bg, video, systemPause } = makePage();
+    bg.leaveForeground();
+    bg.enterForeground();
+    await sleep(800);
+    systemPause();
+    assert.equal(video.paused, true);
+  },
+  // 5. Interruptions reported after WebKit has already paused.
+  async 'interruption snapshot tolerates the earlier pause'() {
+    const { bg, video, systemPause } = makePage();
+    bg.leaveForeground();
+    await sleep(3100);
+    systemPause();
+    assert.equal(bg.interruptionBegan(), true);
+    assert.equal(bg.resumeAfterInterruption(), true);
+    assert.equal(video.paused, false);
+  },
+  async 'interruption in PiP resumes, in either event order'() {
+    for (const pauseFirst of [true, false]) {
+      const { bg, video, systemPause } = makePage();
+      video.webkitPresentationMode = 'picture-in-picture';
+      bg.leaveForeground();
+      if (pauseFirst) systemPause();
+      assert.equal(bg.interruptionBegan(), true);
+      if (!pauseFirst) systemPause();
+      assert.equal(bg.resumeAfterInterruption(), true);
+      assert.equal(video.paused, false);
+    }
+  },
+  // Each video that starts in the background gets its own system-pause window.
+  async 'next video in the background recovers from a system pause'() {
+    const { bg, video, fire, systemPause } = makePage();
+    bg.leaveForeground();
+    await sleep(3100);
+    video.ended = true; video.paused = true;
+    fire('pause', { target: video }); fire('ended', { target: video });
+    await sleep(50);
+    video.ended = false; video.paused = false;
+    fire('playing', { target: video });
+    systemPause();
+    assert.equal(video.paused, false, 'system pause undone');
+    bg.remotePause();
+    await sleep(400);
+    assert.equal(video.paused, true, 'lock-screen pause respected');
+  },
+  // 5. Disconnected headphones pause playback and recovery leaves it paused.
+  async 'headphones lost in the background stay paused'() {
+    const { bg, video } = makePage();
+    bg.leaveForeground();
+    assert.equal(bg.routeLost(true), true);
+    assert.equal(video.paused, true);
+    assert.equal(bg.resume(), false);
+    await sleep(700);
+    assert.equal(video.paused, true, 'heal timer leaves it paused');
+    assert.equal(bg.remotePlay(), true, 'lock-screen play still works');
+  },
+  async 'headphones lost while the app is leaving stay paused'() {
+    const { bg, video } = makePage();
+    assert.equal(bg.routeLost(true), true, 'native is away before the page has heard');
+    bg.leaveForeground();
+    bg.resume();
+    await sleep(700);
+    assert.equal(video.paused, true);
+  },
+  async 'headphones lost on screen pause without recording intent'() {
+    const { bg, video } = makePage();
+    assert.equal(bg.routeLost(false), true);
+    assert.equal(video.paused, true);
+    assert.equal(bg.isExplicitlyPaused(), false);
+    await sleep(20);
+    video.play();
+    assert.equal(bg.leaveForeground(), true, 'resumed playback survives the next lock');
+  },
+  async 'interruption never revives a user pause'() {
+    const { bg } = makePage();
+    bg.leaveForeground();
+    bg.remotePause();
+    await sleep(20);
+    assert.equal(bg.interruptionBegan(), false);
+    assert.equal(bg.resumeAfterInterruption(), false);
+    const pip = makePage();
+    pip.video.webkitPresentationMode = 'picture-in-picture';
+    pip.bg.leaveForeground();
+    pip.systemPause();
+    await sleep(1600);
+    assert.equal(pip.bg.interruptionBegan(), false, 'older PiP pause is the user\'s');
+  },
+};
+
+const results = await Promise.allSettled(Object.values(cases).map((run) => run()));
+const failed = Object.keys(cases).filter((_, i) => results[i].status === 'rejected');
+for (const name of failed) {
+  console.error(`FAIL ${name}: ${results[Object.keys(cases).indexOf(name)].reason.message.split('\n')[0]}`);
+}
+if (failed.length) process.exit(1);
+console.log('background.js intent harness: all checks passed');
+process.exit(0);

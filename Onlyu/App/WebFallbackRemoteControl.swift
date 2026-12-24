@@ -97,11 +97,18 @@ final class WebFallbackRemoteControl {
         commandGeneration = gen
         Task { [weak self] in
             guard let self else { return }
-            if await self.isPiPActive() {
+            let pipActive = await self.isPiPActive()
+            // The user may have come back during that query. Taking the exclusive session in the
+            // foreground would make WebKit pause the video.
+            guard !self.active, self.commandGeneration == gen,
+                  UIApplication.shared.applicationState != .active else {
+                self.log("remote-control: install dropped (superseded or app active)")
+                return
+            }
+            if pipActive {
                 self.log("remote-control: skipped (Picture-in-Picture active)", level: "info")
                 return
             }
-            guard !self.active, self.commandGeneration == gen else { return }
             self.active = true
             self.remotePaused = false
             self.pausedVideoKey = ""
@@ -123,9 +130,10 @@ final class WebFallbackRemoteControl {
     /// Called on returning to the foreground: drop our targets, clear Now Playing and stop
     /// refreshing. Restoring the foreground session is done by BackgroundPlaybackKeeper.
     func uninstall() {
+        // Bump first: an `install()` still waiting on the page is not `active` yet.
+        commandGeneration += 1
         guard active else { return }
         active = false
-        commandGeneration += 1
         commandTask?.cancel()
         commandTask = nil
         refreshTask?.cancel()
@@ -312,6 +320,14 @@ final class WebFallbackRemoteControl {
             return
         }
         setRemotePlayback(playing: false)
+    }
+
+    /// The headphones (or another external output) disconnected. Returns false when this
+    /// controller does not own playback.
+    func pauseForRouteLoss() -> Bool {
+        guard active, !nativeOwnsPlayback else { return false }
+        setRemotePlayback(playing: false)
+        return true
     }
 
     private func handleRemoteToggle() {

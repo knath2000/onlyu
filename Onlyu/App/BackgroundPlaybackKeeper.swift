@@ -21,7 +21,7 @@ final class BackgroundPlaybackKeeper {
     private static let leaveForegroundJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.leaveForeground && window.__onlyuBg.leaveForeground());}catch(e){return false;}})()"
     private static let enterForegroundJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.enterForeground && window.__onlyuBg.enterForeground());}catch(e){return false;}})()"
     private static let resumeJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.resume && window.__onlyuBg.resume());}catch(e){return false;}})()"
-    private static let isPlayingJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.isPlaying && window.__onlyuBg.isPlaying());}catch(e){return false;}})()"
+    private static let interruptionBeganJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.interruptionBegan && window.__onlyuBg.interruptionBegan());}catch(e){return false;}})()"
     private static let hasPlayableVideoJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.hasPlayableVideo && window.__onlyuBg.hasPlayableVideo());}catch(e){return false;}})()"
     private static let resumeAfterInterruptionJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.resumeAfterInterruption && window.__onlyuBg.resumeAfterInterruption());}catch(e){return false;}})()"
 
@@ -52,6 +52,8 @@ final class BackgroundPlaybackKeeper {
 
     private var observers: [NSObjectProtocol] = []
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    /// Keeps the app running through the silence between two videos.
+    private var nextVideoTask: UIBackgroundTaskIdentifier = .invalid
     private var resumeTask: Task<Void, Never>?
     private var taskExpiryTask: Task<Void, Never>?
     private var wasPlayingAtInterruption = false
@@ -165,6 +167,7 @@ final class BackgroundPlaybackKeeper {
         let generation = lifecycleGeneration
         resumeTask?.cancel()
         endBackgroundTask()
+        endNextVideoTask()
         // Deliberately do NOT activate the audio session in the foreground: an active,
         // non-mixed main-process session interrupted WebKit's audio when the watch video
         // unmuted (audio interruption .began -> WebKit paused the video). Activation happens
@@ -282,6 +285,38 @@ final class BackgroundPlaybackKeeper {
         let detail = "audio route change reason=\(reason) (\(raw)) session=\(PlaybackAudioSession.statusText())"
         Log.background.debug("\(detail, privacy: .public)")
         diagnostics.appendLog(script: "background", level: "debug", message: detail)
+        if AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable {
+            handleExternalOutputLost(note)
+        }
+    }
+
+    /// Unplugging headphones pauses playback instead of moving it to the speaker, and it stays
+    /// paused until the user presses play.
+    private func handleExternalOutputLost(_ note: Notification) {
+        let previous = note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+        let builtIn: Set<AVAudioSession.Port> = [.builtInSpeaker, .builtInReceiver]
+        if let previous, previous.outputs.allSatisfy({ builtIn.contains($0.portType) }) { return }
+
+        // A disconnect can also arrive as an interruption; do not resume when that one ends.
+        interruptionGeneration += 1
+        wasPlayingAtInterruption = false
+
+        let away = enteredBackground
+        let owner: String
+        if nativeHandoff?.pauseForRouteLoss() == true {
+            owner = "native"
+        } else if webFallbackRemote?.pauseForRouteLoss() == true {
+            owner = "web-remote"
+        } else {
+            owner = "web"
+            let js = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.routeLost && window.__onlyuBg.routeLost(\(away)));}catch(e){return false;}})()"
+            Task { [weak self] in _ = await self?.evaluateBool(js) }
+        }
+        diagnostics.appendLog(
+            script: "background",
+            level: "info",
+            message: "external output lost -> pausing (\(owner), away=\(away ? 1 : 0))"
+        )
     }
 
     private func handleMediaServicesReset() {
@@ -323,7 +358,7 @@ final class BackgroundPlaybackKeeper {
             )
             Task { [weak self] in
                 guard let self else { return }
-                let playing = await self.evaluateBool(Self.isPlayingJS)
+                let playing = await self.evaluateBool(Self.interruptionBeganJS)
                 guard self.interruptionGeneration == generation else { return }
                 self.wasPlayingAtInterruption = playing
                 self.diagnostics.appendLog(
@@ -399,6 +434,33 @@ final class BackgroundPlaybackKeeper {
         guard backgroundTask != .invalid else { return }
         let task = backgroundTask
         backgroundTask = .invalid
+        UIApplication.shared.endBackgroundTask(task)
+    }
+
+    /// A video ended. Off screen nothing is audible until the next one loads, so iOS could
+    /// suspend the app in between.
+    func holdForNextVideo() {
+        guard enteredBackground, nextVideoTask == .invalid else { return }
+        nextVideoTask = UIApplication.shared.beginBackgroundTask(withName: "Onlyu.NextVideo") { [weak self] in
+            MainActor.assumeIsolated { self?.endNextVideoTask() }
+        }
+    }
+
+    /// The hold outlasts the first `playing` so background audio can establish itself.
+    func nextVideoStarted() {
+        let task = nextVideoTask
+        guard task != .invalid else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard let self, self.nextVideoTask == task else { return }
+            self.endNextVideoTask()
+        }
+    }
+
+    private func endNextVideoTask() {
+        guard nextVideoTask != .invalid else { return }
+        let task = nextVideoTask
+        nextVideoTask = .invalid
         UIApplication.shared.endBackgroundTask(task)
     }
 

@@ -23,7 +23,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.5-spike';
+  var VERSION = '0.2.7-spike';
   var SCRIPT = 'native-audio';
   // Kill switch for isolating audio-session interference: launch with
   // ONLYU_DISABLE_NATIVE_AUDIO=1 (native injects window.__onlyuDisableNativeAudio).
@@ -851,6 +851,19 @@
     rollbackHandoff('native rejected: ' + (data.reason || 'unknown'));
   };
 
+  // Native played to the end. The web video repeats the last moment so the page sees `ended`;
+  // if it can't (e.g. the end never buffers), say so for it, or the queue would stop here.
+  var FINISH_TAIL_S = 0.3;
+  var FINISH_TIMEOUT_MS = 2500;
+  function watchFinish(video, id) {
+    setTimeout(function () {
+      if (video.ended || video !== currentVideo() || videoIdFromLocation() !== id) { return; }
+      if (video.duration - video.currentTime > 1) { return; }
+      warn('web video did not finish; reporting the end of ' + id);
+      post({ type: 'player', event: 'ended', videoId: id, currentTime: video.currentTime, duration: video.duration });
+    }, FINISH_TIMEOUT_MS);
+  }
+
   api.handoffReturn = function (payload) {
     var data = payload || {};
     var video = state.yieldedVideo || currentVideo();
@@ -894,7 +907,7 @@
       if (isFinite(time) && time >= 0) {
         var target = time;
         if (isFinite(video.duration) && video.duration > 0) {
-          target = Math.min(target, Math.max(0, video.duration - 0.05));
+          target = Math.min(target, Math.max(0, video.duration - (data.finish ? FINISH_TAIL_S : 0.05)));
         }
         if (Math.abs(video.currentTime - target) > 0.05) { video.currentTime = target; }
       }
@@ -907,6 +920,7 @@
           promise.then(function () { info('handoffReturn video.play resolved t=' + secondsText(video.currentTime)); },
             function (error) { warn('handoffReturn video.play rejected (' + ((error && error.message) || error) + ')'); });
         }
+        if (data.finish) { watchFinish(video, videoIdFromLocation()); }
       } else if (!video.paused) {
         video.pause();
       }
@@ -954,6 +968,19 @@
       state.handoffActive = false;
       state.handoffPending = false;
       state.handoffConfirmed = false;
+      state.pendingYieldVideoId = '';
+      state.pendingYieldWasPlaying = false;
+      // Tell native now. Otherwise it waits for a yield that never comes, times out and marks
+      // this video unprepared, so later locks lose the native handoff.
+      post({
+        type: 'nativeAudio',
+        action: 'handoffSkip',
+        reason: 'pip',
+        videoId: state.lastVideoId || videoIdFromLocation() || '',
+        time: Number(video.currentTime) || 0,
+        playing: !video.paused && !video.ended,
+        ended: !!video.ended
+      });
       info('hook LEAVE skipped: Picture-in-Picture active');
       return;
     }

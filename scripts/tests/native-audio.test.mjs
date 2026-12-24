@@ -76,7 +76,7 @@ globalThis.fetch = async (url) => {
 vm.runInThisContext(code, { filename: 'native-audio.js' });
 
 // --- Install / passive? --------------------------------------------------------
-assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'native-audio' && m.version === '0.2.5-spike'), 'scriptInstalled posted');
+assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'native-audio' && m.version === '0.2.7-spike'), 'scriptInstalled posted');
 assert.ok(hasLog('fetch hook installed'), 'fetch hook installed');
 const api = window.__onlyuNativeAudio;
 assert.ok(api && api.spike === true, '__onlyuNativeAudio exposed');
@@ -366,6 +366,69 @@ assert.equal(video.paused, false, 'enterForeground rollback resumes stranded web
 assert.equal(video.muted, false, 'enterForeground rollback restores mute');
 assert.equal(api.active(), false, 'enterForeground rollback clears active handoff');
 assert.ok(hasLog('enter foreground with unreturned yield'), 'foreground rollback logged');
+
+// --- 5d. Leaving in Picture-in-Picture tells native at once; the page keeps the audio ---
+// Without the skip, native waited 1.8 s and then marked the video unprepared until reload.
+{
+  const skips = () => native('handoffSkip').filter((m) => m.videoId === 'VIDEO5');
+  const startsBefore = handoffStartsFor5().length;
+  video.webkitPresentationMode = 'picture-in-picture';
+  video.paused = false;
+  video.muted = false;
+
+  // A yield left waiting for native must not fire later, while PiP is playing.
+  video.webkitPresentationMode = 'inline';
+  api.setPrepared(false, 'not-ready-yet');
+  window.__onlyuHandoff.onLeaveForeground(true);
+  assert.equal(api.status().pendingYieldVideoId, 'VIDEO5', 'yield waits for readiness');
+  video.webkitPresentationMode = 'picture-in-picture';
+  window.__onlyuHandoff.onLeaveForeground(true);
+  assert.equal(skips().length, 1, 'PiP leave posts handoffSkip');
+  assert.equal(skips()[0].reason, 'pip');
+  assert.equal(api.status().pendingYieldVideoId, '', 'PiP leave drops a waiting yield');
+  api.setPrepared(true, '', 'VIDEO5');
+  assert.equal(handoffStartsFor5().length, startsBefore, 'native readiness does not take audio from PiP');
+  assert.equal(video.paused, false, 'PiP video keeps playing');
+  assert.equal(video.muted, false, 'PiP video keeps its sound');
+  window.__onlyuHandoff.onEnterForeground(true);
+
+  // Native re-sends prepared on return after an aborted handoff; the next lock must hand off.
+  video.webkitPresentationMode = 'inline';
+  api.setPrepared(false, 'handoff-no-page-start');
+  api.handoffReturn({ videoId: 'VIDEO5', time: 30, playing: true, rate: 1 });
+  api.setPrepared(true, 'returned', 'VIDEO5');
+  assert.equal(handoffStartsFor5().length, startsBefore, 'prepared in the foreground does not yield');
+  window.__onlyuHandoff.onEnterForeground(true);
+  window.__onlyuHandoff.onLeaveForeground(true);
+  assert.equal(handoffStartsFor5().length, startsBefore + 1, 'the next lock hands off normally');
+  api.handoffRejected({ videoId: 'VIDEO5', reason: 'test-done' });
+  await sleep(10);
+}
+
+// --- 5e. Native reached the end: the web video plays out its last moment so `ended` fires ---
+{
+  video.webkitPresentationMode = 'inline';
+  video.paused = false; video.muted = false; video.ended = false; video.duration = 300;
+  api.setPrepared(true, '', 'VIDEO5');
+  window.__onlyuHandoff.onLeaveForeground(true);
+  api.handoffAccepted({ videoId: 'VIDEO5', prepared: true });
+  const ends = () => messages.filter((m) => m.type === 'player' && m.event === 'ended');
+  api.handoffReturn({ videoId: 'VIDEO5', time: 300, playing: true, rate: 1, finish: true });
+  assert.equal(video.paused, false, 'web video finishes the video');
+  assert.ok(video.currentTime >= 299 && video.currentTime < 300, 'just before the end');
+  await sleep(2700);
+  assert.deepEqual(ends().map((m) => m.videoId), ['VIDEO5'], 'reports the end itself if the page never does');
+  // Normal case: the page's own `ended` arrives, so nothing extra is reported.
+  window.__onlyuHandoff.onEnterForeground(true);
+  api.setPrepared(true, '', 'VIDEO5');
+  window.__onlyuHandoff.onLeaveForeground(true);
+  api.handoffAccepted({ videoId: 'VIDEO5', prepared: true });
+  api.handoffReturn({ videoId: 'VIDEO5', time: 300, playing: true, rate: 1, finish: true });
+  video.ended = true; video.paused = true;
+  await sleep(2700);
+  assert.equal(ends().length, 1, 'no duplicate end');
+  video.ended = false;
+}
 
 // Kill switch: window.__onlyuDisableNativeAudio must make the spike passive.
 {

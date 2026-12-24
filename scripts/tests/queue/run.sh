@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Compiles the app's queue sources for macOS and runs main.swift against them.
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+out="$(mktemp -d)"
+trap 'rm -rf "$out"' EXIT
+swiftc -swift-version 5 -o "$out/queue-tests" \
+  Onlyu/Features/QueueStore.swift Onlyu/Features/QueueCoordinator.swift \
+  Onlyu/Bridge/BridgeMessage.swift "$(find Onlyu -name 'Log*.swift' | head -1)" \
+  scripts/tests/queue/main.swift
+"$out/queue-tests"

@@ -97,7 +97,7 @@ vm.runInThisContext(code, { filename: 'background.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.5.5'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.6.2'),
   'scriptInstalled posted'
 );
 const bg = window.__onlyuBg;

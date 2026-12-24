@@ -21,7 +21,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.5.5';
+  var VERSION = '0.6.2';
 
   function post(payload) {
     try {
@@ -69,10 +69,21 @@
   var TRANSITION_WINDOW_MS = 3000;             // pauses within 3 s AFTER leaving the foreground are undone
   var TRANSITION_PAUSE_TOLERANCE_MS = 1000;    // a pause within 1 s BEFORE leaveForeground is always the system's pause
   var SLOW_TRANSITION_TOLERANCE_MS = 3500;     // slow swipe: pause may precede willResignActive by up to ~3.5 s
-  var USER_INTERACTION_LOOKBACK_MS = 1200;     // an in-page tap/click this close before the pause marks it user-initiated
+  var USER_INTERACTION_LOOKBACK_MS = 1200;     // a press on a play/pause control this close before the pause marks it user-initiated
+  var TAP_LOOKBACK_MS = 350;                   // same for a completed tap anywhere else (mobile Play/Pause can be a bare <div>)
+  var TAP_SLOP_PX = 12;                        // a touch that travels further is a swipe, never a tap
+  var RETURN_GRACE_MS = 700;                   // the app-return pause can land this long AFTER enterForeground
+  var INTERRUPTION_PAUSE_MS = 1500;            // WebKit's pause and the interruption notification land this close together
 
   var lastPauseAt = 0;
-  var lastInteractionAt = 0;
+  var lastInteractionAt = 0;                // any touch/click/key: only used to recognise user-initiated PLAY
+  var lastControlAt = 0;                    // press on a recognised play/pause control
+  var lastTapAt = 0;                        // completed tap/click/key anywhere
+  var tapStart = null;
+  var returnGraceUntil = 0;
+  var interruptionAt = 0;
+  var pipPauseIntentAt = 0;                 // pause intent inferred only from a pause event in PiP
+  var stallWatchFrom = 0;                   // stall watchdog window start (leave, or a later remote play)
   var HEAL_INTERVAL_MS = 250;               // page-side self-heal/watchdog cadence during the cycle
   // Device log 19:57 (build 32): after the lock-screen pause the pause-net's play() resolved and
   // video.paused became false, but WebKit's media clock froze (t=11.48 at leave, 13.75 on return
@@ -179,6 +190,8 @@
 
   function markPauseIntent() {
     userPausedInCycle = true;
+    pipPauseIntentAt = 0;
+    returnGraceUntil = 0;
     explicitPauseVideo = currentVideo();
     explicitPauseKey = videoKey();
     stopHealTimer();
@@ -186,6 +199,7 @@
 
   function clearPauseIntent() {
     userPausedInCycle = false;
+    pipPauseIntentAt = 0;
     explicitPauseVideo = null;
     explicitPauseKey = '';
     lastRemotePauseAt = 0;
@@ -289,6 +303,7 @@
     if (!inBackgroundCycle || !wasPlaying || !hiddenAt) { stopHealTimer(); return; }
     var now = Date.now();
     var elapsed = now - hiddenAt;
+    var watched = now - (stallWatchFrom || hiddenAt);
     var video = currentVideo();
     if (!video || video.ended) {
       if (elapsed > TRANSITION_WINDOW_MS) { stopHealTimer(); }
@@ -304,7 +319,7 @@
     // The element reports playing. Verify the media clock is actually advancing.
     var t = Number(video.currentTime);
     if (!isFinite(t)) {
-      if (elapsed > STALL_WATCH_MS) { stopHealTimer(); }
+      if (watched > STALL_WATCH_MS) { stopHealTimer(); }
       return;
     }
     if (Math.abs(t - stallLastTime) > 0.05) {
@@ -313,8 +328,8 @@
     }
     var frozenMs = stallLastProgressAt ? now - stallLastProgressAt : 0;
     if (frozenMs >= STALL_FREEZE_MS && now - stallLastKickAt >= STALL_RETRY_MS) {
-      if (elapsed >= STALL_WATCH_MS) {
-        log('warn', 'stalled playback gave up after ' + String(elapsed) + ' ms (frozen at t=' +
+      if (watched >= STALL_WATCH_MS) {
+        log('warn', 'stalled playback gave up after ' + String(watched) + ' ms (frozen at t=' +
           t.toFixed(2) + '); pausing element so Now Playing matches');
         try { video.pause(); } catch (e) {}
         stopHealTimer();
@@ -325,7 +340,7 @@
       kickStalledPlayback(video, frozenMs);
       return;
     }
-    if (elapsed > STALL_WATCH_MS) { stopHealTimer(); }
+    if (watched > STALL_WATCH_MS) { stopHealTimer(); }
   }
 
   function kickStalledPlayback(video, frozenMs) {
@@ -365,6 +380,8 @@
   bg.leaveForeground = function () {
     var now = Date.now();
     hiddenAt = now;
+    stallWatchFrom = now;
+    returnGraceUntil = 0;
     // Preserve explicit pauses across a rapid leave until playback actually resumes.
     var startVideo = currentVideo();
     var startTime = Number(startVideo && startVideo.currentTime);
@@ -429,8 +446,10 @@
       lastPauseAt && now - lastPauseAt <= FOREGROUND_PAUSE_TOLERANCE_MS
     );
     stopHealTimer();
+    returnGraceUntil = wasPlayingInCycle && !explicitlyPaused() ? now + RETURN_GRACE_MS : 0;
     inBackgroundCycle = false;
     hiddenAt = 0;
+    stallWatchFrom = 0;
     wasPlaying = false;
     stallLastTime = 0;
     stallLastProgressAt = 0;
@@ -452,6 +471,36 @@
     return true;
   };
 
+  // Labels are matched whole: "Autoplay is on", "Playlist" and "Playback speed" also contain
+  // "play" but are not the play/pause control.
+  var PLAY_PAUSE_LABEL_RE = /^\s*(play|pause|resume)(\s+(video|playback))?\s*(\(.*\)|keyboard shortcut.*)?\s*$/i;
+  function isPlayPauseControl(target) {
+    if (!target || !target.closest) { return false; }
+    if (target.closest('.ytp-play-button, .onlyu-mini-pause, .ytp-large-play-button, player-control-play-pause-icon')) { return true; }
+    var labelled = target.closest('[aria-label]');
+    var label = labelled && labelled.getAttribute ? labelled.getAttribute('aria-label') : '';
+    if (label) { return PLAY_PAUSE_LABEL_RE.test(label); }
+    return !!target.closest('.player-middle-controls button');
+  }
+
+  function eventPoint(event) {
+    var touch = (event.changedTouches && event.changedTouches[0]) || (event.touches && event.touches[0]) || event;
+    return typeof touch.clientX === 'number' ? { x: touch.clientX, y: touch.clientY } : null;
+  }
+
+  // A tap is a click, a key press, or a touch that ends where it started (YouTube may cancel
+  // the click). Swipes, including one that turns into the Home gesture, never count.
+  function noteTap(event) {
+    var type = event.type;
+    if (type === 'click' || type === 'keydown') { lastTapAt = Date.now(); return; }
+    if (type === 'touchstart' || type === 'pointerdown') { tapStart = eventPoint(event); return; }
+    if (type !== 'touchend' && type !== 'pointerup') { return; }
+    var end = eventPoint(event);
+    if (tapStart && end && Math.abs(end.x - tapStart.x) <= TAP_SLOP_PX && Math.abs(end.y - tapStart.y) <= TAP_SLOP_PX) {
+      lastTapAt = Date.now();
+    }
+  }
+
   // In-page user interaction tracking: a tap on YouTube's pause button (or a click / key)
   // fires these; the system home-indicator swipe does not reach the page.
   function noteInteraction(event) {
@@ -463,26 +512,24 @@
     );
     // Settings interactions may cause WebKit to pause the video. They do not
     // represent a request to pause playback.
-    if (settings) { lastInteractionAt = 0; return; }
+    if (settings) { lastInteractionAt = 0; lastControlAt = 0; lastTapAt = 0; tapStart = null; return; }
     lastInteractionAt = Date.now();
-    var control = target && target.closest &&
-      target.closest(
-        '.ytp-play-button, .onlyu-mini-pause, .ytp-large-play-button, ' +
-        'player-control-play-pause-icon, .player-middle-controls button, ' +
-        '[aria-label*="Play" i], [aria-label*="Resume" i]'
-      );
-    if (!control || event.type !== 'click') { return; }
+    noteTap(event);
+    if (!isPlayPauseControl(target)) { return; }
+    lastControlAt = lastInteractionAt;
+    if (event.type !== 'click') { return; }
     if (isPlaying(currentVideo())) { markPauseIntent(); }
     else { clearPauseIntent(); }
   }
-  var INTERACTION_EVENTS = ['touchstart', 'pointerdown', 'mousedown', 'click', 'keydown'];
+  var INTERACTION_EVENTS = ['touchstart', 'pointerdown', 'mousedown', 'touchend', 'pointerup', 'click', 'keydown'];
   for (var n = 0; n < INTERACTION_EVENTS.length; n++) {
     try { document.addEventListener(INTERACTION_EVENTS[n], noteInteraction, true); } catch (e) {}
   }
 
   function isUserInitiatedPause(pauseAt) {
-    if (!lastInteractionAt || !pauseAt) { return false; }
-    return lastInteractionAt >= pauseAt - USER_INTERACTION_LOOKBACK_MS && lastInteractionAt <= pauseAt + 100;
+    if (!pauseAt) { return false; }
+    function within(at, lookback) { return !!at && at >= pauseAt - lookback && at <= pauseAt + 100; }
+    return within(lastControlAt, USER_INTERACTION_LOOKBACK_MS) || within(lastTapAt, TAP_LOOKBACK_MS);
   }
 
   function isUserInitiatedPlay(playAt) {
@@ -557,7 +604,12 @@
       // A pause while in Picture-in-Picture comes from the floating PiP window's native
       // controls; always respect it as a user pause so pause-net never restarts playback.
       if (isInPiP(target) && !target.ended) {
+        if (interruptionAt && lastPauseAt - interruptionAt <= INTERRUPTION_PAUSE_MS) {
+          log('debug', 'pause while in PiP -> audio interruption ' + stateText());
+          return;
+        }
         markPauseIntent();
+        pipPauseIntentAt = lastPauseAt;
         stopHealTimer();
         log('debug', 'pause while in PiP -> treated as user pause ' + stateText());
         return;
@@ -581,6 +633,12 @@
       }
       if (handoffActive()) {
         log('debug', 'pause during handoff -> ignored by background.js ' + stateText());
+        return;
+      }
+      if (!inBackgroundCycle && returnGraceUntil && lastPauseAt <= returnGraceUntil && !target.ended) {
+        returnGraceUntil = 0;
+        log('debug', 'pause just after returning to the app -> resuming');
+        tryPlay(target, 'return-grace');
         return;
       }
       if (!inBackgroundCycle || !wasPlaying) { return; }
@@ -627,6 +685,26 @@
     return true;
   };
 
+  /**
+   * Called from Swift when the headphones (or another external output) disconnect. While the
+   * app is away this is a deliberate pause, so recovery must not restart it on the speaker.
+   * On screen it only pauses: the fullscreen controls can resume without a tap the page sees,
+   * and a recorded pause would then stop the audio on the next lock.
+   */
+  bg.routeLost = function (away) {
+    var video = currentVideo();
+    if (!video || video.ended) { return false; }
+    if (away || inBackgroundCycle) { return bg.remotePause(); }
+    returnGraceUntil = 0;
+    if (video.paused) { return false; }
+    try { video.pause(); } catch (e) {
+      log('warn', 'route lost: video.pause() threw (' + e + ')');
+      return false;
+    }
+    log('info', 'route lost -> paused video ' + stateText());
+    return true;
+  };
+
   bg.remotePlay = function () {
     var video = currentVideo();
     if (!video || video.ended) {
@@ -634,13 +712,22 @@
       return false;
     }
     clearPauseIntent();
+    interruptionAt = 0;
+    returnGraceUntil = 0;
+    // Taps made before this press say nothing about pauses that follow it.
+    lastControlAt = 0;
+    lastTapAt = 0;
     var ok = tryPlay(video, 'remote-play');
     if (ok) {
+      // The user now wants playback, whatever the state was when the app was left. The
+      // stall window restarts here; the system-pause window does not.
+      if (inBackgroundCycle) { wasPlaying = true; }
+      stallWatchFrom = Date.now();
       var t = Number(video.currentTime);
       stallLastTime = isFinite(t) ? t : 0;
       stallLastProgressAt = Date.now();
       stallLastKickAt = 0;
-      if (inBackgroundCycle && wasPlaying) { startHealTimer(); }
+      if (inBackgroundCycle) { startHealTimer(); }
     }
     log('info', 'remote play -> ' + (ok ? 'play() called' : 'not started') + ' ' + stateText());
     return ok;
@@ -702,7 +789,26 @@
     }
   };
 
-  /** True while the main video is actively playing (used by Swift at interruption start). */
+  /**
+   * Called from Swift when an audio-session interruption begins. Returns whether playback
+   * should resume afterwards. WebKit's own pause can reach the page before or after this call,
+   * so a very recent pause the user did not make still counts as playing.
+   */
+  bg.interruptionBegan = function () {
+    try {
+      var now = Date.now();
+      interruptionAt = now;
+      if (handoffActive()) { return handoffIsPlaying(); }
+      var video = currentVideo();
+      if (isPlaying(video)) { return true; }
+      if (!video || video.ended || !lastPauseAt || now - lastPauseAt > INTERRUPTION_PAUSE_MS ||
+          isUserInitiatedPause(lastPauseAt)) { return false; }
+      if (pipPauseIntentAt && pipPauseIntentAt === lastPauseAt) { clearPauseIntent(); }
+      return !explicitlyPaused();
+    } catch (e) { return false; }
+  };
+
+  /** True while the main video is actively playing. */
   bg.isPlaying = function () {
     try {
       if (handoffActive()) { return handoffIsPlaying(); }
@@ -712,10 +818,11 @@
 
   /**
    * Called from Swift after an audio-session interruption ends with `.shouldResume`,
-   * and only if `isPlaying()` was true when the interruption began.
+   * and only if `interruptionBegan()` returned true.
    */
   bg.resumeAfterInterruption = function () {
     try {
+      interruptionAt = 0;
       if (handoffActive() || explicitlyPaused()) { return false; }
       var video = currentVideo();
       if (!video || isPlaying(video) || video.ended) { return false; }
@@ -730,6 +837,27 @@
     return !!video && !video.ended;
   };
   bg.isExplicitlyPaused = explicitlyPaused;
+
+  // The next video of a queue or autoplay starts off screen, long after the app was left. It
+  // gets its own window, because the system pauses a new video there just like at departure.
+  var endedInCycle = false;
+  document.addEventListener('ended', function (event) {
+    if (event.target === currentVideo()) { endedInCycle = inBackgroundCycle; }
+  }, true);
+  document.addEventListener('playing', function (event) {
+    if (!endedInCycle || event.target !== currentVideo() || event.target.paused) { return; }
+    endedInCycle = false;
+    if (!inBackgroundCycle || explicitlyPaused() || handoffActive()) { return; }
+    var now = Date.now();
+    wasPlaying = true;
+    hiddenAt = now;
+    stallWatchFrom = now;
+    stallLastTime = Number(event.target.currentTime) || 0;
+    stallLastProgressAt = now;
+    stallLastKickAt = 0;
+    startHealTimer();
+    log('debug', 'next video started in the background ' + stateText());
+  }, true);
   document.addEventListener('play', function (event) {
     if (event.target !== currentVideo() || !explicitlyPaused()) { return; }
     if (!inBackgroundCycle && !handoffActive() && isUserInitiatedPlay(Date.now())) {

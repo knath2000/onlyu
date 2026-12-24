@@ -15,7 +15,10 @@ private enum QueuePalette {
 /// duration). Spec: docs/USERSCRIPTS.md §5, docs/TESTING.md §5.
 struct QueuePanelView: View {
     @ObservedObject var queue: QueueStore
+    /// The row was tapped.
     let onSelect: (QueueItem) -> Void
+    /// "Play now" / "Replay" in the row's menu.
+    let onPlay: (QueueItem) -> Void
     let onClear: () -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -147,6 +150,7 @@ struct QueuePanelView: View {
                         isCurrent: item.id == queue.currentItemID,
                         canRemove: item.id != queue.currentItemID,
                         onSelect: { onSelect(item) },
+                        onPlay: { onPlay(item) },
                         onRemove: { queue.remove(itemID: item.id) }
                     )
                     .dropDestination(for: String.self) { dropped, _ in
@@ -162,12 +166,10 @@ struct QueuePanelView: View {
         .scrollIndicators(.hidden)
     }
 
-    /// `QueueStore.move(itemID:before:)` moves the dragged row to sit just before the row it
-    /// was dropped on.
     private func handleDrop(_ dropped: [String], onto target: QueueItem) -> Bool {
         guard let first = dropped.first, let sourceID = UUID(uuidString: first) else { return false }
         guard sourceID != target.id else { return false }
-        queue.move(itemID: sourceID, before: target.id)
+        queue.move(itemID: sourceID, onto: target.id)
         return true
     }
 }
@@ -178,6 +180,7 @@ private struct QueueRowView: View {
     let isCurrent: Bool
     let canRemove: Bool
     let onSelect: () -> Void
+    let onPlay: () -> Void
     let onRemove: () -> Void
 
     var body: some View {
@@ -211,7 +214,7 @@ private struct QueueRowView: View {
 
             Menu {
                 Button {
-                    onSelect()
+                    onPlay()
                 } label: {
                     Label(isCurrent ? "Replay" : "Play now", systemImage: "play.fill")
                 }
@@ -334,6 +337,7 @@ struct QueuePillView: View {
             return store
         }(),
         onSelect: { _ in },
+        onPlay: { _ in },
         onClear: {}
     )
 }

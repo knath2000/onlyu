@@ -13,7 +13,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.1.0';
+  var VERSION = '0.2.0';
   var SCRIPT = 'watch-lifecycle';
   var VIDEO_ID_RE = /^[A-Za-z0-9_-]{6,20}$/;
   var HARD_FALLBACK_MS = 2600;
@@ -336,12 +336,15 @@
     armPending(p);
   }
 
-  function begin(id, token, attachOnly) {
+  function begin(id, token, attachOnly, audible) {
     id = String(id || '');
     token = String(token || '');
     if (!VIDEO_ID_RE.test(id)) { return false; }
     hidden = false;
-    try { if (window.__onlyuAudioGate) { window.__onlyuAudioGate.begin(token); } } catch (e) {}
+    try {
+      var gate = window.__onlyuAudioGate;
+      if (gate && audible) { gate.open(); } else if (gate) { gate.begin(token); }
+    } catch (e) {}
     clearPending();
     var p = {
       id: id,
@@ -424,10 +427,11 @@
     return true;
   }
 
-  function navigate(id, token) { return begin(id, token, false); }
+  // `audible`: native shows no loading cover, so nothing would release the audio later.
+  function navigate(id, token, audible) { return begin(id, token, false, audible); }
 
   // Arm readiness/autoplay for a document that was already hard-loaded to this video.
-  function attach(id, token) { return begin(id, token, true); }
+  function attach(id, token, audible) { return begin(id, token, true, audible); }
 
   function suspend() {
     hidden = true;
