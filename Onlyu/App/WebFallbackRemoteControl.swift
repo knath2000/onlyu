@@ -1,3 +1,4 @@
+import AVFoundation
 import UIKit
 import WebKit
 
@@ -9,7 +10,8 @@ import WebKit
 /// eligible to own Now Playing, so a pause press on the lock screen is lost. This controller
 /// owns the lock screen for that path:
 ///   - upgrades to the non-mixable exclusive session (`PlaybackAudioSession.activateExclusive()`)
-///     and publishes `MPNowPlayingInfoCenter` metadata/state from the page every 500 ms;
+///     and publishes `MPNowPlayingInfoCenter` metadata/state from the page every 500 ms, or every
+///     2 s once nothing has happened for 30 s;
 ///   - attaches to `NowPlayingCenter` and forwards play/pause/toggle/seek to
 ///     `background.js`'s `remotePause()` / `remotePlay()` / `remoteToggle()` / `remoteSeek(t)`,
 ///     which mark an explicit user pause so the background transition logic never overrides it.
@@ -43,6 +45,14 @@ final class WebFallbackRemoteControl: RemotePlaybackHandling {
     private let nowPlaying: NowPlayingCenter
 
     private var refreshTask: Task<Void, Never>?
+    private static let fastInterval = Duration.milliseconds(500)
+    private static let slowInterval = Duration.seconds(2)
+    /// How long the fast cadence lasts after install or the last thing that happened.
+    private static let fastWindow = Duration.seconds(30)
+    private var fastUntil = ContinuousClock.now
+    private var sleepingSlow = false
+    /// Play state and video of the last published snapshot, to notice changes made in the page.
+    private var lastObserved: String?
     private var active = false
     private var nowPlayingLoggedKey: String?
     private var lastExclusiveOK: Bool?
@@ -65,6 +75,33 @@ final class WebFallbackRemoteControl: RemotePlaybackHandling {
         self.diagnostics = diagnostics
         self.nativeHandoff = nativeHandoff
         self.nowPlaying = nowPlaying
+        observeAudioSession()
+    }
+
+    private func observeAudioSession() {
+        let center = NotificationCenter.default
+        let session = AVAudioSession.sharedInstance()
+        _ = center.addObserver(forName: AVAudioSession.interruptionNotification,
+                               object: session, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.noteActivity() }
+        }
+        _ = center.addObserver(forName: AVAudioSession.routeChangeNotification,
+                               object: session, queue: .main) { [weak self] note in
+            let raw = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) ?? 0
+            // The loop's own session re-assert can post a category change.
+            guard AVAudioSession.RouteChangeReason(rawValue: raw) != .categoryChange else { return }
+            Task { @MainActor in self?.noteActivity() }
+        }
+    }
+
+    /// Something happened: go back to the fast cadence, without waiting out a slow sleep.
+    private func noteActivity() {
+        guard active else { return }
+        fastUntil = .now + Self.fastWindow
+        if sleepingSlow {
+            log("remote-control: refresh every 0.5 s", level: "debug")
+            startRefresh()
+        }
     }
 
     var isActive: Bool { active }
@@ -120,6 +157,8 @@ final class WebFallbackRemoteControl: RemotePlaybackHandling {
             self.pausedVideoKey = ""
             self.lastVideoKey = ""
             self.lastPublishedPlaying = true
+            self.lastObserved = nil
+            self.fastUntil = .now + Self.fastWindow
             self.nowPlaying.attach(.web, self)
             // Build 39: the mixable session cannot receive lock-screen remote commands. Upgrade
             // to the non-mixable exclusive category so Onlyu owns Now Playing for the web video.
@@ -158,14 +197,19 @@ final class WebFallbackRemoteControl: RemotePlaybackHandling {
         remotePaused = false
         pausedVideoKey = ""
         lastPublishedPlaying = true
+        noteActivity()
     }
 
     private func startRefresh() {
         refreshTask?.cancel()
+        sleepingSlow = false
         refreshTask = Task { @MainActor [weak self] in
+            var wasSlow = false
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard let pause = self.map({ $0.nextRefreshPause(wasSlow: &wasSlow) }) else { return }
+                do { try await Task.sleep(for: pause) } catch { return }
                 guard let self, !Task.isCancelled, self.active else { return }
+                self.sleepingSlow = false
                 guard !self.nativeOwnsPlayback else { continue }
                 // Re-assert the exclusive session each tick: WebKit may reset the shared
                 // category/deactivation on backgrounding.
@@ -179,6 +223,16 @@ final class WebFallbackRemoteControl: RemotePlaybackHandling {
                 await self.publishNowPlayingNow()
             }
         }
+    }
+
+    private func nextRefreshPause(wasSlow: inout Bool) -> Duration {
+        let slow = ContinuousClock.now >= fastUntil
+        if slow != wasSlow {
+            wasSlow = slow
+            log("remote-control: refresh every \(slow ? "2" : "0.5") s", level: "debug")
+        }
+        sleepingSlow = slow
+        return slow ? Self.slowInterval : Self.fastInterval
     }
 
     /// The native handoff owns lock-screen commands while it is actually handling playback.
@@ -237,6 +291,9 @@ final class WebFallbackRemoteControl: RemotePlaybackHandling {
         lastVideoKey = snap.videoKey
         let playing = snap.playing && !remotePaused
         lastPublishedPlaying = playing
+        let observed = "\(playing ? 1 : 0)|\(snap.videoKey)"
+        if let lastObserved, lastObserved != observed { noteActivity() }
+        lastObserved = observed
         let entry = NowPlayingEntry(videoId: snap.videoKey, title: snap.title, artist: snap.artist,
                                     duration: snap.duration, elapsed: snap.elapsed,
                                     rate: playing ? snap.rate : 0, defaultRate: snap.rate)
@@ -298,6 +355,7 @@ final class WebFallbackRemoteControl: RemotePlaybackHandling {
         remotePaused = !playing
         pausedVideoKey = playing ? "" : lastVideoKey
         lastPublishedPlaying = playing
+        noteActivity()
         commandGeneration += 1
         let generation = commandGeneration
         let label = label ?? (playing ? "play" : "pause")
@@ -342,6 +400,7 @@ final class WebFallbackRemoteControl: RemotePlaybackHandling {
             return
         }
         let t = position.isFinite ? max(0, position) : 0
+        noteActivity()
         let js = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.remoteSeek && window.__onlyuBg.remoteSeek(\(t)));}catch(e){return false;}})()"
         evaluateRemote(js, label: "seek(\(String(format: "%.1f", t)))")
     }
