@@ -651,3 +651,16 @@ Diagnostics shows `page-idle: idle` / `awake` as screens change, and `no gap lea
 | 36.6 | Take a phone call, then end it | Playback and controls come back |
 
 Copy Diagnostics before closing the app. Expect `remote-control: refresh every 2 s` after 30 quiet seconds and `every 0.5 s` after a command or interruption. A line that never appears, or `0.5 s` repeating with nothing happening, means the slowdown is not working.
+
+## 37. First video after launch opens complete (build 62)
+
+A watch page where only the player started is reloaded once behind the loading screen. The stall is intermittent: the script harness proves the detection, only phone use proves the recovery.
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 37.1 | Force-quit, open, tap a video at once. Repeat 10 times, tapping 0 to 5 s after launch | Loading screen stays until the full page shows; controls work on the first tap |
+| 37.2 | Wait 5 s after launch, then open a video | As fast as before (`route via retained watch page`) |
+| 37.3 | Open a resume link (`&t=`) | Starts at that time, with sound |
+| 37.4 | Queue advance, miniplayer, lock and unlock | Unchanged |
+
+If a stall happens, Diagnostics shows `boot stalled: …`, `page boot stalled; reloading`, a second `document load`, then `ready …`. Copy that log before closing the app: it is the evidence for the underlying cause.

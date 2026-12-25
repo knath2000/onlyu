@@ -13,12 +13,13 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.0';
+  var VERSION = '0.3.0';
   var SCRIPT = 'watch-lifecycle';
   var VIDEO_ID_RE = /^[A-Za-z0-9_-]{6,20}$/;
   var HARD_FALLBACK_MS = 2600;
   var AUTOPLAY_WINDOW_MS = 4500;
   var READY_TIMEOUT_MS = 9000;
+  var BOOT_STALL_MS = 3000;
 
   function post(payload) {
     try {
@@ -135,6 +136,35 @@
     } catch (e) { return false; }
   }
 
+  // YouTube builds the player from its own script and everything else (title, buttons, touch
+  // controls) from a separate app script. A player alone does not mean the app part started.
+  function appBooted() {
+    if (routerReady || watchChromePresent()) { return true; }
+    try {
+      var controls = document.querySelector('#player-control-container');
+      return !!(controls && controls.children && controls.children.length > 0);
+    } catch (e) { return false; }
+  }
+
+  // No URLs: this goes into the copyable diagnostics log.
+  function bootReport() {
+    var appScript = 'unknown';
+    try {
+      var entries = performance.getEntriesByType('resource');
+      appScript = 'not-downloaded';
+      for (var i = 0; i < entries.length; i++) {
+        if (/\/ytmweb\/_\/js\//.test(String(entries[i].name))) { appScript = 'downloaded'; break; }
+      }
+    } catch (e) { /* no Performance entries */ }
+    var appChildren = -1;
+    try {
+      var app = document.querySelector('ytm-app');
+      if (app) { appChildren = app.children.length; }
+    } catch (e) { /* ignore */ }
+    return 'readyState=' + document.readyState + ' routerReady=' + routerReady +
+      ' ytm-app=' + appChildren + ' appScript=' + appScript;
+  }
+
   // ===========================================================================
   // Shell readiness + route tracking
   // ===========================================================================
@@ -200,6 +230,7 @@
     if (p.playTimer) { clearTimeout(p.playTimer); p.playTimer = null; }
     if (p.timeoutTimer) { clearTimeout(p.timeoutTimer); p.timeoutTimer = null; }
     if (p.fallbackTimer) { clearTimeout(p.fallbackTimer); p.fallbackTimer = null; }
+    if (p.bootTimer) { clearTimeout(p.bootTimer); p.bootTimer = null; }
   }
 
   function clearPending() {
@@ -300,9 +331,10 @@
     var player = getPlayer();
     var video = getVideo();
 
-    // UI stage: player + video + the watch chrome, with a time fallback for markup changes.
-    // The native shell also has its own cap, so a selector miss can never hold the cover.
-    if (!p.uiSent && player && video && (watchChromePresent() || elapsed > 1200)) {
+    // UI stage: player + video + the watch chrome, with a time fallback for markup changes
+    // once the app part is up. The native shell also has its own cap, so a selector miss can
+    // never hold the cover.
+    if (!p.uiSent && player && video && (watchChromePresent() || (elapsed > 1200 && appBooted()))) {
       if (stageOnce(p, 'uiSent', 'ui')) {
         // If playback is already running when the DOM becomes ready, record it now.
         if (!video.paused && !video.ended && Number(video.readyState || 0) >= 2) {
@@ -357,6 +389,15 @@
       frameSent: false
     };
     pending = p;
+
+    // Full loads only: a retained page has already booted. Native reloads it once.
+    if (attachOnly) {
+      p.bootTimer = setTimeout(function () {
+        if (p !== pending || p.cancelled || appBooted()) { return; }
+        log('warn', 'boot stalled: ' + bootReport());
+        stage(p, 'boot-stalled');
+      }, BOOT_STALL_MS);
+    }
 
     if (!document.body) {
       try { location.href = '/watch?v=' + encodeURIComponent(id); } catch (e) {}

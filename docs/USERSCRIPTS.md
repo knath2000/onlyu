@@ -993,7 +993,7 @@ its own on m.youtube.com). Version `0.1.0`.
 
 ## 8c. `watch-lifecycle.js` — injected at document end, top YouTube frame only
 
-Retained watch-document lifecycle (v0.1.0). Passive on browse/off-host/sub-frames (marker only).
+Retained watch-document lifecycle (v0.3.0). Passive on browse/off-host/sub-frames (marker only).
 On the watch role it:
 
 - Reports `{ type: "watchShell", state: "ready", reason, href }` when YouTube's router is usable
@@ -1012,11 +1012,17 @@ On the watch role it:
   `play` event on the main video is immediately paused while suspended. `navigate`/`attach`
   clear the suspended state.
 - For a token-bearing request, polls at 110 ms across stale route/player-data reads (until a
-  9 s timeout) and posts `watchStage`: `route`, `ui` (player + video + watch chrome, or 1.2 s
-  fallback), `playing` (main video actually playing), `frame` (first
+  9 s timeout) and posts `watchStage`: `route`, `ui` (player + video + watch chrome, or after
+  1.2 s if the page's app part is up), `playing` (main video actually playing), `frame` (first
   `requestVideoFrameCallback`, or an 80 ms fallback), `failed` on timeout. Autoplay makes at
   most 8 `playVideo()` nudges inside a 4.5 s window and stops once playback starts or the video
   has advanced past 0.5 s; a later user pause is never overridden.
+- **Half-built page.** YouTube starts the player from one script and the rest of the page from
+  a separate app script, and the second can stall. The app counts as up once YouTube's router has
+  fired, the watch chrome is in the DOM, or `#player-control-container` has a child. A full load
+  (`attach` only) still without it after 3 s posts stage `boot-stalled` once and logs
+  `boot stalled: readyState=… routerReady=… ytm-app=<children> appScript=…` (no URLs). Native
+  then reloads once behind the cover (ARCHITECTURE.md, watch open coordinator).
 - With `window.__onlyuWatchPerf` (`ONLYU_WATCH_PERF=1` at launch), logs
   `watch-lifecycle perf <event> …` timestamps to Diagnostics, including `perf router-ready`.
 - Harness: `node scripts/tests/watch-lifecycle.test.mjs Onlyu/Scripts/watch-lifecycle.js`.

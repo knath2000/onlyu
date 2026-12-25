@@ -26,7 +26,7 @@ final class DiagnosticsStore: ObservableObject {
     }
 
     static let expectedScripts = ScriptLoader.modules.map(\.name)
-    private static let maxLogs = 120
+    private static let maxLogs = 300
 
     @Published private(set) var scripts: [String: ScriptState] = [:]
     @Published private(set) var logs: [LogEntry] = []
@@ -196,7 +196,7 @@ final class DiagnosticsStore: ObservableObject {
         }
         lines.append("")
         lines.append("Recent logs:")
-        for entry in logs.suffix(60) {
+        for entry in logs {
             lines.append("  \(Self.timestampFormatter.string(from: entry.date)) [\(entry.script)] \(entry.level): \(entry.message)")
         }
         return lines.joined(separator: "\n")

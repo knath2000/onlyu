@@ -20,6 +20,7 @@ function makePage({ role = 'watch', pathname = '/', search = '', hostname = 'm.y
     video: null,
     dataId: '',
     chrome: false,
+    controls: false,
   };
   let frameCallback = null;
 
@@ -70,6 +71,8 @@ function makePage({ role = 'watch', pathname = '/', search = '', hostname = 'm.y
       return [];
     },
     querySelector(selector) {
+      if (selector === '#player-control-container') return { children: { length: state.controls ? 1 : 0 } };
+      if (selector === 'ytm-app') return { children: { length: 0 } };
       if (!state.chrome) return null;
       if (/ytm-watch|ytd-watch-flexy/.test(selector)) return {};
       if (/slim-video-metadata|video-title| h1|#title/.test(selector)) return {};
@@ -353,5 +356,67 @@ function makePage({ role = 'watch', pathname = '/', search = '', hostname = 'm.y
   page.win.__onlyuWatch.attach('NEWVIDEO789', 't3', true);
   assert.deepEqual(calls, ['open', 'begin t2', 'open']);
 }
+
+// 11-14 cover a full load where only the player part of the page started. They share nothing,
+// so they wait out their timers together.
+function loadedPage(id) {
+  const page = makePage({ pathname: '/watch', search: '?v=' + id });
+  page.state.player = page.player;
+  page.state.video = page.video;
+  page.state.dataId = id;
+  page.video.paused = false;
+  return page;
+}
+const stalls = (page, token) => page.stages(token).filter((s) => s === 'boot-stalled').length;
+
+await Promise.all([
+  // 11. Player playing but no app: the time fallback must not reveal; one stall report.
+  (async () => {
+    const page = loadedPage('STALLED1234');
+    page.win.__onlyuWatch.attach('STALLED1234', 'tok-stall');
+    await sleep(1600);
+    assert.equal(page.stage('ui', 'tok-stall'), undefined, 'half-built page is not reported ready');
+    assert.equal(stalls(page, 'tok-stall'), 0, 'not stalled yet');
+    await sleep(1800);
+    assert.equal(stalls(page, 'tok-stall'), 1, 'stall reported at about 3 s');
+    await sleep(500);
+    assert.equal(stalls(page, 'tok-stall'), 1, 'stall reported once');
+    assert.equal(page.stage('ui', 'tok-stall'), undefined);
+    const warning = page.messages.find((m) => m.type === 'log' && m.level === 'warn' && /boot stalled/.test(m.message));
+    assert.ok(warning, 'stall is logged');
+    assert.match(warning.message, /readyState=complete routerReady=false ytm-app=0 appScript=/);
+    assert.doesNotMatch(warning.message, /https?:|STALLED1234/, 'no URLs or ids');
+  })(),
+  // 12. The app part arrives late but before 3 s (here: only its player controls).
+  (async () => {
+    const page = loadedPage('LATEAPP1234');
+    page.win.__onlyuWatch.attach('LATEAPP1234', 'tok-late');
+    await sleep(1600);
+    assert.equal(page.stage('ui', 'tok-late'), undefined);
+    page.state.controls = true;
+    await sleep(1800);
+    assert.ok(page.stage('ui', 'tok-late'), 'ui once the app is there');
+    assert.equal(stalls(page, 'tok-late'), 0, 'no stall');
+  })(),
+  // 13. Changed title markup, but the router is up: the time fallback still reveals.
+  (async () => {
+    const page = loadedPage('MARKUP12345');
+    page.doc.fire('yt-navigate-finish');
+    page.win.__onlyuWatch.attach('MARKUP12345', 'tok-markup');
+    await sleep(1500);
+    assert.ok(page.stage('ui', 'tok-markup'), 'ui through the fallback');
+    await sleep(1900);
+    assert.equal(stalls(page, 'tok-markup'), 0);
+  })(),
+  // 14. A retained-page navigation is never reported as a stalled load.
+  (async () => {
+    const page = loadedPage('RETAINED123');
+    page.win.__onlyuWatch.navigate('NEXTVIDEO34', 'tok-retained');
+    page.doc.setRoute('/watch', '?v=NEXTVIDEO34');
+    page.state.dataId = 'NEXTVIDEO34';
+    await sleep(3400);
+    assert.equal(stalls(page, 'tok-retained'), 0);
+  })(),
+]);
 
 console.log('watch-lifecycle.js harness: all checks passed');

@@ -244,6 +244,10 @@ final class BrowserController: NSObject {
         var playingAt: Date?
         var frameAt: Date?
         var didReveal = false
+        /// The document load was repeated because YouTube's app part never started.
+        var bootRetried = false
+        /// Reveal checks scheduled for an earlier load are ignored.
+        var loadAttempt = 0
 
         init(token: String, videoId: String, url: URL, source: String, covered: Bool, keepsCard: Bool) {
             self.token = token
@@ -718,6 +722,7 @@ final class BrowserController: NSObject {
             }
             onUserOpen?(QueueVideo(videoId: videoId, title: title, thumbnailURL: thumbnailURL.flatMap { URL(string: $0) }))
         }
+        let prewarmAtOpen = prewarmState.diagnosticsText
         handlePrewarmUserOpen()
         if !keepsView { cardRequestSerial += 1 }
         // The queue and the lock screen change video without leaving the current view.
@@ -731,7 +736,7 @@ final class BrowserController: NSObject {
         }
         let wv = ensureWatchWebView()
         currentWatchVideoId = videoId
-        diagnostics.appendLog(script: "watch", level: "info", message: "open \(videoId) (\(source))")
+        diagnostics.appendLog(script: "watch", level: "info", message: "open \(videoId) (\(source); prewarm=\(prewarmAtOpen))")
         // Home previews must not keep playing under the watch view: stop them BEFORE the watch
         // page starts loading, including videos inside shadow roots / preview custom elements,
         // and re-check briefly in case YouTube resumes or re-creates a preview.
@@ -1084,8 +1089,10 @@ final class BrowserController: NSObject {
     }
 
     private func scheduleWatchRevealCheck(token: String, after delay: TimeInterval, force: Bool = false) {
+        let attempt = pendingWatch?.loadAttempt
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, let request = self.pendingWatch, request.token == token, !request.didReveal else { return }
+            guard let self, let request = self.pendingWatch, request.token == token,
+                  request.loadAttempt == attempt, !request.didReveal else { return }
             self.maybeRevealWatch(force: force)
         }
     }
@@ -1140,8 +1147,12 @@ final class BrowserController: NSObject {
 
     private func handleWatchStage(token: String, videoId: String?, stage: String) {
         guard let request = pendingWatch, request.token == token else { return }
+        // Until the retry commits, stages still come from the document being replaced.
+        if request.bootRetried, watchHardLoadPendingCommit { return }
         let now = Date()
         switch stage {
+        case "boot-stalled":
+            retryStalledLoad(request)
         case "route":
             if request.routeAt == nil { request.routeAt = now }
         case "ui":
@@ -1177,6 +1188,22 @@ final class BrowserController: NSObject {
         default:
             break
         }
+    }
+
+    /// The player started but the rest of YouTube's page did not: load the same URL once more
+    /// behind the cover. An uncovered queue advance is left alone, since a reload could cut
+    /// background audio. If the retry stalls too, the cap reveals the page.
+    private func retryStalledLoad(_ request: PendingWatchRequest) {
+        guard request.covered, request.hardLoaded, !request.bootRetried, let wv = watchWebView else { return }
+        request.bootRetried = true
+        request.loadAttempt += 1
+        request.routeAt = nil
+        request.uiAt = nil
+        request.playingAt = nil
+        request.frameAt = nil
+        diagnostics.appendLog(script: "watch", level: "warn", message: "page boot stalled; reloading \(request.videoId)")
+        hardLoadWatch(request, wv: wv)
+        scheduleWatchRevealCheck(token: request.token, after: 6.0, force: true)
     }
 
     private func handleWatchShell(state: String, reason: String?, href: String?) {
@@ -1832,7 +1859,10 @@ extension BrowserController: WKNavigationDelegate {
             }
             return
         }
-        guard pendingWatch != nil else { return }
+        guard let request = pendingWatch else { return }
+        // The boot retry cancels the load it replaces; that is not a failure.
+        let nsError = error as NSError
+        if request.bootRetried, nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
         watchHardLoadPendingCommit = false
         watchFallbackNavigationPending = false
         maybeRevealWatch(force: true)
@@ -1859,6 +1889,23 @@ extension BrowserController: WKNavigationDelegate {
         if webView === watchWebView {
             handleWatchNavigationFailure(navigation: navigation, error: error)
         }
+    }
+
+    /// iOS killed a page's process, which leaves a blank view until it is loaded again.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        let isWatch = webView === watchWebView
+        diagnostics.appendLog(script: "web", level: "warn",
+                              message: "\(isWatch ? "watch" : "browse") page process died; reloading")
+        if isWatch {
+            watchDocumentReady = false
+            watchSpaReady = false
+            // A video still opening is loaded again so its token gets attached to the new page.
+            if let request = pendingWatch {
+                hardLoadWatch(request, wv: webView)
+                return
+            }
+        }
+        webView.reload()
     }
 }
 

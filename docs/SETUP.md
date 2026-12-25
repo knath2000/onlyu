@@ -100,7 +100,7 @@ Three-finger double tap anywhere on the page (added in v0.2.0, Phase 1). It open
 - Scripts: the six expected modules (including `codec-guard`) with their reported version and install count (green) or `not installed` (red)
 - Script stats (once scripts start reporting them in Phase 2+)
 - Current URL and the last `navigation` bridge event
-- Recent logs (last 60 of a 120-entry ring buffer)
+- Recent logs (the sheet shows the last 60; the copy holds all of a 300-entry ring buffer)
 - **Copy diagnostics** — copies a plain-text snapshot; **Reload** — reloads the page
 
 Use it to confirm script injection worked before reaching for Web Inspector.
