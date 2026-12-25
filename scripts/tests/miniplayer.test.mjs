@@ -193,6 +193,8 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
   const docListeners = {};
   const winListeners = {};
   const longTimers = [];
+  const observerCallbacks = [];
+  const holdShort = { on: false };
   let timerId = 0;
   const callListeners = (map, type, event) => { for (const fn of map[type] || []) fn(event || { type }); };
   const documentElement = new FakeElement('html');
@@ -268,13 +270,16 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
     document,
     setTimeout: (fn, delay) => {
       timerId += 1;
-      if (manualLong && delay >= 500) { longTimers.push({ id: timerId, fn }); return timerId; }
+      if ((manualLong && delay >= 500) || (holdShort.on && delay > 0)) { longTimers.push({ id: timerId, fn }); return timerId; }
       try { fn(); } catch (e) { /* ignore */ }
       return timerId;
     },
     clearTimeout(id) { const i = longTimers.findIndex((t) => t.id === id); if (i >= 0) longTimers.splice(i, 1); },
     setInterval: () => 0,
-    MutationObserver: class { observe() {} },
+    MutationObserver: class {
+      constructor(callback) { observerCallbacks.push(callback); }
+      observe() {}
+    },
     addEventListener(type, fn) { (winListeners[type] ||= []).push(fn); },
   };
   win.window = win;
@@ -289,6 +294,8 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
     historyBackLog,
     homeLinkClicks,
     homeLink,
+    holdShort,
+    mutate() { for (const callback of observerCallbacks) callback([]); },
     logs() { return messages.filter((m) => m.type === 'log').map((m) => m.message); },
     fire(type, event) { callListeners(docListeners, type, event); callListeners(winListeners, type, event); },
     fireWindow(type, event) { callListeners(winListeners, type, event); },
@@ -315,7 +322,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
 {
   const page = makePage({ scrollY: 480 });
   const mini = page.run();
-  assert.equal(mini.version, '0.7.7');
+  assert.equal(mini.version, '0.7.9');
   assert.equal(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'miniplayer'), true);
 
   const committed = mini.enter();
@@ -1012,6 +1019,70 @@ function dragPage() {
   page.flushLongTimers();
   fireTap(page, page.video);
   assert.equal(mini.isActive(), false, 'tap expands after the safety timeout');
+}
+
+// --- a burst of mutations restyles the card at once, then once more at the end -----------
+{
+  const page = makePage({ manualLong: true });
+  let now = 2000000;
+  page.win.Date = class extends Date { static now() { return now; } };
+  const mini = page.run();
+  mini.enter();
+  page.flushLongTimers();
+  const root = page.document.documentElement;
+  const pinned = () => root.classList.contains('onlyu-miniplayer');
+  page.holdShort.on = true;
+  now += 1000;
+  root.classList.remove('onlyu-miniplayer');
+  page.mutate();
+  assert.equal(pinned(), true, 'first mutation applies at once');
+  root.classList.remove('onlyu-miniplayer');
+  now += 10;
+  for (let i = 0; i < 5; i++) page.mutate();
+  assert.equal(pinned(), false, 'the rest of the burst waits');
+  assert.equal(page.pendingLongTimers(), 1, 'one trailing run scheduled');
+  now += 100;
+  page.flushLongTimers();
+  assert.equal(pinned(), true, 'trailing run applies the final state');
+
+  // Losing the player closes the card at once, even inside the throttle window.
+  page.mutate();
+  page.playerContainer.parentNode.removeChild(page.playerContainer);
+  page.mutate();
+  assert.equal(mini.isActive(), false, 'lost player closes immediately');
+}
+
+// --- a placed chevron does not ask for the row to be placed again ------------------------
+{
+  const page = makePage({ manualLong: true });
+  let places = 0;
+  const layer = page.document.createElement('div');
+  layer.setAttribute('data-onlyu-top-controls', '1');
+  page.player.appendChild(layer);
+  page.win.__onlyuTopControls = { place() { places += 1; }, hitTest() {} };
+  page.run();
+  assert.ok(places > 0, 'a new chevron is placed');
+  const chevron = find(layer, (el) => el.getAttribute('data-onlyu-miniplayer-chevron') === '1');
+  chevron.setAttribute('data-onlyu-top-x', '3');
+  places = 0;
+  page.go('/watch', '?v=zzz123def45');
+  assert.equal(places, 0, 'a placed chevron is left alone');
+}
+
+// --- no chevron work while the app is away; placed on return; timer rests with the page ----
+{
+  const page = makePage({ manualLong: true });
+  let leaving = true;
+  const registered = [];
+  page.win.__onlyuBg = { isLeaving: () => leaving };
+  page.win.__onlyuPage = { every: (fn, ms) => registered.push(ms) };
+  const mini = page.run();
+  const chevron = () => find(page.document.documentElement, (el) => el.getAttribute('data-onlyu-miniplayer-chevron') === '1');
+  assert.equal(chevron(), null, 'no chevron while leaving');
+  assert.deepEqual(registered, [700]);
+  leaving = false;
+  mini.placeChevron();
+  assert.ok(chevron(), 'chevron placed on return');
 }
 
 console.log('miniplayer.js harness: all checks passed');

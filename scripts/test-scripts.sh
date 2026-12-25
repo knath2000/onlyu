@@ -27,6 +27,7 @@ run() {
   pids+=("$!")
 }
 
+run page-idle node scripts/tests/page-idle.test.mjs Onlyu/Scripts/page-idle.js
 run codec-guard node scripts/tests/codec-guard.test.mjs Onlyu/Scripts/codec-guard.js
 run adblock node scripts/tests/adblock.test.mjs Onlyu/Scripts/adblock.js
 run fullscreen node scripts/tests/fullscreen.test.mjs Onlyu/Scripts/fullscreen.js

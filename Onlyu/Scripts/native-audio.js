@@ -23,7 +23,14 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.8-spike';
+  var VERSION = '0.2.9-spike';
+
+  // Rests while this web view is covered (page-idle.js).
+  function every(fn, ms) {
+    var page = window.__onlyuPage;
+    if (page && typeof page.every === 'function') { page.every(fn, ms); } else { setInterval(fn, ms); }
+  }
+
   var SCRIPT = 'native-audio';
   // Kill switch for isolating audio-session interference: launch with
   // ONLYU_DISABLE_NATIVE_AUDIO=1 (native injects window.__onlyuDisableNativeAudio).
@@ -592,7 +599,7 @@
     }
   }
 
-  var syncTimer = setInterval(syncTick, 250);
+  every(syncTick, 250);
 
   // ===========================================================================
   // Early-unmute guard

@@ -127,5 +127,54 @@ const installedCount = messages.filter((m) => m.type === 'scriptInstalled').leng
 vm.runInThisContext(code, { filename: 'adblock.js' });
 assert.equal(messages.filter((m) => m.type === 'scriptInstalled').length, installedCount);
 
+// 10. The one-pass prune matches the old probe-every-key walk exactly.
+assert.equal(window.__onlyuAds.version, '0.2.1');
+{
+  const PLAYER = ['adPlacements', 'playerAds', 'adSlots', 'adBreakHeartbeatParams'];
+  const FEED = ['adSlotRenderer', 'promotedSparklesWebRenderer', 'promotedSparklesTextSearchRenderer',
+    'promotedVideoRenderer', 'compactPromotedVideoRenderer', 'displayAdRenderer', 'companionAdRenderer',
+    'carouselAdRenderer', 'brandVideoSingletonRenderer', 'brandVideoShelfRenderer', 'statementBannerRenderer',
+    'feedAdViewModel', 'searchPyvRenderer'];
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const referencePrune = (root) => {
+    'use strict';
+    let removed = 0;
+    const stack = [root];
+    const drop = (o, k) => { if (has(o, k)) { try { delete o[k]; removed += 1; } catch (e) {} } };
+    while (stack.length) {
+      const node = stack.pop();
+      if (!node || typeof node !== 'object') continue;
+      if (Array.isArray(node)) { for (const item of node) stack.push(item); continue; }
+      for (const k of PLAYER) drop(node, k);
+      const renderers = node.auxiliaryUi && node.auxiliaryUi.messageRenderers;
+      if (renderers) drop(renderers, 'upsellDialogRenderer');
+      for (const k of FEED) drop(node, k);
+      for (const k in node) if (has(node, k)) stack.push(node[k]);
+    }
+    return removed;
+  };
+  const everyKey = Object.fromEntries([...PLAYER, ...FEED].map((k, i) => [k, { index: i }]));
+  const fixtures = {
+    player: { playerAds: [1], videoDetails: { videoId: 'v' }, adSlots: [] },
+    feed: { contents: [{ ...everyKey, videoRenderer: { videoId: 'keep' } }, [null, 0, '', { adSlotRenderer: 1 }]] },
+    upsell: { a: { auxiliaryUi: { messageRenderers: { upsellDialogRenderer: {}, other: { adSlots: 1 } } } } },
+    ssai: { streamingData: { serverStitchedAd: true, formats: [1] }, adPlacements: [] },
+  };
+  const compare = (label, build) => {
+    const expected = build();
+    const actual = build();
+    const removed = referencePrune(expected);
+    const blocked = window.__onlyuAds.blocked;
+    window.ytInitialData = actual;
+    assert.deepEqual(window.ytInitialData, expected, label + ': same output');
+    assert.equal(window.__onlyuAds.blocked - blocked, removed, label + ': same count');
+  };
+  for (const [label, fixture] of Object.entries(fixtures)) compare(label, () => structuredClone(fixture));
+  compare('frozen', () => ({
+    frozen: Object.freeze({ adSlots: { adSlotRenderer: 1, keep: 2 }, keep: { playerAds: 1 } }),
+    open: { adSlots: 1 },
+  }));
+}
+
 console.log('adblock.js harness: all checks passed');
 console.log('final stats:', JSON.stringify(last));

@@ -76,7 +76,7 @@ globalThis.fetch = async (url) => {
 vm.runInThisContext(code, { filename: 'native-audio.js' });
 
 // --- Install / passive? --------------------------------------------------------
-assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'native-audio' && m.version === '0.2.8-spike'), 'scriptInstalled posted');
+assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'native-audio' && m.version === '0.2.9-spike'), 'scriptInstalled posted');
 assert.ok(hasLog('fetch hook installed'), 'fetch hook installed');
 const api = window.__onlyuNativeAudio;
 assert.ok(api && api.spike === true, '__onlyuNativeAudio exposed');
@@ -445,6 +445,23 @@ assert.ok(hasLog('enter foreground with unreturned yield'), 'foreground rollback
   vm.runInNewContext(code, ctx);
   assert.equal(posts.filter((p) => p.type === 'nativeAudio').length, 0, 'no nativeAudio posts when disabled');
   assert.equal(ctx.__onlyuNativeAudio.active(), false, 'passive api when disabled');
+}
+
+// The sync tick registers with page-idle.js when it is there.
+{
+  const registered = [];
+  const ctx = { console };
+  ctx.window = ctx;
+  ctx.top = ctx;
+  ctx.location = { hostname: 'm.youtube.com', pathname: '/watch', href: 'https://m.youtube.com/watch?v=VIDEO5' };
+  ctx.__onlyuRole = 'watch';
+  ctx.__onlyuPage = { every: (fn, ms) => registered.push(ms) };
+  ctx.document = { addEventListener() {}, querySelector: () => null, querySelectorAll: () => [], documentElement: null };
+  ctx.setInterval = () => { throw new Error('setInterval used although page-idle is present'); };
+  ctx.setTimeout = () => 0;
+  ctx.addEventListener = () => {};
+  vm.runInNewContext(code, ctx);
+  assert.deepEqual(registered, [250]);
 }
 
 console.log('native-audio spike harness: all assertions passed');

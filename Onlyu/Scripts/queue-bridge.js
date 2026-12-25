@@ -18,7 +18,14 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.0';
+  var VERSION = '0.4.1';
+
+  // Rests while this web view is covered (page-idle.js).
+  function every(fn, ms) {
+    var page = window.__onlyuPage;
+    if (page && typeof page.every === 'function') { page.every(fn, ms); } else { setInterval(fn, ms); }
+  }
+
   var SCRIPT = 'queue-bridge';
 
   function post(payload) {
@@ -976,5 +983,5 @@
     }
   } catch (e3) { /* ignore */ }
 
-  setInterval(sweep, SWEEP_INTERVAL_MS);
+  every(sweep, SWEEP_INTERVAL_MS);
 })();

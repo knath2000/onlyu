@@ -159,7 +159,14 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.7.7';
+  var VERSION = '0.7.9';
+
+  // Rests while this web view is covered (page-idle.js).
+  function every(fn, ms) {
+    var page = window.__onlyuPage;
+    if (page && typeof page.every === 'function') { page.every(fn, ms); } else { setInterval(fn, ms); }
+  }
+
   var SCRIPT = 'miniplayer';
 
   function post(payload) {
@@ -730,6 +737,13 @@
     }
   }
 
+  function appLeaving() {
+    try {
+      var bg = window.__onlyuBg;
+      return !!(bg && typeof bg.isLeaving === 'function' && bg.isLeaving());
+    } catch (e) { return false; }
+  }
+
   function ensureChevron() {
     if (state.active) {
       removeChevron();
@@ -739,6 +753,7 @@
       removeChevron();
       return;
     }
+    if (appLeaving()) { return; }
     var player = getMainPlayer();
     if (!player) { return; }
     ensureStyle();
@@ -749,16 +764,21 @@
       // Onlyu's top-controls portal (fullscreen.js): autoplay / CC / settings are moved into
       // it and the chevron is one of its children, positioned over the top-left of the
       // video by fullscreen.js. Append it once, then nudge the portal to place it.
+      var needsPlacing = false;
       if (!button) {
         button = createChevron(false);
         button.className = 'onlyu-miniplayer-chevron';
         try { layer.appendChild(button); } catch (e) {}
+        needsPlacing = true;
       } else if (button.parentNode !== layer) {
         try { layer.appendChild(button); button.className = 'onlyu-miniplayer-chevron'; } catch (e) {}
+        needsPlacing = true;
       }
       reportChevron(button, 'portal');
+      // fullscreen.js tags each control it places; a placed chevron needs no nudge.
+      if (!button.getAttribute('data-onlyu-top-x')) { needsPlacing = true; }
       var top = window.__onlyuTopControls;
-      if (top && typeof top.place === 'function') {
+      if (needsPlacing && top && typeof top.place === 'function') {
         try { top.place(); } catch (e) {}
         schedule(function () { try { top.place(); } catch (e) {} }, 80);
       }
@@ -1999,6 +2019,28 @@
 
   var lastChevronPass = 0;
 
+  // YouTube mutates the page far faster than the card needs restyling: apply at once, then at
+  // most every 100 ms, with a trailing run so the final state is always applied.
+  var CARD_APPLY_MS = 100;
+  var lastCardApplyAt = 0;
+  var cardApplyPending = false;
+
+  function applyCardThrottled() {
+    if (cardApplyPending) { return; }
+    var wait = CARD_APPLY_MS - (Date.now() - lastCardApplyAt);
+    if (wait <= 0) {
+      lastCardApplyAt = Date.now();
+      applyCard();
+      return;
+    }
+    cardApplyPending = true;
+    schedule(function () {
+      cardApplyPending = false;
+      lastCardApplyAt = Date.now();
+      applyCard();
+    }, wait);
+  }
+
   function installObservers() {
     var onNavigateFinish = function () { checkNavigation(); ensureChevron(); };
     var onNavigateStart = function () {
@@ -2022,12 +2064,7 @@
         schedule(ensureChevron, 200);
       }, true);
     } catch (e) { /* ignore */ }
-    // Track where the user is on browse pages so minimizing can return there with its scroll.
     try {
-      window.addEventListener('scroll', function () {
-        if (onWatchPage() || restoreScroll) { return; }
-        browseMemo = { href: currentSearch(), scrollY: window.scrollY || 0 };
-      }, { passive: true });
       window.addEventListener('touchstart', clearScrollRestore, { passive: true, capture: true });
       window.addEventListener('wheel', clearScrollRestore, { passive: true, capture: true });
     } catch (e) { /* ignore */ }
@@ -2038,7 +2075,7 @@
             exit({ action: 'lost' });
             return;
           }
-          applyCard();
+          applyCardThrottled();
           return;
         }
         // Watch pages: put the chevron back after YouTube re-renders the player (new video,
@@ -2052,7 +2089,7 @@
     } catch (e) { /* ignore */ }
     // A slow sweep catches layout writes (inline styles, class changes) the observer misses.
     try {
-      setInterval(function () {
+      every(function () {
         // Route tracking runs on every tick, active or not, so lastWatchHref / watchDepth /
         // browseMemo are up to date before the user minimizes.
         checkNavigation();
@@ -2077,6 +2114,7 @@
     expand: expand,
     isActive: isActive,
     setDragging: setDragging,
+    placeChevron: ensureChevron,
     // Diagnostics helpers.
     state: function () {
       return {

@@ -470,11 +470,11 @@ vm.runInThisContext(code, { filename: 'queue-bridge.js' });
 assert.ok(sweepFn, 'sweep interval registered');
 
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'queue-bridge' && m.version === '0.4.0'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'queue-bridge' && m.version === '0.4.1'),
   'scriptInstalled posted with version 0.4.0'
 );
 const api = window.__onlyuQueue;
-assert.equal(api.version, '0.4.0', 'API version');
+assert.equal(api.version, '0.4.1', 'API version');
 for (const fn of ['probe', 'getState']) {
   assert.equal(typeof api[fn], 'function', `window.__onlyuQueue.${fn} available`);
 }

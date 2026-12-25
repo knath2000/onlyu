@@ -15,6 +15,8 @@ struct ScriptLoader {
     /// so they can patch the page's `fetch`, `JSON`, and `ytInitialPlayerResponse`.
     /// `native-video` is a dormant Phase 0 spike: only injected with ONLYU_NATIVE_VIDEO_SPIKE=1.
     static let baseModules: [Module] = [
+        // First: later scripts register their repeating timers with it (`window.__onlyuPage`).
+        Module(name: "page-idle", injectionTime: .atDocumentStart, forMainFrameOnly: true),
         // Must run before YouTube's player scripts probe codec support.
         Module(name: "codec-guard", injectionTime: .atDocumentStart, forMainFrameOnly: false),
         Module(name: "adblock", injectionTime: .atDocumentStart, forMainFrameOnly: false),

@@ -109,7 +109,7 @@ function makeTab(cls, label, selected, loc) {
 }
 
 let tabs = [];
-function makePage({ role = 'browse', hostname = 'm.youtube.com', pathname = '/', withBar = true } = {}) {
+function makePage({ role = 'browse', hostname = 'm.youtube.com', pathname = '/', withBar = true, pageIdle } = {}) {
   const messages = [];
   const location = { hostname, pathname, search: '', href: 'https://' + hostname + pathname };
   tabs = [];
@@ -165,6 +165,10 @@ function makePage({ role = 'browse', hostname = 'm.youtube.com', pathname = '/',
   };
   win.top = win;
   win.window = win;
+  if (pageIdle) {
+    win.__onlyuPage = pageIdle;
+    win.setInterval = () => { throw new Error('setInterval used although page-idle is present'); };
+  }
   vm.runInNewContext(code, win, { filename: 'tab-bar.js' });
   return {
     win, messages, document, location, bar, tabs, items,
@@ -182,8 +186,8 @@ function makePage({ role = 'browse', hostname = 'm.youtube.com', pathname = '/',
   const initial = page.states().at(-1);
   assert.equal(initial.active, 'home');
   assert.equal(initial.avatarURL, 'https://yt3.ggpht.com/avatar=s88');
-  assert.ok(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'tab-bar' && m.version === '0.1.0'));
-  assert.ok(page.win.__onlyuTabs && page.win.__onlyuTabs.version === '0.1.0');
+  assert.ok(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'tab-bar' && m.version === '0.1.1'));
+  assert.ok(page.win.__onlyuTabs && page.win.__onlyuTabs.version === '0.1.1');
   assert.equal(page.win.__onlyuTabs.role, 'browse');
 }
 
@@ -225,6 +229,14 @@ function makePage({ role = 'browse', hostname = 'm.youtube.com', pathname = '/',
   const page = makePage({ hostname: 'accounts.google.com', withBar: false });
   assert.equal(page.win.__onlyuTabs, undefined);
   assert.ok(page.messages.some((m) => m.type === 'scriptInstalled'));
+}
+
+// 6. The reconcile tick registers with page-idle.js when it is there
+{
+  const registered = [];
+  const page = makePage({ pageIdle: { every: (fn, ms) => registered.push(ms) } });
+  assert.deepEqual(registered, [500]);
+  assert.ok(!page.logs().some((m) => /setup failed/.test(m)));
 }
 
 console.log('tab-bar.js harness: all checks passed');

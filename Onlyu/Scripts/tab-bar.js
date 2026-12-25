@@ -11,7 +11,14 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.1.0';
+  var VERSION = '0.1.1';
+
+  // Rests while this web view is covered (page-idle.js).
+  function every(fn, ms) {
+    var page = window.__onlyuPage;
+    if (page && typeof page.every === 'function') { page.every(fn, ms); } else { setInterval(fn, ms); }
+  }
+
   var SCRIPT = 'tab-bar';
   var STYLE_ID = 'onlyu-tabbar-style';
 
@@ -251,7 +258,6 @@
     postState(!!force);
   }
 
-  var timer = null;
   function scheduleReconcile(force) {
     setTimeout(function () { try { reconcile(force); } catch (e) {} }, 120);
   }
@@ -259,7 +265,7 @@
   try {
     ensureStyle();
     reconcile(true);
-    timer = setInterval(function () {
+    every(function () {
       try {
         // A bit faster after navigations, otherwise 1 s is cheap: only two selectors.
         if (Date.now() - lastReconcileAt >= 1000) { reconcile(false); }

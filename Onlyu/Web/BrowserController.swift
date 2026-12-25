@@ -202,6 +202,7 @@ final class BrowserController: NSObject {
             guard watchPresentation != oldValue else { return }
             if watchPresentation != .miniplayer { endCardDrag() }
             cardPan?.isEnabled = watchPresentation == .miniplayer
+            updatePageIdle()
         }
     }
 
@@ -433,6 +434,17 @@ final class BrowserController: NSObject {
     var activePlaybackWebView: WKWebView {
         guard watchPresentation != .hidden, let watchWebView else { return webView }
         return watchWebView
+    }
+
+    /// Rests the repeating script timers of a web view nobody can see (page-idle.js): Home
+    /// under a fullscreen video, and the video page while no video is shown.
+    private func updatePageIdle() {
+        setPageIdle(webView, watchPresentation == .fullscreen)
+        if let watchWebView { setPageIdle(watchWebView, watchPresentation == .hidden) }
+    }
+
+    private func setPageIdle(_ target: WKWebView, _ idle: Bool) {
+        target.evaluateJavaScript("(function(){try{if(window.__onlyuPage)window.__onlyuPage.setIdle(\(idle));}catch(e){}})()", completionHandler: nil)
     }
 
     @objc private func handleMemoryWarning() {
@@ -943,6 +955,7 @@ final class BrowserController: NSObject {
         watchSpaReady = true
         prewarmViewConsumed = false
         stopPrewarmTimersAndMonitor()
+        updatePageIdle()
         diagnostics.appendLog(script: "watch", level: "info", message: "prewarm ready in \(elapsed)ms")
         diagnostics.appendLog(script: "watch", level: "debug", message: "SPA ready (router \(reason ?? "-")) \(href ?? "-")")
     }
@@ -1805,6 +1818,8 @@ extension BrowserController: WKNavigationDelegate {
            let videoId = Self.videoId(from: url) {
             currentWatchVideoId = videoId
         }
+        // A new document always starts awake.
+        updatePageIdle()
     }
 
     private func handleWatchNavigationFailure(navigation: WKNavigation?, error: Error) {

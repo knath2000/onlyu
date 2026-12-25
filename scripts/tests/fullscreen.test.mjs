@@ -456,7 +456,7 @@ const logs = () => messages.filter((m) => m.type === 'log').map((m) => m.message
 
 // --- install -------------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.3.5'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.3.7'),
   'scriptInstalled posted'
 );
 
@@ -1102,6 +1102,8 @@ assert.equal(window.__onlyuFs.isDroppingPiP(), false);
 fire(winListeners, 'webkitendfullscreen', mainVideo);
 await new Promise((resolve) => setTimeout(resolve, 1150));
 
+leaving = false; // back in the app
+
 // --- No PiP button off video pages (§27) ------------------------------------------------
 {
   const sweepPage = () => fire(docListeners, 'yt-page-data-updated', mainVideo);
@@ -1239,6 +1241,90 @@ await new Promise((resolve) => setTimeout(resolve, 1150));
   Object.assign(playerNode, { isFullscreen, setFauxFullscreen });
 
   assert.ok(styleNodes['onlyu-pip-style'].textContent.includes('html.onlyu-controls player-fullscreen-controls { display: none !important; }'), "YouTube's fullscreen panel is hidden");
+}
+
+// --- an unchanged top row is left alone (v0.3.6) -----------------------------------
+{
+  const place = () => window.__onlyuTopControls.place();
+  const mutate = (records) => { for (const callback of mutationCallbacks) callback(records); };
+  mainVideo._mode = 'inline';
+  location.pathname = '/watch';
+  for (const b of [autoplayToggle, ccButton, settingsButton]) if (b.parentNode !== portalNode()) container.appendChild(b);
+  fire(docListeners, 'yt-navigate-finish', mainVideo);
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  place();
+  place();
+  assert.equal(portalNode().children.filter((n) => n.getAttribute('data-onlyu-top-kind')).length, 4, 'precondition: full row');
+
+  let writes = 0;
+  let hitTests = 0;
+  const count = () => {
+    for (const node of portalNode().children) {
+      if (node.style.counted) continue;
+      node.style.counted = true;
+      const set = node.style.setProperty;
+      node.style.setProperty = function (...args) { writes += 1; return set.apply(this, args); };
+    }
+  };
+  count();
+  const fromPoint = document.elementFromPoint;
+  document.elementFromPoint = (x, y) => { hitTests += 1; return fromPoint(x, y); };
+  const reset = () => { writes = 0; hitTests = 0; };
+
+  place();
+  fire(docListeners, 'yt-page-data-updated', mainVideo);
+  assert.equal(writes, 0, 'unchanged page: no style writes');
+  assert.equal(hitTests, 0, 'unchanged page: no hit test');
+
+  mutate([{ addedNodes: [{ nodeType: 3 }], removedNodes: [{ nodeType: 3 }] }]);
+  place();
+  assert.equal(writes, 0, 'a text-only update does not place again');
+
+  mutate([{ addedNodes: [{ nodeType: 1 }], removedNodes: [] }]);
+  place();
+  assert.ok(writes > 0, 'an added element gets a full pass');
+  assert.equal(hitTests, 0, 'no hit test when nothing moved');
+
+  reset();
+  ccButton.setAttribute('style', 'left: 0');
+  place();
+  assert.ok(writes > 0, 'a restyled control is placed again');
+
+  reset();
+  fire(winListeners, 'resize', window);
+  assert.ok(writes > 0, 'resize always does a full pass');
+
+  reset();
+  const width = playerNode.rect.width;
+  playerNode.rect.width = width + 100;
+  place();
+  assert.ok(writes > 0 && hitTests > 0, 'a new player size is placed and hit tested');
+  playerNode.rect.width = width;
+
+  reset();
+  // YouTube re-renders one button. A pass too soon to rescan must not forget it.
+  container.appendChild(settingsButton);
+  place();
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  place();
+  assert.equal(settingsButton.parentNode, portalNode(), 'a re-rendered button is placed again');
+
+  document.elementFromPoint = fromPoint;
+
+  // Nobody can see the row while the app is away: nothing is placed until it returns.
+  window.__onlyuBg = { isLeaving: () => true };
+  container.appendChild(settingsButton);
+  reset();
+  place();
+  fire(winListeners, 'resize', window);
+  fire(docListeners, 'yt-navigate-finish', mainVideo);
+  assert.equal(writes, 0, 'no placement while leaving');
+  assert.equal(settingsButton.parentNode, container, 'button left where YouTube put it');
+  window.__onlyuBg = { isLeaving: () => false };
+  window.__onlyuFs.placeControls();
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  assert.equal(settingsButton.parentNode, portalNode(), 'placed on return');
+  delete window.__onlyuBg;
 }
 
 console.log('fullscreen.js harness: all checks passed');

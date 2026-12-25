@@ -34,7 +34,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.9.7';
+  var VERSION = '0.9.8';
 
   function post(payload) {
     try {
@@ -745,6 +745,9 @@
       log('debug', 'enterForeground: cycle reset');
     }
     if (wasCycle) { startPictureCheck(returnAudio); }
+    // Player buttons are not placed while away; catch up once (chevron first, it joins the row).
+    try { if (window.__onlyuMini && window.__onlyuMini.placeChevron) { window.__onlyuMini.placeChevron(); } } catch (e) {}
+    try { if (window.__onlyuFs && window.__onlyuFs.placeControls) { window.__onlyuFs.placeControls(); } } catch (e) {}
     return true;
   };
 

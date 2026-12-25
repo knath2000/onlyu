@@ -97,7 +97,7 @@ vm.runInThisContext(code, { filename: 'background.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.9.7'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.9.8'),
   'scriptInstalled posted'
 );
 const bg = window.__onlyuBg;
@@ -705,6 +705,19 @@ assert.ok(logged('picture ok after return audio=native'));
 clearInterval(frameTimer);
 clearInterval(pictureClock);
 delete video.requestVideoFrameCallback;
+
+// --- returning places the player buttons once -----------------------------------
+{
+  const calls = [];
+  window.__onlyuMini = { placeChevron: () => calls.push('chevron') };
+  window.__onlyuFs = { placeControls: () => calls.push('controls:' + bg.isLeaving()) };
+  bg.leaveForeground();
+  assert.equal(bg.isLeaving(), true);
+  bg.enterForeground();
+  assert.deepEqual(calls, ['chevron', 'controls:false'], 'chevron then row, once no longer leaving');
+  delete window.__onlyuMini;
+  delete window.__onlyuFs;
+}
 
 // --- 10. passive in sub-frames / non-YouTube hosts ------------------------------
 bg.enterForeground();

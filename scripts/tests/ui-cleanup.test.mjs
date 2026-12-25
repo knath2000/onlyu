@@ -139,7 +139,11 @@ globalThis.document = {
   },
   addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
 };
-globalThis.MutationObserver = class { observe() {} };
+const observerCallbacks = [];
+globalThis.MutationObserver = class {
+  constructor(callback) { observerCallbacks.push(callback); }
+  observe() {}
+};
 globalThis.window.webkit = {
   messageHandlers: { onlyu: { postMessage: (message) => messages.push(message) } },
 };
@@ -148,7 +152,7 @@ vm.runInThisContext(code, { filename: 'ui-cleanup.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'ui-cleanup' && m.version === '0.6.2'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'ui-cleanup' && m.version === '0.6.3'),
   'scriptInstalled posted'
 );
 assert.equal(styles.length, 1, 'style injected once');
@@ -224,5 +228,26 @@ assert.equal(mainVideo.paused, false, 'main player keeps playing after a preview
 for (const fn of docListeners.play || []) fn({ target: mainVideo });
 assert.equal(mainVideo.paused, false, 'play event for the main player leaves it alone');
 
-// --- non-YouTube host does nothing on a second run -------------------------------
+// --- only new nodes are searched between full scans ------------------------------
+{
+  const added = makeImg('https://i.ytimg.com/an_webp/AAAAAAAAAAA/mqdefault_6s.webp');
+  const card = { nodeType: 1, matches: () => false, querySelectorAll: (s) => (s.includes('an_webp') ? [added] : []) };
+  const queried = [];
+  const originalQuery = document.querySelectorAll;
+  document.querySelectorAll = (selector) => { queried.push(selector); return originalQuery(selector); };
+  for (const callback of observerCallbacks) callback([{ addedNodes: [card, { nodeType: 3 }], removedNodes: [] }]);
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  assert.equal(added.getAttribute('src'), 'https://i.ytimg.com/vi/AAAAAAAAAAA/hqdefault.jpg', 'added animated thumbnail frozen');
+  assert.ok(!queried.includes('img') && !queried.includes('video'), 'no whole-page search between full scans');
+  document.querySelectorAll = originalQuery;
+}
+
+// --- a reused image that turns animated is caught by its load -----------------------
+{
+  const reused = makeImg('https://i.ytimg.com/vi/BBBBBBBBBBB/hqdefault.jpg');
+  reused.attrs.src = reused.currentSrc = 'https://i.ytimg.com/an_webp/BBBBBBBBBBB/mqdefault_6s.webp';
+  for (const fn of docListeners.load || []) fn({ target: reused });
+  assert.equal(reused.getAttribute('src'), 'https://i.ytimg.com/vi/BBBBBBBBBBB/hqdefault.jpg', 'reused image frozen on load');
+}
+
 console.log('ui-cleanup.js harness: all checks passed');

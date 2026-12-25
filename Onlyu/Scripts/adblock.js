@@ -15,7 +15,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.0';
+  var VERSION = '0.2.1';
 
   function post(payload) {
     try {
@@ -96,6 +96,11 @@
 
   var MAX_PRUNE_NODES = 200000;
 
+  // One lookup per key, so each object's keys are walked once instead of probing it for every
+  // ad key in turn.
+  var AD_KEYS = Object.create(null);
+  PLAYER_AD_KEYS.concat(FEED_AD_RENDERER_KEYS).forEach(function (key) { AD_KEYS[key] = true; });
+
   // ===========================================================================
   // Stats (leading + trailing throttle, at most one message per 1.2 s)
   // ===========================================================================
@@ -164,24 +169,10 @@
         continue;
       }
 
-      for (var p = 0; p < PLAYER_AD_KEYS.length; p++) {
-        var playerKey = PLAYER_AD_KEYS[p];
-        if (hasOwn(node, playerKey)) {
-          try { delete node[playerKey]; removed += 1; } catch (e) { /* frozen */ }
-        }
-      }
-
       if (node.auxiliaryUi && node.auxiliaryUi.messageRenderers &&
           typeof node.auxiliaryUi.messageRenderers === 'object' &&
           hasOwn(node.auxiliaryUi.messageRenderers, 'upsellDialogRenderer')) {
         try { delete node.auxiliaryUi.messageRenderers.upsellDialogRenderer; removed += 1; } catch (e) {}
-      }
-
-      for (var f = 0; f < FEED_AD_RENDERER_KEYS.length; f++) {
-        var feedKey = FEED_AD_RENDERER_KEYS[f];
-        if (hasOwn(node, feedKey)) {
-          try { delete node[feedKey]; removed += 1; } catch (e) {}
-        }
       }
 
       // Server-stitched ads cannot be removed; only record that we saw one.
@@ -191,8 +182,13 @@
         }
       }
 
-      for (var key in node) {
-        if (!hasOwn(node, key)) { continue; }
+      var keys = Object.keys(node);
+      for (var k = 0; k < keys.length; k++) {
+        var key = keys[k];
+        if (AD_KEYS[key] === true) {
+          // A frozen object refuses the delete: keep walking into the value.
+          try { delete node[key]; removed += 1; continue; } catch (e) {}
+        }
         var value = node[key];
         if (value && typeof value === 'object') { stack.push(value); }
       }

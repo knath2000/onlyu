@@ -81,10 +81,20 @@
 // v0.3.5: YouTube could be left believing it was fullscreen (it never heard the end of native
 //         fullscreen) and drew its fullscreen panel over the title and comments. That state is
 //         now reset when the video is really inline, and the panel is hidden by CSS.
+// v0.3.6: the top row is not placed again while nothing changed (same portal, children, inline
+//         styles and player size, all buttons present, no element added or removed), and the
+//         hit test runs only after a pass that moved something.
 (function () {
   'use strict';
 
-  var VERSION = '0.3.5';
+  var VERSION = '0.3.7';
+
+  // Rests while this web view is covered (page-idle.js).
+  function every(fn, ms) {
+    var page = window.__onlyuPage;
+    if (page && typeof page.every === 'function') { page.every(fn, ms); } else { setInterval(fn, ms); }
+  }
+
 
   function post(payload) {
     try {
@@ -1163,6 +1173,7 @@
 
   function ensurePipButton(forceLayout) {
     if (!syncWatchPage()) { return; }
+    if (appLeaving()) { return; }
     var shouldLayout = forceLayout !== false;
     ensureStyle();
     var player = findPlayerContainer();
@@ -1883,21 +1894,72 @@
     try { ensureStyle(); } catch (e) {}
   }
 
-  function placeTopControls(forceScan) {
+  // What the last pass left behind: the portal, the player size and each control with its
+  // inline style. No layout is read beyond the player box the caller already has.
+  function topRowState(layer, pr) {
+    var nodes = [];
+    var styles = [];
+    var children = (layer && layer.children) || [];
+    for (var i = 0; i < children.length; i++) {
+      nodes.push(children[i]);
+      styles.push(children[i].getAttribute ? children[i].getAttribute('style') : null);
+    }
+    return { layer: layer, parent: layer && layer.parentNode, width: pr.width, height: pr.height, nodes: nodes, styles: styles };
+  }
+
+  function sameTopRow(a, b) {
+    if (!a || !b || a.layer !== b.layer || a.parent !== b.parent || a.width !== b.width ||
+        a.height !== b.height || a.nodes.length !== b.nodes.length) { return false; }
+    for (var i = 0; i < a.nodes.length; i++) {
+      if (a.nodes[i] !== b.nodes[i] || a.styles[i] !== b.styles[i]) { return false; }
+    }
+    return true;
+  }
+
+  function topRowUnchanged(pr) {
+    if (topCtl.dirty || !topCtl.rowState) { return false; }
+    var layer = findTopLayer();
+    if (!layer || portalMissingTopControls(layer)) { return false; }
+    var host = findOverlayHost();
+    if (!host || host.el !== layer.parentNode) { return false; }
+    return sameTopRow(topCtl.rowState, topRowState(layer, pr));
+  }
+
+  // Text updates (the time display) cannot add, remove or re-render a control.
+  function changesElements(records) {
+    if (!records || !records.length) { return true; }
+    for (var i = 0; i < records.length; i++) {
+      var lists = [records[i].addedNodes, records[i].removedNodes];
+      for (var l = 0; l < lists.length; l++) {
+        for (var n = 0; lists[l] && n < lists[l].length; n++) {
+          if (lists[l][n] && lists[l][n].nodeType === 1) { return true; }
+        }
+      }
+    }
+    return false;
+  }
+
+  function placeTopControls(forceScan, fullPass) {
     if (!syncWatchPage()) { return; }
+    if (appLeaving()) { return; }
     if (window.__onlyuTopPlacing) { return; }
     var player = findPlayerContainer();
     if (!player) { return; }
     var pr = playerRectOf(player);
     if (!pr) { return; }
+    if (!forceScan && !fullPass && topRowUnchanged(pr)) { return; }
     armLayer();
     ensurePortalStyles();
     try { window.__onlyuTopPlacing = true; } catch (e) {}
     try {
       var layer = ensureTopLayer();
       if (!layer) { return; }
+      var before = topCtl.rowState;
       var now = Date.now();
       var scan = !!forceScan || !topCtl.scanned || (now - lastRowScanAt >= ROW_SCAN_MS);
+      // A pass too soon to rescan leaves the page marked as changed, so a re-rendered button
+      // is still picked up by the next one.
+      if (scan) { topCtl.dirty = false; }
       var found = [];
       if (scan) {
         lastRowScanAt = now;
@@ -1960,8 +2022,13 @@
         if (topCtl.retryTimer !== null) { try { clearTimeout(topCtl.retryTimer); } catch (eRt) {} topCtl.retryTimer = null; }
       }
       topCtl.placedAt = Date.now();
-      try { hitTestTopRow(forceScan ? 'placed' : 'sweep'); } catch (e3) {}
+      topCtl.rowState = topRowState(layer, pr);
+      // The hit test forces layout, so it only follows a pass that moved something.
+      if (found.length || !sameTopRow(before, topCtl.rowState)) {
+        try { hitTestTopRow(forceScan ? 'placed' : 'sweep'); } catch (e3) {}
+      }
     } catch (e) {
+      topCtl.rowState = null;
       if (Date.now() - (topCtl.lastWarnAt || 0) > 5000) {
         topCtl.lastWarnAt = Date.now();
         log('warn', 'top controls placement failed: ' + e);
@@ -2047,6 +2114,7 @@
     if (type === 'mousedown' && followsTouchRelease()) { return; }
     var target = event && (event.target || event.srcElement);
     if (!isInPlayer(target)) { return; }
+    topCtl.dirty = true;
     playbackCtl.pressing = true;
     var videoTap = isVideoSurface(target);
     var point = pressPoint(event);
@@ -2247,7 +2315,7 @@
     } catch (e) {}
     try {
       window.addEventListener('resize', function () {
-        placeTopControls(false);
+        placeTopControls(false, true);
         refreshPlaybackControls('resize');
       }, true);
     } catch (e) {}
@@ -2258,12 +2326,13 @@
     try {
       setTimeout(armLayer, 0);
       setTimeout(armLayer, 500);
-      setInterval(armLayer, 2000);
+      every(armLayer, 2000);
     } catch (e) {}
     // Re-home after YouTube re-renders the overlay (new .player-controls-content / controls).
     try {
       var pendingPortal = 0;
-      var portalObserver = new MutationObserver(function () {
+      var portalObserver = new MutationObserver(function (records) {
+        if (changesElements(records)) { topCtl.dirty = true; }
         var now = Date.now();
         if (now - (pendingPortal || 0) < 400) { return; }
         pendingPortal = now;
@@ -2274,6 +2343,12 @@
   }
 
   try { installTopControls(); } catch (e) {}
+
+  // background.js calls this once the app is active again: placement is skipped while away.
+  fs.placeControls = function () {
+    ensurePipButton(true);
+    placeTopControls(false, true);
+  };
 
   try { installTouchLayer(); } catch (e) {}
 
@@ -2298,15 +2373,6 @@
     try {
       if (window.__onlyuTopControls && window.__onlyuTopControls.__onlyu) { placeTopControls(false); }
     } catch (e) {}
-    try {
-      if (window.__onlyuTopControls && window.__onlyuTopControls.__onlyu && topCtl.placedAt) {
-        var now = Date.now();
-        if (now - (topCtl.lastHitAt || 0) > 2000) {
-          topCtl.lastHitAt = now;
-          hitTestTopRow('sweep');
-        }
-      }
-    } catch (e) {}
     reconcileFullscreenState('sweep');
   }
 
@@ -2319,7 +2385,7 @@
     document.addEventListener('loadedmetadata', function () { allowPiPAll(); scheduleEnsurePiPButton(true); }, true);
   } catch (e) {}
 
-  setInterval(sweep, 2000);
+  every(sweep, 2000);
   if (document.readyState === 'loading') {
     try { document.addEventListener('readystatechange', sweep); } catch (e) {}
   } else {

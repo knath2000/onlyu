@@ -18,9 +18,12 @@
 //         scoped to the header (falling back to the document), mutation sweeps are debounced
 //         to 750 ms with at most one header scan per second, the currentSrc <img> verification
 //         scan is throttled to 5 s, and the observer no longer wakes on every img src change.
+// v0.6.3: a mutation sweep searches only the newly added nodes for preview media; the whole
+//         page is checked at most every 5 s and on navigation. A capture-phase `load` listener
+//         catches a reused <img> that turns animated.
 (function () {
   'use strict';
-  var VERSION = '0.6.2';
+  var VERSION = '0.6.3';
   if (window.__onlyuCleanup) { return; }
   window.__onlyuCleanup = { version: VERSION };
 
@@ -295,11 +298,66 @@
     } catch (e) {}
   }
 
-  var lastImageCurrentSrcScanAt = 0;
-  var IMAGE_CURRENTSRC_SCAN_MS = 5000;
+  var lastFullScanAt = 0;
+  var FULL_SCAN_MS = 5000;
+  // Elements added since the last sweep. Past the cap, a full scan is cheaper.
+  var addedNodes = [];
+  var MAX_ADDED_NODES = 200;
+  var addedOverflow = false;
 
-  function stopThumbnailVideos(forceImageScan) {
+  function noteAddedNodes(records) {
+    if (!records) { return; }
+    for (var r = 0; r < records.length; r++) {
+      var added = records[r].addedNodes || [];
+      for (var i = 0; i < added.length; i++) {
+        if (!added[i] || added[i].nodeType !== 1) { continue; }
+        if (addedNodes.length >= MAX_ADDED_NODES) { addedOverflow = true; return; }
+        addedNodes.push(added[i]);
+      }
+    }
+  }
+
+  // The matches inside `root`, and `root` itself when it matches.
+  function matchesIn(root, selector) {
+    var out = [];
+    try {
+      if (root.matches && root.matches(selector)) { out.push(root); }
+      if (root.querySelectorAll) {
+        var found = root.querySelectorAll(selector);
+        for (var i = 0; i < found.length; i++) { out.push(found[i]); }
+      }
+    } catch (e) {}
+    return out;
+  }
+
+  function scanForPreviews(root) {
+    var videos = matchesIn(root, 'video');
+    for (var i = 0; i < videos.length; i++) { stopThumbnailVideo(videos[i]); }
+    var animated = matchesIn(root, PREVIEW_SRC_SELECTOR);
+    for (var j = 0; j < animated.length; j++) { freezeAnimatedElement(animated[j]); }
+  }
+
+  // currentSrc is checked too: srcset selection can differ from the src attribute.
+  function freezeIfShowingAnimation(img) {
+    var current = '';
+    try { current = (img.currentSrc || img.src || ''); } catch (e) { current = ''; }
+    if (current && ANIMATED_SRC_RE.test(current)) { freezeAnimatedElement(img); }
+  }
+
+  function stopThumbnailVideos(forceFullScan) {
     if (!isYouTubeHost() || !document.querySelectorAll) { return; }
+    var pending = addedNodes;
+    var overflow = addedOverflow;
+    addedNodes = [];
+    addedOverflow = false;
+    // Walking the whole feed is expensive, so it runs at most every 5 s (and on the
+    // initial/navigation apply); in between only new nodes are searched.
+    var now = Date.now();
+    if (!forceFullScan && !overflow && now - lastFullScanAt < FULL_SCAN_MS) {
+      for (var n = 0; n < pending.length; n++) { scanForPreviews(pending[n]); }
+      return;
+    }
+    lastFullScanAt = now;
     var videos;
     try { videos = document.querySelectorAll('video'); } catch (e) { videos = []; }
     for (var i = 0; i < videos.length; i++) {
@@ -310,20 +368,9 @@
     for (var j = 0; j < animated.length; j++) {
       freezeAnimatedElement(animated[j]);
     }
-    // Guard currentSrc as well: srcset selection can differ from the src attribute. Walking
-    // every <img> in a long feed is expensive, so throttle it to every 5 s (and run it on
-    // the initial/navigation apply).
-    var now = Date.now();
-    if (!forceImageScan && now - lastImageCurrentSrcScanAt < IMAGE_CURRENTSRC_SCAN_MS) { return; }
-    lastImageCurrentSrcScanAt = now;
     var images;
     try { images = document.querySelectorAll('img'); } catch (e) { images = []; }
-    for (var k = 0; k < images.length; k++) {
-      var img = images[k];
-      var current = '';
-      try { current = (img.currentSrc || img.src || ''); } catch (e) { current = ''; }
-      if (current && ANIMATED_SRC_RE.test(current)) { freezeAnimatedElement(img); }
-    }
+    for (var k = 0; k < images.length; k++) { freezeIfShowingAnimation(images[k]); }
   }
 
   // 1. Synchronous refusal: YouTube's own code calls video.play() on preview clips. Refuse
@@ -351,6 +398,14 @@
     }, true);
   } catch (e) {}
 
+  // A recycled <img> that turns animated adds no node; its load event does fire.
+  try {
+    document.addEventListener('load', function (event) {
+      var target = event && event.target;
+      if (target && target.tagName === 'IMG' && isYouTubeHost()) { freezeIfShowingAnimation(target); }
+    }, true);
+  } catch (e) {}
+
   function apply() {
     // Never touch accounts.google.com or any non-YouTube page.
     if (!isYouTubeHost()) { return; }
@@ -368,11 +423,12 @@
 
   // YouTube re-renders its header on SPA navigation and rewrites <html> attributes; watch both.
   // Do not watch img `src`/`srcset`: feed scrolling changes them constantly; new nodes arrive
-  // via childList and currentSrc is re-checked by the throttled sweep above.
+  // via childList, and reused images are caught by the load listener and the 5 s full scan.
   try {
     var root = document.documentElement || document;
-    var observer = new MutationObserver(function () {
+    var observer = new MutationObserver(function (records) {
       if (!isYouTubeHost()) { return; }
+      noteAddedNodes(records);
       if (!document.documentElement.hasAttribute('dark')) { applyDark(); }
       scheduleSweep();
     });
