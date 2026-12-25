@@ -128,6 +128,9 @@ struct DiagnosticsView: View {
                 .font(.caption)
                 .buttonStyle(.borderless)
             }
+            Button("Test H: HLS (native)") {
+                onNativeVideoSpike("hls", spikeVideoId)
+            }
             Button("Probe formats (log only)") {
                 onNativeVideoSpike("probe", spikeVideoId)
             }
@@ -152,7 +155,7 @@ struct DiagnosticsView: View {
         } header: {
             Text("Native video spike (Phase 0)")
         } footer: {
-            Text("Open a video first, then run here. Test L/L2 use the bundled synthetic clip (no YouTube extraction) to validate the native layer. Close this sheet to watch; reopen with the three-finger double tap to stop. Results are in Recent logs / Copy diagnostics.")
+            Text("Open a video first, then run here. Test H plays YouTube's HLS stream. Test L/L2 use the bundled synthetic clip (no YouTube extraction) to validate the native layer. Close this sheet to watch; reopen with the three-finger double tap to stop. Results are in Recent logs / Copy diagnostics.")
         }
     }
 

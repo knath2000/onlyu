@@ -67,6 +67,7 @@ xcrun devicectl device process launch --device 00008120-000A75340AC0201E com.kna
 ```
 
 Environment overrides: `ONLYU_DEVICE_ID`, `ONLYU_BUNDLE_ID`, `ONLYU_CONFIGURATION=Release`.
+`ONLYU_NATIVE_VIDEO_SPIKE=1` compiles in the native video test (TESTING.md §38); install again without it to remove the test.
 
 For everyday use, install the optimized Release build. It turns Web Inspector off, so use the default Debug build when debugging:
 

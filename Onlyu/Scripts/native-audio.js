@@ -23,7 +23,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.9-spike';
+  var VERSION = '0.2.10-spike';
 
   // Rests while this web view is covered (page-idle.js).
   function every(fn, ms) {
@@ -103,18 +103,12 @@
     lastVideoId: '',
     candidateVideoId: '',
     candidatePostedVideoId: '',
-    // Video ID of a direct audio candidate that native found itself (alternate InnerTube
-    // client probe when the page response was SABR-only/direct-URL-less). Native confirms it
-    // through the `nativeCandidate` bridge API so `hasCandidate` does not require the page to
-    // have posted the URL itself (build 39).
-    nativeCandidateVideoId: '',
     preparedVideoId: '',
     // Build 41: leaving the foreground with a candidate whose native AVPlayerItem is not ready
     // yet must NOT pause/mute the web video (native is still silent). Remember the intent and
     // yield only when native reports prepared=true; if it never becomes ready nothing stops.
     pendingYieldVideoId: '',
     pendingYieldWasPlaying: false,
-    altRequestedVideoId: '',
     lastCandidateKey: '',
     lastPageFormats: null,
     lastSyncAt: 0,
@@ -217,46 +211,8 @@
     return pickDirect('audio/mp4') || pickDirect('audio/webm') || pickDirect('');
   }
 
-  function ytcfgGet(key) {
-    try {
-      if (window.ytcfg) {
-        if (typeof window.ytcfg.get === 'function') {
-          var value = window.ytcfg.get(key);
-          if (value !== undefined && value !== null) { return value; }
-        }
-        if (window.ytcfg.data_ && window.ytcfg.data_[key] !== undefined) { return window.ytcfg.data_[key]; }
-      }
-    } catch (e) { /* ignore */ }
-    return null;
-  }
-
-  function requestAlternatePlayer(videoId) {
-    if (!videoId || state.altRequestedVideoId === videoId) { return; }
-    state.altRequestedVideoId = videoId;
-    var context = ytcfgGet('INNERTUBE_CONTEXT') || {};
-    var client = context.client || {};
-    var visitorData = String(client.visitorData || ytcfgGet('VISITOR_DATA') || '');
-    var hl = String(client.hl || ytcfgGet('HL') || '');
-    var gl = String(client.gl || ytcfgGet('GL') || '');
-    var apiKey = String(ytcfgGet('INNERTUBE_API_KEY') || '');
-    var clientVersion = String(ytcfgGet('INNERTUBE_CLIENT_VERSION') || client.clientVersion || '');
-    post({
-      type: 'nativeAudio',
-      action: 'altRequest',
-      videoId: videoId,
-      apiKey: apiKey,
-      clientVersion: clientVersion,
-      visitorData: visitorData,
-      hl: hl,
-      gl: gl,
-      userAgent: String(navigator.userAgent || '')
-    });
-    info('altRequest posted video=' + videoId + ' pageKey=' + (apiKey ? '1' : '0') +
-      ' visitor=' + (visitorData ? '1' : '0') + ' hl=' + hl + ' gl=' + gl);
-  }
-
   // Phase 0.1: capture ALL formats in the page's own successful player response (the page
-  // has YouTube's real session/token context, unlike our anonymous alternate-client calls).
+  // has YouTube's real session/token context).
   // Exposed to native-video.js via window.__onlyuPageFormats so the native spike can use
   // direct page URLs if YouTube provides them, and log audio/video/SABR availability.
   function summarizePageFormats(response, source) {
@@ -394,7 +350,6 @@
       if (!chosen) {
         warn('no direct audio URL for video=' + videoId + ' (signatureCipher/SABR-only?)');
         state.lastVideoId = videoId;
-        requestAlternatePlayer(videoId);
         return;
       }
       state.lastVideoId = videoId;
@@ -550,7 +505,6 @@
       state.prepared = false;
       state.preparedVideoId = '';
       state.candidatePostedVideoId = '';
-      state.nativeCandidateVideoId = '';
       state.pendingYieldVideoId = '';
       state.pendingYieldWasPlaying = false;
       state.handoffActive = false;
@@ -731,15 +685,6 @@
     syncTick();
   }
   window.__onlyuNativeHandoffRollback = rollbackHandoff;
-
-  // Native found a usable direct audio candidate through its alternate InnerTube client probe.
-  api.nativeCandidate = function (videoId, itag) {
-    var id = String(videoId || '');
-    if (!id) { return; }
-    state.nativeCandidateVideoId = id;
-    if (!state.candidateVideoId) { state.candidateVideoId = id; }
-    info('native candidate confirmed video=' + id + ' itag=' + (itag || '-'));
-  };
 
   // Pause + mute the web video and hand its exact clock to native. Only called when native
   // reports `prepared` for this video (or was already prepared when leaving the foreground):
@@ -996,11 +941,10 @@
     }
     var videoId = state.lastVideoId || videoIdFromLocation() || state.candidateVideoId || '';
     // A candidate is only usable if the page actually posted a playable URL for this video,
-    // or native confirmed a prepared player (e.g. one found through an alternate client).
+    // or native confirmed a prepared player.
     // Seeing a player response with no direct URL does NOT count.
     var hasCandidate = !!(
       (state.candidatePostedVideoId && state.candidatePostedVideoId === videoId) ||
-      (state.nativeCandidateVideoId && state.nativeCandidateVideoId === videoId) ||
       (state.prepared && state.preparedVideoId === videoId)
     );
     info('hook LEAVE wasPlaying=' + String(!!wasPlaying) + ' prepared=' + (state.prepared ? '1' : '0') +
@@ -1008,7 +952,6 @@
       ' lastWebPlaying=' + (state.lastWebPlaying ? '1' : '0') + ' t=' + secondsText(state.lastWebTime) +
       ' ids[last=' + (state.lastVideoId || '-') + ' url=' + (videoIdFromLocation() || '-') +
       ' cand=' + (state.candidateVideoId || '-') + ' posted=' + (state.candidatePostedVideoId || '-') +
-      ' native=' + (state.nativeCandidateVideoId || '-') +
       ' prepared=' + (state.preparedVideoId || '-') + ']');
     if (!video || !wasPlaying || video.ended) {
       // Page answers "not playing" so native cancels any fallback unmute (otherwise a stale

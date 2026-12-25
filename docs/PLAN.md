@@ -1,7 +1,7 @@
 # Onlyu — Implementation Plan
 
 Status: **Phases 0–2 done on device** (Phase 1 v0.2.0; Phase 2 v0.3.1 ad blocking, header fix, confirmed working by the user). **Phase 3 implemented (v0.4.0; v0.4.1–v0.4.3 fixes after device tests)** — header "Open App" pill hidden (v0.4.1, confirmed fixed). Background auto-resume: v0.4.2 logs showed the lock sequence on device — the system pause event fires ~41 ms BEFORE `willResignActive` reaches JS, and a stale cycle opened earlier by a swallowed `blur` had already expired, so `leaveForeground()` opened a fresh cycle and snapshotted "not playing" (the 150 ms tolerance only ran in the other branch). v0.4.3 (`background.js` v0.4.1): `leaveForeground()` always opens a fresh cycle at `willResignActive`, with a 1 s pre-pause tolerance (a pause up to 1 s before leaving counts as the system transition pause). Harnesses green, v0.4.3 (8) fixed auto-resume (user-confirmed); v0.4.4 (9) fixes pause-on-return auto-resuming. Verification pending. Next: verify Phase 3 on device, then Phase 4. **v0.7.0 (build 21): high-resolution playback stutter fix** — native hardware-decode requirement for VP9/AV1 plus `codec-guard.js` fallback, and injected-script hot-path throttling; harnesses green, installed on the iPhone, device verification pending. **v0.8.0 (build 22): >1080p restored and confirmed smooth on device** — the v0.7.0 VP9 requirement was reverted (WebKit hardware-decodes VP9 on iOS since iOS 26.2's public supplemental-decoder opt-in), `codec-guard.js` v0.2.0 only keeps software 10-bit VP9 out, and AV1 stays hardware-only. See "Playback smoothness & scripting overhead" below and ARCHITECTURE §3.
-Last updated: 2026-12-24 (playback and queue reliability, Stages 1–2B done and confirmed, Stages 3–4 planned; see [that section](#playback-and-queue-reliability-stages-14)); earlier: 2026-12-22 (Step 4 first-open watch prewarm — automatic hidden home-shell prewarm on Wi-Fi and cellular after browse settles, `NWPathMonitor` policy with Low Data Mode skip and `ONLYU_WATCH_PREWARM=0/1` overrides, JS `watchShell state:"router"` readiness, prewarm state machine + separate prewarm/target `WKNavigation` race guards, diagnostics snapshot/logs + `perf router-ready` — implemented, build + harnesses green, **device-tested by the user**: "Seems to work better" (remaining cellular/Low Data Mode/edge-case matrix in `TESTING.md` §8.16); fast watch opening + synchronized reveal — retained watch web view, SPA navigation via `watch-lifecycle.js`, native thumbnail loading cover, readiness-gated reveal, event-driven autoplay, memory-warning release — implemented, build + harnesses green, **confirmed on device by the user**: "So far everything so good"; 2026-12-21: `miniplayer.js` v0.7.3–v0.7.5 watch player + watch-next chips row now scroll away with the page in the full-screen watch view, **confirmed on device**; Phase 0 native video spike recorded no-go and left dormant; 2026-12-20: v0.9.9 Stage 2 dual-webview miniplayer confirmed on device; `fullscreen.js` v0.2.7 playback-controls auto-hide accepted by the user; `miniplayer.js` v0.7.0 YouTube-app-style card — video + two big translucent pause/close circles only, all watch chrome hidden, 18pt opaque rounded card — and v0.7.1 play/pause glyph fix (tracked card video/player, state-derived glyph, document-capture media listeners) both **confirmed working on device** by the user; `miniplayer.js` v0.7.2 chevron on paused videos + in-card Play resume **confirmed working on device** by the user; ended/cued refusal covered by harness §3).
+Last updated: 2026-12-25 (builds 63–64: HLS native playback test, played once on the phone, checks pending; see "HLS re-check"); before that: 2026-12-24 (playback and queue reliability, Stages 1–2B done and confirmed, Stages 3–4 planned; see [that section](#playback-and-queue-reliability-stages-14)); earlier: 2026-12-22 (Step 4 first-open watch prewarm — automatic hidden home-shell prewarm on Wi-Fi and cellular after browse settles, `NWPathMonitor` policy with Low Data Mode skip and `ONLYU_WATCH_PREWARM=0/1` overrides, JS `watchShell state:"router"` readiness, prewarm state machine + separate prewarm/target `WKNavigation` race guards, diagnostics snapshot/logs + `perf router-ready` — implemented, build + harnesses green, **device-tested by the user**: "Seems to work better" (remaining cellular/Low Data Mode/edge-case matrix in `TESTING.md` §8.16); fast watch opening + synchronized reveal — retained watch web view, SPA navigation via `watch-lifecycle.js`, native thumbnail loading cover, readiness-gated reveal, event-driven autoplay, memory-warning release — implemented, build + harnesses green, **confirmed on device by the user**: "So far everything so good"; 2026-12-21: `miniplayer.js` v0.7.3–v0.7.5 watch player + watch-next chips row now scroll away with the page in the full-screen watch view, **confirmed on device**; Phase 0 native video spike recorded no-go and left dormant; 2026-12-20: v0.9.9 Stage 2 dual-webview miniplayer confirmed on device; `fullscreen.js` v0.2.7 playback-controls auto-hide accepted by the user; `miniplayer.js` v0.7.0 YouTube-app-style card — video + two big translucent pause/close circles only, all watch chrome hidden, 18pt opaque rounded card — and v0.7.1 play/pause glyph fix (tracked card video/player, state-derived glyph, document-capture media listeners) both **confirmed working on device** by the user; `miniplayer.js` v0.7.2 chevron on paused videos + in-card Play resume **confirmed working on device** by the user; ended/cued refusal covered by harness §3).
 
 ## 1. Goal
 
@@ -500,10 +500,66 @@ restored the web player on stop.
 - Adaptive >360p would require SABR/UMP + PoToken (or MSE capture/remux) — the large, brittle
   "Enhanced Player" path rejected in `docs/RESEARCH.md`.
 
-**Decision:** native AVPlayer video is **no-go** for Onlyu; the web player stays the primary engine
+**Scope of this no-go (corrected 2026-12-25):** it covers **direct file URLs** only. HLS
+(`streamingData.hlsManifestUrl`), the format AVPlayer is built for, was never tried. The client
+requests also carried youtube.com cookies, web `Origin`/`Referer` and the page's visitor ID, even
+for app clients; that may be why they met the bot check (not proven). See "HLS re-check" below.
+
+**Decision:** native AVPlayer video from direct URLs is **no-go** for Onlyu; the web player stays the primary engine
 (4K60, PiP, background, queue already work). The spike code is **dormant**: `native-video.js` is not
 injected and the diagnostics section is hidden unless launched with `ONLYU_NATIVE_VIDEO_SPIKE=1`
 (`NativeVideoSpikeFeature`); Phase 1/2 are not started.
+
+### HLS re-check (2026-12-25, builds 63–64): played on the phone, dependability checks pending
+
+From a Mac with no account or cookies: the `IOS_PRODUCER` client returned HLS for 7 of 8 videos
+(six up to 1080p, one old video 240p only, the live stream refused); segments at start, middle and
+end returned 200 with no token; AVPlayer on macOS showed the first frame in 1.75 s at 1080p60,
+seeked to 400 s, with no stalls; the responses had no ad fields. `VISIONOS` was refused with the bot
+check. Not tried: iPhone, cellular, lock, PiP, signed-in-only videos, or several days of use.
+
+**Test H** (TESTING.md §38) sends one cookie-free `IOS_PRODUCER` request and plays the manifest.
+No change to normal playback. At best this leads to an **optional** native mode with the web player
+underneath as fallback, not a replacement: it tops out at 1080p60 H.264 (web: 4K60 VP9), records no
+watch history, and relies on posing as another YouTube app.
+
+- **Go:** ordinary videos start in under about 3 s at 720p or better on Wi-Fi and cellular, audio
+  survives the lock, and two later days still work. Then plan the opt-in mode (watch history,
+  captions, queue, fallback).
+- **No-go:** bot checks or 403s on ordinary videos. Record it, keep the web player, and consider
+  deleting the spike code.
+
+**First device result (build 63): refused.** Test H ran correctly on the iPhone, but YouTube answered
+"Sign in to confirm you're not a bot" three times. The same video and request returned a stream from
+the Mac, in both Python and Swift. The log also showed the older native-audio feature sending 7
+requests about 15 s earlier, each posing as a different YouTube app and carrying the login cookies;
+all failed. That may have contributed to the refusal (not proven).
+
+**Build 64** removes those requests (`native-audio.js` v0.2.10-spike). This does not try to get
+around the bot check.
+
+**Second device result (build 64): played.** YouTube answered OK, the first frame came 2.64 s after
+the tap, the picture reached 720p within about 2 s of playback, with no stalls or dropped frames.
+
+**Limits of that result:** one video, about 2 seconds of log, Wi-Fi only. Lock, cellular and later
+days are untested. It was a different video from the refused one, so it does **not** show that the
+removed requests caused the refusal.
+
+**Direction:** the web player stays the default. Finish the phone checks (TESTING.md §38) over about
+3 days, and build only if they pass.
+
+- **Stop rule:** a bot check or 403 on an ordinary video means YouTube refuses it unpredictably.
+  Record the no-go, keep the web player and remove the test code. No workarounds for the bot check.
+- **If the checks pass:** an optional native mode, after its own detailed plan. Smallest version: a
+  "Play in native player" button on the watch page (nothing requested until tapped); starts at the web
+  player's time and returns there on any refusal or failure; Apple's player controls (PiP, AirPlay);
+  lock-screen controls through `NowPlayingCenter` (`RemotePlaybackHandling`); reports the end to
+  `QueueCoordinator`, and the next video opens in the web player. New file for the production player,
+  taking over the tested request, layer and background code; delete the rest of the spike.
+- **Not in the first version:** 4K, live, private and age-restricted videos (use web), captions and
+  quality menus beyond what the stream provides, native autoplay for every video.
+- **Needs its own decision:** watch history. Native playback isn't recorded in YouTube history or
+  resume position beyond what the web player played before the switch.
 
 ### Phase 1 — Native video player, opt-in (watch screen only) ⛔ not started (Phase 0 no-go; do not start)
 

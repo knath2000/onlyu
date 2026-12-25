@@ -228,7 +228,7 @@ This confirms the build 36 failure (native `playerT` frozen at 2.75 for the whol
 
 ## 11. Native AVPlayer video player — Phase 0 spike (2026-12-21) — ❌ NO-GO, DORMANT
 
-**Status 2026-12-21: NO-GO, dormant.** Phase 0/0.1/0.2 results: Test L/L2 native mechanics + overlay passed; page response is SABR-only for adaptive formats; the only direct muxed URL is itag 18 (360p, `n=1`) returns HTTP 403 with cookies and from page JS; 11/11 alternate clients rejected (`LOGIN_REQUIRED`/400/403/UNPLAYABLE). The diagnostics section and `native-video.js` injection are hidden unless Onlyu is launched with `ONLYU_NATIVE_VIDEO_SPIKE=1`. The checklist below is kept for reference only.
+**Status 2026-12-21: NO-GO for direct URLs, dormant** (HLS was not tried then; see §38). Phase 0/0.1/0.2 results: Test L/L2 native mechanics + overlay passed; page response is SABR-only for adaptive formats; the only direct muxed URL is itag 18 (360p, `n=1`) returns HTTP 403 with cookies and from page JS; 11/11 alternate clients rejected (`LOGIN_REQUIRED`/400/403/UNPLAYABLE). The diagnostics section and `native-video.js` injection are hidden unless Onlyu is launched with `ONLYU_NATIVE_VIDEO_SPIKE=1`. The checklist below is kept for reference only.
 
 To re-enable the dormant spike: launch with `ONLYU_NATIVE_VIDEO_SPIKE=1` (e.g. `ONLYU_NATIVE_VIDEO_SPIKE=1 scripts/run-device.sh` or the Xcode scheme environment), then open a video and use three-finger double-tap Diagnostics.
 
@@ -664,3 +664,42 @@ A watch page where only the player started is reloaded once behind the loading s
 | 37.4 | Queue advance, miniplayer, lock and unlock | Unchanged |
 
 If a stall happens, Diagnostics shows `boot stalled: …`, `page boot stalled; reloading`, a second `document load`, then `ready …`. Copy that log before closing the app: it is the evidence for the underlying cause.
+
+## 38. HLS native playback test (build 64, played once; checks pending)
+
+**Build 63 result: refused** ("Sign in to confirm you're not a bot", three times), while the same
+request worked from the Mac. Build 64 removes the alternate-client audio requests seen just before it
+(cause not proven).
+
+**Build 64 result: played.** YouTube answered OK, first frame 2.64 s after the tap, 720p within about
+2 s of playback, no stalls or dropped frames. One video, about 2 seconds of log, on Wi-Fi: this shows
+it can work, not that it is dependable, nor that the removed requests caused the refusal (it was a
+different video). The `alt client=` and web-player lock checks planned for this build have no
+recorded result.
+
+**Still open (build 64, over about 3 days).** Run each once; don't repeat a refused one. Copy
+Diagnostics after each session, before closing the app.
+
+| # | Check | Pass |
+| --- | --- | --- |
+| 38.a | The video refused in build 63 | Plays |
+| 38.b | A music video, one over an hour, a 4K video | Start in about 3 s, reach 720p or better |
+| 38.c | Let one play for 10 minutes or more | No stalls or errors |
+| 38.d | Lock for 2 minutes, unlock | Audio continues, picture returns |
+| 38.e | Two or three videos on cellular | Play |
+| 38.f | Two or three videos on two later days | Play |
+| 38.g | Open a video, check Diagnostics | No `alt client=` lines; `native-audio` v0.2.10-spike |
+| 38.h | Web player: lock and unlock from inline, fullscreen and PiP | Audio continues; a short gap is possible from fullscreen or PiP |
+
+**Stop rule:** a bot check or 403 on an ordinary video is the final no-go: keep the web player and
+remove the test code.
+
+Install with `ONLYU_NATIVE_VIDEO_SPIKE=1 ONLYU_LAUNCH=0 scripts/run-device.sh`, then open Onlyu from
+the home screen; the test is compiled in. A later install without the variable removes it.
+
+Open a video, three-finger double tap, **Test H: HLS (native)**, then close the sheet. Stop it with
+**Stop native / restore web**, or open another video. The test ends by itself after 15 minutes.
+It has no lock-screen controls, and starts at the beginning of the video.
+
+A live stream or other refused video logs `hls response … hls=0` or a status other than `OK`, and the
+web player is untouched.

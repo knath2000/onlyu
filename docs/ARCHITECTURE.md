@@ -116,7 +116,7 @@ Rules for every module:
 The per-module specs (hooks, pruned fields, selectors, bridge messages, failure modes) are in [USERSCRIPTS.md](USERSCRIPTS.md).
 
 
-**Phase 0 native video spike (`NativeVideoSpike.swift`, `native-video.js`) — DORMANT after the 2026-12-21 no-go.** The diagnostics spike validated AVPlayer/composition/overlay mechanics with a bundled clip but YouTube only serves SABR-only adaptive formats and the single direct muxed URL returns 403 even from the page itself; 11/11 alternate InnerTube clients are rejected. `NativeVideoSpikeFeature.isEnabled` is true only with launch env `ONLYU_NATIVE_VIDEO_SPIKE=1`; otherwise `native-video.js` is not injected and the diagnostics section is hidden. `NativeAudioHandoff` remains active for videos that expose a direct audio URL; SABR-only videos use the web fallback.
+**Phase 0 native video spike (`NativeVideoSpike.swift`, `native-video.js`) — DORMANT after the 2026-12-21 no-go.** The diagnostics spike validated AVPlayer/composition/overlay mechanics with a bundled clip but YouTube only serves SABR-only adaptive formats and the single direct muxed URL returns 403 even from the page itself; 11/11 alternate InnerTube clients are rejected. `NativeVideoSpikeFeature.isEnabled` is true only with launch env `ONLYU_NATIVE_VIDEO_SPIKE=1` or a build with that compile condition (added by `scripts/run-device.sh`); the no-go covers direct URLs only, and Test H (HLS) was refused in build 63 and played once in build 64, with dependability checks pending; otherwise `native-video.js` is not injected and the diagnostics section is hidden. `NativeAudioHandoff` remains active for videos that expose a direct audio URL; SABR-only videos use the web fallback.
 
 ## 5. JS ⇄ Swift bridge protocol
 

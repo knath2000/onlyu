@@ -19,6 +19,13 @@ if ! xcrun devicectl list devices 2>/dev/null | grep -q "$DEVICE_ID"; then
   exit 1
 fi
 
+# The native-video test is compiled in, so it is there when opened from the home screen.
+# A later build without the variable removes it.
+SPIKE_SETTINGS=()
+if [[ "${ONLYU_NATIVE_VIDEO_SPIKE:-0}" == "1" ]]; then
+  SPIKE_SETTINGS=('SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) ONLYU_NATIVE_VIDEO_SPIKE')
+fi
+
 echo "==> Building $CONFIGURATION for $DEVICE_ID"
 xcodebuild \
   -project Onlyu.xcodeproj \
@@ -27,6 +34,7 @@ xcodebuild \
   -configuration "$CONFIGURATION" \
   -derivedDataPath build \
   -allowProvisioningUpdates \
+  ${SPIKE_SETTINGS[@]+"${SPIKE_SETTINGS[@]}"} \
   build
 
 APP_PATH="build/Build/Products/${CONFIGURATION}-iphoneos/Onlyu.app"

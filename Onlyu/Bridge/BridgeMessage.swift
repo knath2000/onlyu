@@ -206,11 +206,6 @@ struct NativeAudioMessage: Equatable {
     var playing: Bool?
     var rate: Double?
     var ended: Bool?
-    var apiKey: String?
-    var clientVersion: String?
-    var visitorData: String?
-    var hl: String?
-    var gl: String?
 
     init(dictionary: [String: Any]) {
         action = dictionary["action"] as? String ?? ""
@@ -223,11 +218,6 @@ struct NativeAudioMessage: Equatable {
         title = dictionary["title"] as? String
         channel = dictionary["channel"] as? String
         userAgent = dictionary["userAgent"] as? String
-        apiKey = dictionary["apiKey"] as? String
-        clientVersion = dictionary["clientVersion"] as? String
-        visitorData = dictionary["visitorData"] as? String
-        hl = dictionary["hl"] as? String
-        gl = dictionary["gl"] as? String
         if let number = dictionary["hasN"] as? NSNumber { hasN = number.boolValue }
         else if let flag = dictionary["hasN"] as? Bool { hasN = flag }
         else { hasN = nil }

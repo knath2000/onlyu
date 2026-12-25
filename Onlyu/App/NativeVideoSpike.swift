@@ -6,11 +6,22 @@ import WebKit
 /// Phase 0 native-video spike is DORMANT after the device no-go (2026-12-21): YouTube's page
 /// response is SABR-only for adaptive formats and the only direct muxed URL returns 403 even
 /// with page cookies and from inside the page. The code is kept for reference and only becomes
-/// active when the app is launched with `ONLYU_NATIVE_VIDEO_SPIKE=1` (env var).
+/// active when the app is launched with `ONLYU_NATIVE_VIDEO_SPIKE=1` (env var), or built with
+/// the `ONLYU_NATIVE_VIDEO_SPIKE` compile condition (`scripts/run-device.sh` adds it), so the
+/// test stays available when the app is opened from the home screen.
+///
+/// HLS was not part of that no-go: `hls` asks for an HLS manifest instead of direct files.
 enum NativeVideoSpikeFeature {
     static var isEnabled: Bool {
-        ProcessInfo.processInfo.environment["ONLYU_NATIVE_VIDEO_SPIKE"] == "1"
+        #if ONLYU_NATIVE_VIDEO_SPIKE
+        return true
+        #else
+        return ProcessInfo.processInfo.environment["ONLYU_NATIVE_VIDEO_SPIKE"] == "1"
+        #endif
     }
+
+    /// True while the HLS test player is installed, so lock/unlock handling leaves it alone.
+    @MainActor static var isHLSPlayerActive = false
 }
 
 /// Phase 0 feasibility spike: native AVPlayer video playback for the hybrid watch screen.
@@ -37,6 +48,7 @@ final class NativeVideoSpike {
         case both
         case localMuxed = "local-muxed"
         case localComposition = "local-composition"
+        case hls
     }
 
     struct Context {
@@ -83,6 +95,20 @@ final class NativeVideoSpike {
     private var failObserver: NSObjectProtocol?
     private var stallObserver: NSObjectProtocol?
     private var errorLogObserver: NSObjectProtocol?
+    private var backgroundObservers: [NSObjectProtocol] = []
+
+    /// No cookie, credential or cache storage: the HLS request carries client headers only.
+    private let cookielessSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForResource = 20
+        return URLSession(configuration: config)
+    }()
 
     private let altSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -167,6 +193,10 @@ final class NativeVideoSpike {
                 await runLocal(mode: mode, videoId: videoId)
                 return
             }
+            if mode == .hls {
+                try await runHLS(videoId: videoId, context: context)
+                return
+            }
             setStatus("resolving \(videoId) (\(mode.rawValue))")
             let resolved = try await resolve(videoId: videoId, context: context)
             if Task.isCancelled { return }
@@ -230,7 +260,7 @@ final class NativeVideoSpike {
                 if Task.isCancelled { return }
                 stop(restoreWeb: true, log: "both-done")
                 return
-            case .localMuxed, .localComposition:
+            case .localMuxed, .localComposition, .hls:
                 return
             }
         } catch {
@@ -238,6 +268,115 @@ final class NativeVideoSpike {
             log("spike error mode=\(mode.rawValue): \(Self.describeError(error))", level: "error")
             stop(restoreWeb: true, log: "error")
         }
+    }
+
+    // MARK: HLS
+
+    /// Test H: one `IOS_PRODUCER` request, then its HLS manifest in AVPlayer. No retries and
+    /// no other client; any refusal or failure restores the web player.
+    private func runHLS(videoId: String, context: Context) async throws {
+        let startedAt = Date()
+        setStatus("hls: requesting \(videoId)")
+        guard let manifest = try await requestHLSManifest(videoId: videoId, context: context) else {
+            if !Task.isCancelled { stop(restoreWeb: true, log: "hls-refused") }
+            return
+        }
+        if Task.isCancelled { return }
+        guard await enterOverlayIfNeeded() else {
+            stop(restoreWeb: true, log: "no-overlay")
+            return
+        }
+        if Task.isCancelled { return }
+        let playerAt = Date()
+        installPlayer(item: AVPlayerItem(asset: makeAsset(url: manifest, headers: nil)), label: "hls")
+        keepPlayingInBackground()
+        NativeVideoSpikeFeature.isHLSPlayerActive = true
+        var ok = await waitReady(label: "hls", timeout: 14)
+        if Task.isCancelled { return }
+        if ok {
+            beginPlayback(label: "hls")
+            ok = await waitFirstFrame(startedAt: startedAt, playerAt: playerAt)
+        }
+        if Task.isCancelled { return }
+        if ok {
+            // Long enough for a 2 minute lock in the middle of the test.
+            ok = await monitorUntilEndedOrCancelled(label: "hls", videoId: videoId, window: 900)
+        }
+        if Task.isCancelled { return }
+        stop(restoreWeb: true, log: ok ? "hls-done" : "hls-failed")
+    }
+
+    private func requestHLSManifest(videoId: String, context: Context) async throws -> URL? {
+        guard let client = altClients.first(where: { $0.name == "IOS_PRODUCER" }),
+              let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else {
+            throw URLError(.badURL)
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "context": ["client": client.context(hl: context.hl, gl: context.gl, visitorData: nil)],
+            "videoId": videoId,
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        ] as [String: Any])
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(client.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(client.clientId, forHTTPHeaderField: "X-YouTube-Client-Name")
+        request.setValue(client.version, forHTTPHeaderField: "X-YouTube-Client-Version")
+
+        let (data, response) = try await cookielessSession.data(for: request)
+        let http = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let playability = json?["playabilityStatus"] as? [String: Any]
+        let status = playability?["status"] as? String ?? "?"
+        let reason = String((playability?["reason"] as? String ?? "-").prefix(120))
+        let streaming = json?["streamingData"] as? [String: Any]
+        let manifest = (streaming?["hlsManifestUrl"] as? String).flatMap { URL(string: $0) }
+        let playable = http == 200 && status == "OK" && manifest != nil
+        log("hls response video=\(videoId) client=\(client.name) http=\(http) status=\(status) " +
+            "hls=\(manifest != nil ? 1 : 0) reason=\(reason)", level: playable ? "info" : "warn")
+        if !playable { setStatus("hls refused: http=\(http) \(status)") }
+        return playable ? manifest : nil
+    }
+
+    private func waitFirstFrame(startedAt: Date, playerAt: Date) async -> Bool {
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            if Task.isCancelled { return false }
+            guard let item, let player, let playerLayer, item.status != .failed else { break }
+            if playerLayer.isReadyForDisplay, player.currentTime().seconds > 0.05 {
+                log("hls first frame afterTap=\(String(format: "%.2f", Date().timeIntervalSince(startedAt)))s " +
+                    "afterPlayer=\(String(format: "%.2f", Date().timeIntervalSince(playerAt)))s " +
+                    "size=\(Self.sizeText(item.presentationSize))")
+                return true
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        log("hls no first frame", level: "error")
+        return false
+    }
+
+    /// iOS pauses a video player that is still attached to a layer when the app leaves the
+    /// screen, so detach it for the lock and attach it again on return.
+    private func keepPlayingInBackground() {
+        player?.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+        let center = NotificationCenter.default
+        backgroundObservers = [
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.playerLayer?.player = nil
+                    self?.log("hls entered background")
+                }
+            },
+            center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.playerLayer?.player = self.player
+                    self.log("hls returning to foreground")
+                    self.logSnapshot(label: "hls")
+                }
+            }
+        ]
     }
 
     // MARK: Overlay
@@ -1098,7 +1237,7 @@ final class NativeVideoSpike {
                 guard let self, let item = self.item else { return }
                 for event in item.errorLog()?.events ?? [] {
                     self.log("\(label) errorLog status=\(event.errorStatusCode) domain=\(event.errorDomain) " +
-                        "comment=\(event.errorComment ?? "-") host=\(URL(string: event.uri ?? "")?.host ?? "-")",
+                        "comment=\(Self.redactURLs(event.errorComment ?? "-")) host=\(URL(string: event.uri ?? "")?.host ?? "-")",
                         level: "warn")
                 }
             }
@@ -1127,7 +1266,7 @@ final class NativeVideoSpike {
         let stalls = access?.numberOfStalls ?? 0
         log("\(label) tick t=\(String(format: "%.2f", t)) dur=\(String(format: "%.1f", duration)) " +
             "tcs=\(tcs) rate=\(String(format: "%.2f", player.rate)) keepUp=\(item.isPlaybackLikelyToKeepUp ? 1 : 0) " +
-            "loaded=[\(loaded)] observed=\(Int(observed)) indicated=\(Int(indicated)) dropped=\(dropped) stalls=\(stalls)")
+            "size=\(Self.sizeText(item.presentationSize)) loaded=[\(loaded)] observed=\(Int(observed)) indicated=\(Int(indicated)) dropped=\(dropped) stalls=\(stalls)")
         setStatus("\(label) t=\(String(format: "%.1f", t))/\(String(format: "%.0f", duration)) \(tcs)")
     }
 
@@ -1190,8 +1329,8 @@ final class NativeVideoSpike {
         return await monitorUntilEndedOrCancelled(label: label, videoId: videoId)
     }
 
-    private func monitorUntilEndedOrCancelled(label: String, videoId: String) async -> Bool {
-        var startedAt = Date()
+    private func monitorUntilEndedOrCancelled(label: String, videoId: String, window: TimeInterval = 180) async -> Bool {
+        let startedAt = Date()
         var progressedFrom: Double?
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(1))
@@ -1210,8 +1349,8 @@ final class NativeVideoSpike {
                 log("\(label) reached end t=\(String(format: "%.1f", t)) dur=\(String(format: "%.1f", duration))")
                 return true
             }
-            if Date().timeIntervalSince(startedAt) > 180 {
-                log("\(label) single-test 180s window reached", level: "warn")
+            if Date().timeIntervalSince(startedAt) > window {
+                log("\(label) single-test \(Int(window))s window reached", level: "warn")
                 return progressedFrom != nil
             }
         }
@@ -1368,6 +1507,9 @@ final class NativeVideoSpike {
         failObserver = nil
         stallObserver = nil
         errorLogObserver = nil
+        backgroundObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        backgroundObservers = []
+        NativeVideoSpikeFeature.isHLSPlayerActive = false
         player?.pause()
         playerLayer?.removeFromSuperlayer()
         playerLayer = nil
@@ -1381,11 +1523,19 @@ final class NativeVideoSpike {
             .trimmingCharacters(in: CharacterSet(charactersIn: "\" "))
     }
 
-    private static func describeError(_ error: Error) -> String {
+    private nonisolated static func redactURLs(_ text: String) -> String {
+        text.replacingOccurrences(of: "https?://\\S+", with: "<url>", options: .regularExpression)
+    }
+
+    private static func sizeText(_ size: CGSize) -> String {
+        "\(Int(size.width))x\(Int(size.height))"
+    }
+
+    private nonisolated static func describeError(_ error: Error) -> String {
         let ns = error as NSError
-        var parts = ["\(ns.domain)#\(ns.code) \"\(ns.localizedDescription)\""]
+        var parts = ["\(ns.domain)#\(ns.code) \"\(redactURLs(ns.localizedDescription))\""]
         if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError {
-            parts.append("underlying=\(underlying.domain)#\(underlying.code) \"\(underlying.localizedDescription)\"")
+            parts.append("underlying=\(underlying.domain)#\(underlying.code) \"\(redactURLs(underlying.localizedDescription))\"")
         }
         return parts.joined(separator: " ")
     }

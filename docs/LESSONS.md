@@ -1,6 +1,6 @@
 # What has been achieved and learned
 
-A summary as of 2026-12-25 (build 58; the table does not list every build between 48 and 58). Task detail is in [PLAN.md](PLAN.md), manual checks in [TESTING.md](TESTING.md), script specs in [USERSCRIPTS.md](USERSCRIPTS.md). Update this file when a stage lands or something surprising turns up.
+A summary as of 2026-12-25 (build 64; the table does not list every build after 48). Task detail is in [PLAN.md](PLAN.md), manual checks in [TESTING.md](TESTING.md), script specs in [USERSCRIPTS.md](USERSCRIPTS.md). Update this file when a stage lands or something surprising turns up.
 
 ## Achieved
 
@@ -21,7 +21,7 @@ A summary as of 2026-12-25 (build 58; the table does not list every build betwee
 | YouTube's fullscreen panel no longer drawn over the inline watch page (build 56) | Confirmed by the user; no log reviewed |
 | Playback carries through lock and unlock, inline and miniplayer (builds 57–58) | User reported it seemed to work; no log reviewed |
 
-Still to build: Phase 6 (hardening, diagnostics, polish). The native video player was tried and dropped (below). The sleep timer and Shorts hiding were removed from the plan.
+Still to build: Phase 6 (hardening, diagnostics, polish). A native video player from direct file URLs was dropped; an HLS one is being checked (below). The sleep timer and Shorts hiding were removed from the plan.
 
 ## Lessons: iOS and WebKit
 
@@ -36,6 +36,7 @@ Still to build: Phase 6 (hardening, diagnostics, polish). The native video playe
 - **Keep PiP disabled except when wanted** (in-player button or fullscreen), or iOS enters it on swipe-up from places we don't want.
 - **Order matters when changing video off screen.** Native must tell the page to expect a new video before navigating, so send it directly, not from an async task. Hold a background task until the next video is playing, or iOS may suspend the app in the silence.
 - **WebKit itself pauses video on background entry.** `WKContentView _applicationDidEnterBackground` interrupts media with video (seen in WebKit's source), so resuming afterwards always leaves a gap. Build 55 skips that call while an inline video plays; the user confirmed on the phone that it worked (no Diagnostics log reviewed).
+- **A native video player needs its own lock handling** (in the HLS test, not yet checked on the phone). iOS pauses an `AVPlayer` whose layer is attached when the app leaves, so detach the layer and reattach on return. `didBecomeActive` must not deactivate the audio session the player owns, and the web fallback must not take the lock screen for the paused web video.
 - **One owner for the lock screen.** Two classes installing remote commands conflicted; `NowPlayingCenter` is now the only one. In PiP, and with Control Center pulled over the open app, the controls are still WebKit's.
 - **Hardware VP9 works.** iOS 26.2+ decodes it in WebKit's GPU process even though the app-process check says otherwise. Hiding VP9 capped quality at 1080p; only AV1 is hidden.
 
@@ -44,7 +45,10 @@ Still to build: Phase 6 (hardening, diagnostics, polish). The native video playe
 - The controls overlay is created on the first tap, not at load.
 - A single-page navigation can start playing without firing `yt-navigate-finish`, so readiness also has to be polled.
 - The up-next video comes from `player.getWatchNextResponse()`, which can still describe the previous video just after a change.
-- A direct video stream for a native player is not available: adaptive formats are SABR-only, the one direct URL returned 403, and other client identities were refused. Details in PLAN.md, "Phase 0 results". Do not restart this without new evidence.
+- Direct video file URLs for a native player are not available: adaptive formats are SABR-only, the one direct URL returned 403, and other client identities were refused. Details in PLAN.md, "Phase 0 results". That attempt never tried HLS, which worked from a Mac on 2026-12-25; on the iPhone it was refused once with the bot check (build 63) and then played (build 64, a different video), with dependability checks pending (PLAN.md, "HLS re-check").
+- Don't send background requests that pose as other YouTube apps with the login cookies. The audio feature did so on every video without a direct link; all failed, and they may have led to the bot check that refused the HLS test (build 63, not proven).
+- One short successful run shows something can work, not that it is dependable. The build 64 HLS test was one video, about 2 s, on Wi-Fi.
+- Before calling something impossible, list what was not tried (here: the HLS manifest, and requests without cookies).
 
 - **YouTube keeps its own fullscreen state,** apart from the video element's. While `#movie_player.isFullscreen()` is true it draws `player-fullscreen-controls` (like / share row, related strip), which lands on the title and comments when the video is really inline, and the button reads "Exit full screen". `setFauxFullscreen(false)` resets it. Clear `document.fullscreenElement` first, or YouTube can pause the video. Hiding the panel with CSS alone leaves the button wrong.
 - **Don't count on the end-fullscreen event.** YouTube leaves fullscreen only on `webkitendfullscreen`, which Onlyu swallows on a PiP switch and WebKit does not always send. Correct the state from the video's actual mode, and don't send a fake event: `background.js` and YouTube's resume logic listen to it.
@@ -52,6 +56,10 @@ Still to build: Phase 6 (hardening, diagnostics, polish). The native video playe
 
 ## Lessons: tools and testing
 
+- **Compile a device-only test in; don't rely on a launch variable.** A variable lasts for that one launch, so the test vanishes when the app is opened from the home screen. `ONLYU_NATIVE_VIDEO_SPIKE=1 scripts/run-device.sh` now sets a compile condition.
+- **A Mac result doesn't prove the phone's.** The same request returned a stream on the Mac (Python and Swift) while the iPhone got the bot check.
+- **Keep the refusal reason readable.** Test H's status line is overwritten with `idle (stopped: hls-refused)`; the reason is in Recent logs, on the `hls response` line. Logs live in memory, so copy before closing or reinstalling.
+- **`iPhone … is not listed by devicectl`** can appear although the phone is paired. Running `run-device.sh` again has worked (cause unknown).
 - **Install without launching:** `ONLYU_LAUNCH=0 scripts/run-device.sh`, then open from the home screen. A `devicectl` launch can leave a Debug build waiting for a debugger, looking frozen.
 - **Scripts and queue rules are tested on the Mac** (`scripts/test-scripts.sh`). Most Swift and everything iOS decides (audio session, PiP timing, lock screen) can only be checked on the phone.
 - **Harnesses assert script versions**, so a version bump needs the matching test edit.
@@ -70,6 +78,8 @@ Plan a stage, add logging where the cause is unknown, build with harness cases, 
 
 ## Known limits and open checks
 
+- Videos whose page offers no direct audio link have no native audio handoff (build 64): a short gap is possible when locking from fullscreen or PiP.
+- The HLS native test is not yet shown to be dependable, and native playback would not be recorded in YouTube history (PLAN.md, "HLS re-check").
 - Fullscreen and PiP are outside the pause guard: locking there still switches players or resumes after a pause, so a short dip is possible.
 - Whether iOS pauses PiP on lock, and whether a PiP window was visible when WebKit reported PiP, are not proven (build 57). The `PiP pause` lines log `mode=`, `pipElement=` and `pipWanted=`.
 - Taking the exclusive audio session on lock could still cause a small gap; check the `no gap` / `audio gap` lines before changing it.

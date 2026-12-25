@@ -76,7 +76,7 @@ globalThis.fetch = async (url) => {
 vm.runInThisContext(code, { filename: 'native-audio.js' });
 
 // --- Install / passive? --------------------------------------------------------
-assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'native-audio' && m.version === '0.2.9-spike'), 'scriptInstalled posted');
+assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'native-audio' && m.version === '0.2.10-spike'), 'scriptInstalled posted');
 assert.ok(hasLog('fetch hook installed'), 'fetch hook installed');
 const api = window.__onlyuNativeAudio;
 assert.ok(api && api.spike === true, '__onlyuNativeAudio exposed');
@@ -279,9 +279,7 @@ globalThis.__onlyuRole = 'watch';
 window.ytInitialPlayerResponse = noUrlResponse;
 assert.ok(hasLog('no direct audio URL for video=VIDEO3'), 'no-url case logged');
 assert.equal(native('candidate').filter((c) => c.videoId === 'VIDEO3').length, 0, 'no candidate without direct url');
-assert.equal(native('altRequest').length, 1, 'alternate client request posted when captured response is SABR-only');
-assert.equal(native('altRequest')[0].videoId, 'VIDEO3');
-assert.ok(hasLog('altRequest posted video=VIDEO3'), 'alt request logged');
+assert.equal(native('altRequest').length, 0, 'no alternate client request when the response is SABR-only');
 
 // --- 5b. A response with no direct URL must never count as a handoff candidate ----
 globalThis.location.href = 'https://m.youtube.com/watch?v=VIDEO3';

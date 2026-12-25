@@ -199,7 +199,8 @@ final class BackgroundPlaybackKeeper {
         // WebKit's foreground audio is not interrupted and the lock screen Now Playing is
         // handed back to the web video.
         let wasExclusive = PlaybackAudioSession.isExclusive
-        if wasBackground { PlaybackAudioSession.restoreForeground() }
+        // The HLS test player owns the exclusive session; deactivating it would pause it.
+        if wasBackground, !NativeVideoSpikeFeature.isHLSPlayerActive { PlaybackAudioSession.restoreForeground() }
         diagnostics.appendLog(
             script: "background",
             level: "debug",
@@ -239,7 +240,8 @@ final class BackgroundPlaybackKeeper {
             guard self.enteredBackground, self.lifecycleGeneration == generation else { return }
             let hasVideo = playing ? true : await self.evaluateBool(Self.hasPlayableVideoJS)
             guard self.enteredBackground, self.lifecycleGeneration == generation else { return }
-            if hasVideo { self.webFallbackRemote.install() }
+            // The paused web video must not take the lock screen from the HLS test player.
+            if hasVideo, !NativeVideoSpikeFeature.isHLSPlayerActive { self.webFallbackRemote.install() }
         }
 
         resumeTask?.cancel()

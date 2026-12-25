@@ -29,17 +29,7 @@ final class NativeAudioHandoff: RemotePlaybackHandling {
     private var errorLogObserver: NSObjectProtocol?
     private var accessLogObserver: NSObjectProtocol?
     private var stallObserver: NSObjectProtocol?
-    private var pendingCandidates: [PendingCandidate] = []
-    private var pendingVideoId: String?
     private var readinessTask: Task<Void, Never>?
-
-    private struct PendingCandidate {
-        let videoId: String
-        let url: URL
-        let message: NativeAudioMessage
-        let useHeaders: Bool
-        let label: String
-    }
 
     private var videoId: String?
     private var prepared = false
@@ -50,8 +40,6 @@ final class NativeAudioHandoff: RemotePlaybackHandling {
     private var lastWebRate: Double = 1
     private var lastSyncLogAt: TimeInterval = 0
     private var lastSeekAt: TimeInterval = 0
-    private var altTask: Task<Void, Never>?
-    private var altVideoId: String?
     private let startedAt = Date()
 
     // Handoff yield: the page pauses + mutes the web video and posts `handoffStart` with its
@@ -89,14 +77,6 @@ final class NativeAudioHandoff: RemotePlaybackHandling {
     private var handoffLastTickLogAt: Date = .distantPast
     private var handoffLastTcs: String = "-"
 
-    private lazy var altSession: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.timeoutIntervalForRequest = 10
-        config.timeoutIntervalForResource = 15
-        return URLSession(configuration: config)
-    }()
-
     init(webViewProvider: @escaping () -> WKWebView?, diagnostics: DiagnosticsStore, nowPlaying: NowPlayingCenter) {
         self.webViewProvider = webViewProvider
         self.diagnostics = diagnostics
@@ -115,16 +95,12 @@ final class NativeAudioHandoff: RemotePlaybackHandling {
     func handle(_ message: NativeAudioMessage) {
         switch message.action {
         case "candidate":
-            cancelAltRequest()
-            clearPendingCandidates()
             guard let videoId = message.videoId, !videoId.isEmpty,
                   let urlString = message.url, let url = URL(string: urlString) else {
                 log("candidate missing videoId/url", level: "warn")
                 return
             }
             prepare(videoId: videoId, url: url, message: message)
-        case "altRequest":
-            requestAlternatePlayer(videoId: message.videoId ?? "", info: message)
         case "handoffStart":
             // The page has already paused + muted its only player. Every rejection must be
             // sent back explicitly so the page can roll back instead of staying stranded.
@@ -198,7 +174,7 @@ final class NativeAudioHandoff: RemotePlaybackHandling {
 
     // MARK: Player preparation
 
-    private func prepare(videoId: String, url: URL, message: NativeAudioMessage, useHeaders: Bool = true) {
+    private func prepare(videoId: String, url: URL, message: NativeAudioMessage) {
         if player != nil {
             stopPlayer(reason: "replaced")
         }
@@ -222,16 +198,8 @@ final class NativeAudioHandoff: RemotePlaybackHandling {
         mediaChannel = message.channel ?? ""
         mediaDuration = message.duration ?? 0
         self.videoId = videoId
-        // Tell the page about candidates native found itself (alternate InnerTube client probe):
-        // without this the page's `hasCandidate` check only knew about URLs it posted itself and
-        // reported candidate=0 on leave even though native had prepared a candidate.
-        let candidateIdJS = jsString(videoId)
-        let candidateItag = message.itag ?? 0
-        evaluate("(function(){try{var a=window.__onlyuNativeAudio;" +
-            "if(a&&a.nativeCandidate)a.nativeCandidate(\(candidateIdJS),\(candidateItag));}catch(e){}})()")
         log("candidate video=\(videoId) itag=\(message.itag ?? 0) mime=\(message.mimeType ?? "-") " +
-            "bitrate=\(message.bitrate ?? 0) host=\(url.host ?? "-") n=\(message.hasN == true ? 1 : 0) " +
-            "headers=\(useHeaders ? 1 : 0)")
+            "bitrate=\(message.bitrate ?? 0) host=\(url.host ?? "-") n=\(message.hasN == true ? 1 : 0)")
 
         let userAgent = (message.userAgent?.isEmpty == false)
             ? message.userAgent!
@@ -242,13 +210,8 @@ final class NativeAudioHandoff: RemotePlaybackHandling {
             "Referer": "https://www.youtube.com/",
             "Origin": "https://www.youtube.com"
         ]
-        let asset: AVURLAsset
-        if useHeaders {
-            asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
-        } else {
-            asset = AVURLAsset(url: url)
-        }
-        // Diagnostics for candidates whose AVPlayerItem stays `.unknown` (alt-client URLs):
+        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        // Diagnostics for candidates whose AVPlayerItem stays `.unknown`:
         // log what AVFoundation thinks of the asset itself.
         let preflightHost = url.host ?? "-"
         let preflightItag = message.itag ?? 0
@@ -421,20 +384,10 @@ final class NativeAudioHandoff: RemotePlaybackHandling {
             return
         }
         if label == "timeout+2s" {
-            // The item stayed `.unknown` (no failed status, so playerFailed never ran) while
-            // alternate candidates (e.g. the same URL without custom headers) are queued.
-            // Dump AVFoundation logs and try the next candidate before giving up.
+            // The item stayed `.unknown` (no failed status, so playerFailed never ran).
+            // Dump AVFoundation logs.
             logItemLogs(prefix: "readiness timeout+2s errorLog", itemOverride: item)
             logAccessLog(prefix: "readiness timeout+2s accessLog", itemOverride: item)
-            if let next = pendingCandidates.first {
-                pendingCandidates.removeFirst()
-                log("readiness timeout+2s: retrying next candidate \(next.label) " +
-                    "itag=\(next.message.itag ?? 0) headers=\(next.useHeaders ? 1 : 0) " +
-                    "remaining=\(pendingCandidates.count)", level: "warn")
-                stopPlayer(reason: nil)
-                prepare(videoId: next.videoId, url: next.url, message: next.message, useHeaders: next.useHeaders)
-                return
-            }
             log("not prepared after readiness checks (\(statusSnapshot(item)))", level: "warn")
         } else {
             scheduleReadinessCheck(item: item, delay: 1.2, label: "timeout+2s")
@@ -508,27 +461,12 @@ final class NativeAudioHandoff: RemotePlaybackHandling {
                 self?.logItemLogs(prefix: "FAILED errorLog+350ms", itemOverride: failedItem)
             }
         }
-        let pending = pendingCandidates
-        let next = pendingCandidates.first
-        if let next {
-            pendingCandidates.removeFirst()
-            log("FAILED retrying next candidate \(next.label) " +
-                "itag=\(next.message.itag ?? 0) headers=\(next.useHeaders ? 1 : 0) remaining=\(pending.count - 1)",
-                level: "warn")
-            stopPlayer(reason: nil)
-            prepare(videoId: next.videoId, url: next.url, message: next.message, useHeaders: next.useHeaders)
-        } else {
-            if pendingVideoId != nil {
-                log("alt: all candidates failed for video=\(videoId ?? "-")", level: "warn")
-                pendingVideoId = nil
-            }
-            if leftForeground && !handoffAborted {
-                abortPendingHandoff(reason: "player-failed")
-            }
-            stopPlayer(reason: wasPrepared ? detail : nil)
-            if !leftForeground && wasPrepared {
-                setPagePrepared(false, reason: detail)
-            }
+        if leftForeground && !handoffAborted {
+            abortPendingHandoff(reason: "player-failed")
+        }
+        stopPlayer(reason: wasPrepared ? detail : nil)
+        if !leftForeground && wasPrepared {
+            setPagePrepared(false, reason: detail)
         }
     }
 
@@ -587,11 +525,6 @@ final class NativeAudioHandoff: RemotePlaybackHandling {
         return parts.joined(separator: " ")
     }
 
-    private func clearPendingCandidates() {
-        pendingCandidates.removeAll()
-        pendingVideoId = nil
-    }
-
     private func stopPlayer(reason: String?) {
         readinessTask?.cancel()
         readinessTask = nil
@@ -627,8 +560,6 @@ final class NativeAudioHandoff: RemotePlaybackHandling {
     /// Stops the spike player and tells the page it is not prepared (called when the watch
     /// web view is dismissed).
     func stop() {
-        cancelAltRequest()
-        clearPendingCandidates()
         if pageYielded {
             evaluateHandoffReturn(time: lastWebTime, playing: false, rate: lastWebRate)
         }
@@ -645,12 +576,6 @@ final class NativeAudioHandoff: RemotePlaybackHandling {
         videoId = nil
         lastWebPlaying = false
         lastWebEnded = false
-    }
-
-    private func cancelAltRequest() {
-        altTask?.cancel()
-        altTask = nil
-        altVideoId = nil
     }
 
     // MARK: Foreground sync (web is master, native player is muted)
@@ -1197,410 +1122,6 @@ final class NativeAudioHandoff: RemotePlaybackHandling {
         log("now playing cleared")
     }
 
-    // MARK: Alternate InnerTube client URL extraction
-
-    private struct AltClient {
-        let name: String
-        let version: String
-        let clientId: String
-        let apiKey: String
-        let userAgent: String
-        let extra: [String: Any]
-
-        func context(hl: String?, gl: String?, visitorData: String?) -> [String: Any] {
-            var client: [String: Any] = [
-                "clientName": name,
-                "clientVersion": version,
-                "userAgent": userAgent
-            ]
-            for (key, value) in extra { client[key] = value }
-            if let hl, !hl.isEmpty { client["hl"] = hl }
-            if let gl, !gl.isEmpty { client["gl"] = gl }
-            if let visitorData, !visitorData.isEmpty { client["visitorData"] = visitorData }
-            return client
-        }
-    }
-
-    private struct AltFormat {
-        let itag: Int
-        let mimeType: String
-        let bitrate: Int
-        let url: String
-        let signatureCipher: String
-        let hasN: Bool
-        let isAudioOnly: Bool
-        let isMuxedAudio: Bool
-
-        var hasDirectURL: Bool { !url.isEmpty && signatureCipher.isEmpty }
-    }
-
-    private let altClients: [AltClient] = [
-        AltClient(
-            name: "IOS_PRODUCER",
-            version: "0.147.945",
-            clientId: "92",
-            apiKey: "",
-            userAgent: "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-            extra: [
-                "deviceMake": "Apple",
-                "deviceModel": "iPhone16,2",
-                "osName": "iPhone",
-                "osVersion": "18.3.2.22D82"
-            ]
-        ),
-        AltClient(
-            name: "ANDROID_VR",
-            version: "1.65.10",
-            clientId: "28",
-            apiKey: "AIzaSyA8eiZmM1FaDVjRy-df2KTyQ_vz_yYM39w",
-            userAgent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-            extra: [
-                "deviceMake": "Oculus",
-                "deviceModel": "Quest 3",
-                "androidSdkVersion": 32,
-                "osName": "Android",
-                "osVersion": "12L"
-            ]
-        ),
-        AltClient(
-            name: "VISIONOS",
-            version: "1.02",
-            clientId: "101",
-            apiKey: "",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
-            extra: [
-                "deviceMake": "Apple",
-                "deviceModel": "RealityDevice17,1",
-                "osName": "visionOS",
-                "osVersion": "26.5.23O471"
-            ]
-        ),
-        AltClient(
-            name: "ANDROID",
-            version: "21.26.364",
-            clientId: "3",
-            apiKey: "AIzaSyA8eiZmM1FaDVjRy-df2KTyQ_vz_yYM39w",
-            userAgent: "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip",
-            extra: ["androidSdkVersion": 30, "osName": "Android", "osVersion": "11"]
-        ),
-        AltClient(
-            name: "IOS",
-            version: "21.26.4",
-            clientId: "5",
-            apiKey: "AIzaSyB-63vPrdThhKuerbB2N_l7Kwwcxj6yUAc",
-            userAgent: "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-            extra: [
-                "deviceMake": "Apple",
-                "deviceModel": "iPhone16,2",
-                "osName": "iPhone",
-                "osVersion": "18.3.2.22D82"
-            ]
-        ),
-        AltClient(
-            name: "WEB_EMBEDDED_PLAYER",
-            version: "2.20260708.00.00",
-            clientId: "56",
-            apiKey: "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8",
-            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.5 Safari/605.1.15",
-            extra: [:]
-        ),
-        AltClient(
-            name: "TVHTML5",
-            version: "7.20260707.07.00",
-            clientId: "7",
-            apiKey: "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8",
-            userAgent: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)",
-            extra: [:]
-        )
-    ]
-
-    private func requestAlternatePlayer(videoId: String, info: NativeAudioMessage) {
-        guard !videoId.isEmpty else { return }
-        if altVideoId == videoId, let altTask, !altTask.isCancelled {
-            log("alt request already running for video=\(videoId)")
-            return
-        }
-        cancelAltRequest()
-        altVideoId = videoId
-        log("alt request video=\(videoId) pageKey=\(info.apiKey?.isEmpty == false ? 1 : 0) " +
-            "visitor=\(info.visitorData?.isEmpty == false ? 1 : 0) clients=\(altClients.map(\.name).joined(separator: ","))")
-        altTask = Task { [weak self] in
-            await self?.runAltClients(videoId: videoId, info: info)
-        }
-    }
-
-    private func runAltClients(videoId: String, info: NativeAudioMessage) async {
-        let cookieHeader = await youtubeCookieHeader()
-        let keysFromPage = info.apiKey?.isEmpty == false ? info.apiKey! : nil
-        for client in altClients {
-            if Task.isCancelled { return }
-            var keys: [String] = []
-            if !client.apiKey.isEmpty { keys.append(client.apiKey) }
-            if let keysFromPage, !keys.contains(keysFromPage) { keys.append(keysFromPage) }
-
-            var payload: Data?
-            var httpStatus = 0
-            for key in keys {
-                do {
-                    let result = try await postAltPlayer(client: client, key: key, videoId: videoId, info: info, cookieHeader: cookieHeader)
-                    httpStatus = result.0
-                    payload = result.1
-                    if httpStatus == 200 { break }
-                    log("alt client=\(client.name) http=\(httpStatus) (key\(key == client.apiKey ? "=client" : "=page"), trying next)", level: "warn")
-                } catch {
-                    log("alt client=\(client.name) error=\(error.localizedDescription)", level: "warn")
-                    payload = nil
-                    break
-                }
-            }
-            guard let payload, httpStatus == 200 else { continue }
-            guard let json = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] else {
-                log("alt client=\(client.name) http=200 but JSON parse failed", level: "warn")
-                continue
-            }
-
-            let playability = json["playabilityStatus"] as? [String: Any]
-            let status = String(playability?["status"] as? String ?? "?")
-            let reason = String((playability?["reason"] as? String ?? "")).prefix(140)
-            let streaming = json["streamingData"] as? [String: Any]
-            let hasServerAbr = streaming?["serverAbrStreamingUrl"] != nil
-            let extracted = extractAltFormats(streaming)
-            log("alt client=\(client.name) status=\(status) serverAbr=\(hasServerAbr ? 1 : 0) " +
-                "audio=\(extracted.audio.count) muxed=\(extracted.muxed.count) " +
-                "audioSummary=[\(altFormatSummary(extracted.audio))] " +
-                "muxedSummary=[\(altFormatSummary(extracted.muxed))]" +
-                (status == "OK" ? "" : " reason=\(reason)"))
-            guard status == "OK" else { continue }
-
-            let ordered = orderedAltFormats(audio: extracted.audio, muxed: extracted.muxed)
-            guard !ordered.isEmpty else {
-                log("alt client=\(client.name) no direct playable audio/muxed format", level: "warn")
-                continue
-            }
-            let details = json["videoDetails"] as? [String: Any] ?? [:]
-            let duration = doubleValue(details["lengthSeconds"])
-            let title = String(details["title"] as? String ?? "")
-            let channel = String(details["author"] as? String ?? "")
-            let headers: [String: String] = [
-                "User-Agent": client.userAgent,
-                "Referer": "https://www.youtube.com/",
-                "Origin": "https://www.youtube.com"
-            ]
-            var clientCandidates: [PendingCandidate] = []
-            for (format, kind) in ordered {
-                if Task.isCancelled { return }
-                guard let mediaURL = URL(string: format.url) else { continue }
-                let headerProbe = await probeMedia(
-                    url: mediaURL, headers: headers, client: client.name, itag: format.itag, mode: "headers"
-                )
-                let plainProbe = await probeMedia(
-                    url: mediaURL, headers: nil, client: client.name, itag: format.itag, mode: "plain"
-                )
-                if !headerProbe { continue }
-                log("alt WIN client=\(client.name) video=\(videoId) kind=\(kind) itag=\(format.itag) " +
-                    "mime=\(shortMime(format.mimeType)) bitrate=\(format.bitrate) n=\(format.hasN ? 1 : 0) " +
-                    "urlHost=\(mediaURL.host ?? "-") headersProbe=1 plainProbe=\(plainProbe ? 1 : 0)")
-                let candidate = NativeAudioMessage(dictionary: [
-                    "action": "candidate",
-                    "videoId": videoId,
-                    "url": format.url,
-                    "mimeType": format.mimeType,
-                    "itag": format.itag,
-                    "bitrate": format.bitrate,
-                    "duration": duration,
-                    "title": title,
-                    "channel": channel,
-                    "userAgent": client.userAgent,
-                    "hasN": format.hasN
-                ])
-                clientCandidates.append(PendingCandidate(
-                    videoId: videoId, url: mediaURL, message: candidate, useHeaders: true,
-                    label: "\(client.name):\(kind):\(format.itag):headers"
-                ))
-                if plainProbe {
-                    clientCandidates.append(PendingCandidate(
-                        videoId: videoId, url: mediaURL, message: candidate, useHeaders: false,
-                        label: "\(client.name):\(kind):\(format.itag):plain"
-                    ))
-                }
-            }
-            guard let first = clientCandidates.first else {
-                log("alt client=\(client.name) all \(ordered.count) direct formats failed probe", level: "warn")
-                continue
-            }
-            pendingCandidates = Array(clientCandidates.dropFirst())
-            pendingVideoId = videoId
-            prepare(videoId: first.videoId, url: first.url, message: first.message, useHeaders: first.useHeaders)
-            return
-        }
-        if !Task.isCancelled {
-            log("alt: no playable direct format for video=\(videoId)", level: "warn")
-        }
-    }
-
-    private func probeMedia(
-        url: URL,
-        headers: [String: String]?,
-        client: String,
-        itag: Int,
-        mode: String
-    ) async -> Bool {
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.timeoutInterval = 10
-        request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
-        if let headers {
-            for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
-        }
-        do {
-            let (data, response) = try await altSession.data(for: request)
-            let http = response as? HTTPURLResponse
-            let status = http?.statusCode ?? 0
-            let contentType = http?.value(forHTTPHeaderField: "Content-Type") ?? "-"
-            let contentRange = http?.value(forHTTPHeaderField: "Content-Range") ?? "-"
-            let ok = status == 200 || status == 206
-            var detail = ""
-            if !ok {
-                let body = String(data: data.prefix(140), encoding: .utf8)?
-                    .replacingOccurrences(of: "\n", with: " ") ?? ""
-                detail = " body=\"\(body)\""
-            }
-            log("probe client=\(client) itag=\(itag) mode=\(mode) http=\(status) " +
-                "contentType=\(String(contentType.prefix(40))) contentRange=\(String(contentRange.prefix(40))) " +
-                "bytes=\(data.count)\(detail)", level: ok ? "info" : "warn")
-            return ok
-        } catch {
-            log("probe client=\(client) itag=\(itag) mode=\(mode) error=\(error.localizedDescription)", level: "warn")
-            return false
-        }
-    }
-
-    private func postAltPlayer(
-        client: AltClient,
-        key: String,
-        videoId: String,
-        info: NativeAudioMessage,
-        cookieHeader: String?
-    ) async throws -> (Int, Data) {
-        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?key=\(key)&prettyPrint=false") else {
-            throw URLError(.badURL)
-        }
-        let body: [String: Any] = [
-            "context": ["client": client.context(hl: info.hl, gl: info.gl, visitorData: info.visitorData)],
-            "videoId": videoId,
-            "contentCheckOk": true,
-            "racyCheckOk": true
-        ]
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        request.timeoutInterval = 10
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(client.userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue(client.clientId, forHTTPHeaderField: "X-YouTube-Client-Name")
-        request.setValue(client.version, forHTTPHeaderField: "X-YouTube-Client-Version")
-        request.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
-        request.setValue("https://www.youtube.com/", forHTTPHeaderField: "Referer")
-        if let visitor = info.visitorData, !visitor.isEmpty {
-            request.setValue(visitor, forHTTPHeaderField: "X-Goog-Visitor-Id")
-        }
-        if let cookieHeader, !cookieHeader.isEmpty {
-            request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
-        }
-        let (data, response) = try await altSession.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        return (status, data)
-    }
-
-    private func youtubeCookieHeader() async -> String? {
-        let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
-            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { all in
-                continuation.resume(returning: all)
-            }
-        }
-        let relevant = cookies.filter { $0.domain.contains("youtube.com") || $0.domain.contains("google.com") }
-        return HTTPCookie.requestHeaderFields(with: relevant)["Cookie"]
-    }
-
-    private func extractAltFormats(_ streaming: [String: Any]?) -> (audio: [AltFormat], muxed: [AltFormat]) {
-        var audio: [AltFormat] = []
-        var muxed: [AltFormat] = []
-        let adaptive = streaming?["adaptiveFormats"] as? [[String: Any]] ?? []
-        let progressive = streaming?["formats"] as? [[String: Any]] ?? []
-        for format in adaptive + progressive {
-            let mime = String(format["mimeType"] as? String ?? "")
-            let lower = mime.lowercased()
-            let isAudioOnly = lower.hasPrefix("audio/")
-            let isMuxedAudio = !isAudioOnly && lower.hasPrefix("video/") &&
-                (lower.contains("mp4a") || lower.contains("opus") || lower.contains("vorbis"))
-            if !isAudioOnly && !isMuxedAudio { continue }
-            let url = String(format["url"] as? String ?? "")
-            let cipher = String((format["signatureCipher"] as? String) ?? (format["cipher"] as? String) ?? "")
-            let hasN = url.contains("?n=") || url.contains("&n=") || cipher.contains("n=")
-            let parsed = AltFormat(
-                itag: (format["itag"] as? NSNumber)?.intValue ?? 0,
-                mimeType: mime,
-                bitrate: (format["bitrate"] as? NSNumber)?.intValue ?? 0,
-                url: url,
-                signatureCipher: cipher,
-                hasN: hasN,
-                isAudioOnly: isAudioOnly,
-                isMuxedAudio: isMuxedAudio
-            )
-            if isAudioOnly { audio.append(parsed) } else { muxed.append(parsed) }
-        }
-        return (audio, muxed)
-    }
-
-    /// Ordered fallback list: audio/mp4 (best <=160 kbps first), then audio/webm, then any other
-    /// direct audio, then muxed MP4 (lowest bitrate first). Duplicate itags are collapsed.
-    private func orderedAltFormats(audio: [AltFormat], muxed: [AltFormat]) -> [(format: AltFormat, kind: String)] {
-        func sortedAudio(_ list: [AltFormat]) -> [AltFormat] {
-            let efficient = list.filter { $0.bitrate > 0 && $0.bitrate <= 160000 }
-                .sorted { $0.bitrate > $1.bitrate }
-            let rest = list.filter { !($0.bitrate > 0 && $0.bitrate <= 160000) }
-                .sorted { ($0.bitrate == 0 ? Int.max : $0.bitrate) > ($1.bitrate == 0 ? Int.max : $1.bitrate) }
-            var seen: Set<Int> = []
-            return (efficient + rest).filter { format in
-                seen.insert(format.itag).inserted
-            }
-        }
-        let directAudio = audio.filter(\.hasDirectURL)
-        let mp4 = directAudio.filter { $0.mimeType.lowercased().hasPrefix("audio/mp4") }
-        let webm = directAudio.filter { $0.mimeType.lowercased().hasPrefix("audio/webm") }
-        let other = directAudio.filter {
-            !$0.mimeType.lowercased().hasPrefix("audio/mp4") && !$0.mimeType.lowercased().hasPrefix("audio/webm")
-        }
-        var result: [(format: AltFormat, kind: String)] = []
-        for format in sortedAudio(mp4) { result.append((format, "audio-mp4")) }
-        for format in sortedAudio(webm) { result.append((format, "audio-webm")) }
-        for format in sortedAudio(other) { result.append((format, "audio")) }
-        var seenMuxed: Set<Int> = []
-        let directMuxed = muxed.filter(\.hasDirectURL).sorted {
-            ($0.bitrate == 0 ? Int.max : $0.bitrate) < ($1.bitrate == 0 ? Int.max : $1.bitrate)
-        }.filter { seenMuxed.insert($0.itag).inserted }
-        for format in directMuxed { result.append((format, "muxed")) }
-        return result
-    }
-
-    private func altFormatSummary(_ formats: [AltFormat]) -> String {
-        formats.prefix(5).map { format in
-            "\(format.itag):\(shortMime(format.mimeType)):\(format.bitrate):url=\(format.url.isEmpty ? 0 : 1):" +
-                "sig=\(format.signatureCipher.isEmpty ? 0 : 1):n=\(format.hasN ? 1 : 0)"
-        }.joined(separator: ", ")
-    }
-
-    private func shortMime(_ mime: String) -> String {
-        String(mime.split(separator: ";").first ?? "")
-    }
-
-    private func doubleValue(_ raw: Any?) -> Double {
-        if let number = raw as? NSNumber { return number.doubleValue }
-        if let text = raw as? String { return Double(text) ?? 0 }
-        return 0
-    }
-
     // MARK: JS evaluation / logging
 
     private func setPagePrepared(_ flag: Bool, reason: String? = nil, videoId: String? = nil) {
@@ -1632,8 +1153,6 @@ final class NativeAudioHandoff: RemotePlaybackHandling {
     }
 
     private func releaseVideo() {
-        cancelAltRequest()
-        clearPendingCandidates()
         cancelHandoffTasks()
         let yielded = pageYielded
         if yielded {
