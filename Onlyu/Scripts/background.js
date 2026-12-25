@@ -12,6 +12,8 @@
 //        b) a page-side interval started by leaveForeground() (every 250 ms),
 //        c) native resume() calls from BackgroundPlaybackKeeper (immediate, then every 250 ms).
 //      A pause after the window (e.g. from the lock screen later on) is respected.
+//      In PiP the floating window's button sends no tap, so a pause is the user's unless it
+//      arrives while the app is being left: within 3 s of going inactive, or 1 s of leaving.
 //   4. Returning to the app: a pause landing just before enterForeground() (the Now Playing /
 //      Dynamic Island tap pauses media as the app activates) is undone if the video was
 //      playing in the background; a pause made earlier is respected.
@@ -25,13 +27,14 @@
 //   6. Picture check on return: iOS can leave the web video's picture stuck while its audio
 //      plays. enterForeground() checks that new frames keep arriving and, if not, tries one
 //      pause+play and then one seek to the current position.
-//   7. Gap measure: for 3 s from going inactive, logs how much audio was lost (media clock
-//      against wall clock). canSkipBackgroundPause() tells BackgroundPauseGuard whether
-//      WebKit's own background pause may be skipped.
+//   7. Gap measure: for 3 s from going inactive, and again from returning, logs how much audio
+//      was lost (media clock against wall clock). canSkipBackgroundPause() tells
+//      BackgroundPauseGuard whether WebKit's own background pause may be skipped. When it is,
+//      native calls leaveForeground(true) and the web video is never handed to native audio.
 (function () {
   'use strict';
 
-  var VERSION = '0.9.5';
+  var VERSION = '0.9.7';
 
   function post(payload) {
     try {
@@ -179,13 +182,13 @@
     gapWatch = null;
   }
 
-  function startGapWatch(video) {
+  function startGapWatch(video, label) {
     cancelGapWatch();
     var now = Date.now();
     // A pause can reach the page before the app says it is going inactive.
     var early = video.paused && lastPauseAt && now - lastPauseAt <= SLOW_TRANSITION_TOLERANCE_MS;
     var watch = {
-      video: video, key: videoKey(), at: now,
+      video: video, key: videoKey(), at: now, label: label,
       from: early ? lastPauseAt : now,
       clock: Number(video.currentTime) || 0,
       pauseAt: early ? lastPauseAt : 0,
@@ -200,15 +203,18 @@
     gapWatch = null;
     var video = watch.video;
     if (handoffActive() || explicitlyPaused() || currentVideo() !== video || videoKey() !== watch.key || video.ended) {
-      log('debug', 'audio gap not measured (audio moved, user pause or another video)');
+      log('debug', 'audio gap ' + watch.label + ' not measured (audio moved, user pause or another video)');
       return;
     }
     var moved = (Number(video.currentTime) || 0) - watch.clock;
     var lost = Math.round(Date.now() - watch.from - moved * 1000 / (video.playbackRate || 1));
     var clock = 'clock moved ' + moved.toFixed(2) + ' s';
-    if (lost < GAP_MIN_MS && !video.paused) { log('info', 'no gap (' + clock + (watch.pauseAt ? ', paused briefly' : '') + ')'); return; }
+    if (lost < GAP_MIN_MS && !video.paused) {
+      log('info', 'no gap ' + watch.label + ' (' + clock + (watch.pauseAt ? ', paused briefly' : '') + ')');
+      return;
+    }
     function offset(at) { return at ? (at >= watch.at ? '+' : '') + String(at - watch.at) : '-'; }
-    log('info', 'audio gap ' + String(Math.max(0, lost)) + ' ms (pause at ' + offset(watch.pauseAt) +
+    log('info', 'audio gap ' + watch.label + ' ' + String(Math.max(0, lost)) + ' ms (pause at ' + offset(watch.pauseAt) +
       ', playing at ' + offset(watch.playingAt) + ', ' + clock + ')');
   }
 
@@ -233,6 +239,19 @@
     return false;
   }
 
+  // What WebKit reports, to tell a visible PiP window from stale PiP state.
+  function pipText(video) {
+    var element = false;
+    var wanted = '-';
+    try { element = document.pictureInPictureElement === video; } catch (e) {}
+    try {
+      var fs = window.__onlyuFs;
+      if (fs && typeof fs.isPiPWanted === 'function') { wanted = String(!!fs.isPiPWanted()); }
+    } catch (e) {}
+    return 'mode=' + String(video.webkitPresentationMode || '-') + ' pipElement=' + String(element) +
+      ' pipWanted=' + wanted;
+  }
+
   function isDroppingPiP() {
     try {
       var fs = window.__onlyuFs;
@@ -244,13 +263,13 @@
   // Logged with what surrounded it, so a wrong call can be found in the device log.
   var assumedUserPauseAt = 0;
 
-  function logAssumedPause(where, video) {
+  function logAssumedPause(where, video, detail) {
     var now = Date.now();
     assumedUserPauseAt = now;
     function ago(at) { return at ? String(now - at) + 'ms' : '-'; }
     log('info', 'pause taken as the user\'s (' + where + '): leaving=' + String(inBackgroundCycle || !!departure) +
       ' tap=' + ago(lastTapAt) + ' control=' + ago(lastControlAt) +
-      ' interruption=' + ago(interruptionAt) + ' ' + stateText());
+      ' interruption=' + ago(interruptionAt) + (detail ? ' ' + detail : '') + ' ' + stateText());
   }
 
   function logAfterAssumedPause(what) {
@@ -618,7 +637,7 @@
    * recognised by a recent touch/click/key event (see isUserInitiatedPause). Without this a stale cycle opened earlier by a swallowed blur would also make
    * the elapsed-time checks think the transition was over before it began.
    */
-  bg.leaveForeground = function () {
+  bg.leaveForeground = function (keepWeb) {
     var now = Date.now();
     logAfterAssumedPause('leaving the app');
     cancelPictureCheck();
@@ -658,7 +677,9 @@
     // WebKit may already have paused during inactivity. Restore the intended state before
     // asking the handoff to yield the web player; the fallback timer covers a failed play.
     if (wasPlaying && savedPlaying && startVideo && startVideo.paused) { tryPlay(startVideo, 'background-entry'); }
-    notifyHandoff('onLeaveForeground', wasPlaying);
+    // With WebKit's background pause skipped, yielding to native audio would be the only break.
+    if (keepWeb) { log('info', 'web video keeps playing; native handoff not used'); }
+    else { notifyHandoff('onLeaveForeground', wasPlaying); }
     if (handoffActive()) { nativeAudioInCycle = true; }
     // Keep the heal timer alive even when a handoff is active: healTick() returns immediately
     // while handoffActive() is true, but if the handoff aborts / never arms (lock race with
@@ -681,6 +702,8 @@
     var returnAudio = nativeAudioInCycle || handoffActive() ? 'native' : 'web';
     cancelGapWatch();
     var transientVideo = !wasCycle ? currentVideo() : null;
+    // The app was never left, so that PiP pause was made over it (e.g. Control Center).
+    if (departureMatches(transientVideo) && departure.pipPause && transientVideo.paused) { markPauseIntent(); }
     var resumeTransient = departureMatches(transientVideo) && departure.playing &&
       !explicitlyPaused() && transientVideo && transientVideo.paused && !transientVideo.ended &&
       !(lastPauseAt >= departure.at && isUserInitiatedPause(lastPauseAt));
@@ -709,6 +732,9 @@
     // Let the handoff unwind/roll back first: it may restore and resume the web video itself,
     // and it may clear its active flag so the final resume below is no longer suppressed.
     notifyHandoff('onEnterForeground', wasPlayingInCycle);
+    // Returning is measured too: a break on unlock would not show otherwise.
+    var current = wasPlayingInCycle && !explicitlyPaused() && !handoffActive() ? video : null;
+    if (current && (!current.paused || resumeOnReturn)) { startGapWatch(current, 'returning'); }
     if (resumeTransient && !handoffActive()) {
       tryPlay(transientVideo, 'inactive-return');
     } else if (resumeOnReturn && !handoffActive()) {
@@ -812,7 +838,7 @@
     var playing = !explicitlyPaused() && (isPlaying(video) ||
       (!!video && !video.ended && !isNativeFullscreen(video) && isTransitionPause(now)));
     departure = { video: video, key: videoKey(), playing: playing, at: now };
-    if (playing && video) { startGapWatch(video); } else { cancelGapWatch(); }
+    if (playing && video) { startGapWatch(video, 'leaving'); } else { cancelGapWatch(); }
     return playing;
   };
 
@@ -871,16 +897,32 @@
 
       lastPauseAt = Date.now();
       // A pause while in Picture-in-Picture comes from the floating PiP window's native
-      // controls; always respect it as a user pause so pause-net never restarts playback.
+      // controls and is the user's, except while the app is being left (e.g. a screen lock).
       if (isInPiP(target) && !target.ended && !isDroppingPiP()) {
         if (interruptionAt && lastPauseAt - interruptionAt <= INTERRUPTION_PAUSE_MS) {
-          log('debug', 'pause while in PiP -> audio interruption ' + stateText());
+          log('debug', 'pause while in PiP -> audio interruption ' + pipText(target) + ' ' + stateText());
           return;
+        }
+        if (!isUserInitiatedPause(lastPauseAt) && !explicitlyPaused() && !handoffActive()) {
+          // Going inactive: leaveForeground() resumes it, enterForeground() records it instead.
+          if (!inBackgroundCycle && departureMatches(target) && departure.playing &&
+              lastPauseAt - departure.at <= TRANSITION_WINDOW_MS) {
+            departure.pipPause = true;
+            log('info', 'PiP pause ' + String(lastPauseAt - departure.at) +
+              ' ms after going inactive -> the system\'s ' + pipText(target) + ' ' + stateText());
+            return;
+          }
+          if (inBackgroundCycle && wasPlaying && lastPauseAt - hiddenAt <= TRANSITION_PAUSE_TOLERANCE_MS) {
+            log('info', 'PiP pause ' + String(lastPauseAt - hiddenAt) +
+              ' ms after leaving -> the system\'s ' + pipText(target) + ' ' + stateText());
+            tryPlay(target, 'pip-pause-net');
+            return;
+          }
         }
         markPauseIntent();
         pipPauseIntentAt = lastPauseAt;
         stopHealTimer();
-        logAssumedPause('PiP', target);
+        logAssumedPause('PiP', target, pipText(target));
         return;
       }
       // A pause observed in native fullscreen before departure may be a native

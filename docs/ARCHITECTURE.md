@@ -221,7 +221,7 @@ Owned by `BrowserController`; created after the web view. Listens on `Notificati
 | --- | --- |
 | `UIApplication.willResignActiveNotification` | Snapshot playback intent with `prepareDeparture()`. Temporary inactivity leaves the audio session and player ownership unchanged. |
 | `UIApplication.didBecomeActiveNotification` | End background work and call `enterForeground()`. Restore the audio session and native handoff only after actual background entry. A transient interruption can restore playback if the same video was playing and the user did not pause it. |
-| `UIApplication.didEnterBackgroundNotification` | Activate the audio session, start the native handoff and call `leaveForeground()` to commit the background cycle. Install web fallback remote controls when appropriate. Begin the background task and run up to 20 resume attempts 150 ms apart. |
+| `UIApplication.didEnterBackgroundNotification` | Activate the audio session, start the native handoff (or stand it down when the pause guard is armed) and call `leaveForeground(keepWeb)` to commit the background cycle. Install web fallback remote controls when appropriate. Begin the background task and run up to 20 resume attempts 150 ms apart. |
 | `UIApplication.willEnterForegroundNotification` | Cancel the resume task, end the background task. Does **not** re-activate the audio session (it is already active from backgrounding and must stay inactive once in foreground) |
 | `AVAudioSession.interruptionNotification` `.began` | Evaluate `window.__onlyuBg.interruptionBegan()` (true when playing, or when a pause the user did not make landed within the last 1.5 s, because WebKit often pauses first) and remember the answer in `wasPlayingAtInterruption`; diagnostics log `audio interruption began (reason=… category=… mode=… otherAudio=… nativePrepared=…)` and `interruption began: wasPlaying=… nativePrepared=…` |
 | `AVAudioSession.interruptionNotification` `.ended` | If the system passed `.shouldResume`: re-activate the audio session; if `nativeHandoff.isPrepared`, resume the native player; else if the video was playing when the interruption began, evaluate `window.__onlyuBg.resumeAfterInterruption()` and log/diagnostics on success |
@@ -236,6 +236,8 @@ On background entry WebKit's `WKContentView _applicationDidEnterBackground` inte
 - A lock-screen pause or headphone disconnect while away delivers the skipped call, so the page can go idle.
 - `_applicationWillEnterForeground` is untouched. All recovery paths above remain as the fallback. If the answer from the page arrives after WebKit's call, the call goes through as before.
 - Risk: the page is not told it is in the background and may keep drawing; watch battery and heat. If it misbehaves, remove the guard and keep the gap log.
+
+**No player switch while armed (build 58).** Before build 58 the native audio handoff still ran on lock even though the web video was no longer paused, and switching players was itself the break (on lock and again on unlock). `handleDidEnterBackground()` reads `isArmed` once: if true it calls `NativeAudioHandoff.standDown()` instead of `willResignActive()`, and `leaveForeground(true)` on the page. The muted native player stays silent, unlock neither seeks nor restarts the web video, and `WebFallbackRemoteControl` owns the lock-screen controls throughout. The handoff remains the fallback whenever the guard isn't armed (fullscreen, PiP, a lock faster than the arm, hook unavailable).
 
 ### `NowPlayingCenter` (`App/NowPlayingCenter.swift`)
 

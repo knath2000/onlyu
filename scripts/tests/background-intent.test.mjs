@@ -77,6 +77,23 @@ function fullscreenPage() {
   return page;
 }
 
+// A handoff that would pause the web video, as native-audio.js does when it yields.
+function yieldingHandoff(window, video) {
+  const left = { calls: 0 };
+  window.__onlyuHandoff = {
+    active: () => false,
+    isPlaying: () => false,
+    onLeaveForeground: () => { left.calls += 1; video.pause(); },
+  };
+  return left;
+}
+
+function pipPage() {
+  const page = makePage();
+  page.video.webkitPresentationMode = 'picture-in-picture';
+  return page;
+}
+
 function leaveFullscreen({ video, fire }) {
   video.webkitDisplayingFullscreen = false;
   fire('webkitendfullscreen', { target: video });
@@ -198,6 +215,7 @@ const cases = {
       const { bg, video, systemPause } = makePage();
       video.webkitPresentationMode = 'picture-in-picture';
       bg.leaveForeground();
+      await sleep(1100);
       if (pauseFirst) systemPause();
       assert.equal(bg.interruptionBegan(), true);
       if (!pauseFirst) systemPause();
@@ -345,9 +363,60 @@ const cases = {
     const pip = makePage();
     pip.video.webkitPresentationMode = 'picture-in-picture';
     pip.bg.leaveForeground();
+    await sleep(1100);
     pip.systemPause();
     await sleep(1600);
     assert.equal(pip.bg.interruptionBegan(), false, 'older PiP pause is the user\'s');
+  },
+  // PiP: a pause while the app is being left is the system's; a later one is the user's.
+  async 'PiP: a system pause while leaving keeps audio going'() {
+    const { bg, video, systemPause } = pipPage();
+    bg.prepareDeparture();
+    await sleep(1500);
+    systemPause();
+    assert.equal(bg.isExplicitlyPaused(), false);
+    assert.equal(bg.leaveForeground(), true);
+    await sleep(20);
+    assert.equal(video.paused, false);
+  },
+  async 'PiP: a system pause just after leaving is undone'() {
+    const { bg, video, systemPause } = pipPage();
+    bg.prepareDeparture();
+    bg.leaveForeground();
+    await sleep(200);
+    systemPause();
+    assert.equal(bg.isExplicitlyPaused(), false);
+    assert.equal(video.paused, false);
+  },
+  async 'PiP: a pause after leaving sticks'() {
+    const { bg, video, systemPause } = pipPage();
+    bg.prepareDeparture();
+    bg.leaveForeground();
+    await sleep(1100);
+    systemPause();
+    assert.equal(video.paused, true);
+    assert.equal(bg.resume(), false);
+    await sleep(600);
+    assert.equal(video.paused, true);
+  },
+  async 'PiP: a pause right after a tap stays paused when leaving'() {
+    const { bg, video, tap, element, systemPause } = pipPage();
+    bg.prepareDeparture();
+    tap(element());
+    systemPause();
+    assert.equal(bg.leaveForeground(), false);
+    await sleep(600);
+    assert.equal(video.paused, true);
+  },
+  async 'PiP: a pause while only inactive stays paused on return'() {
+    const { bg, video, systemPause } = pipPage();
+    bg.prepareDeparture();
+    await sleep(500);
+    systemPause();
+    bg.enterForeground();
+    await sleep(20);
+    assert.equal(video.paused, true);
+    assert.equal(bg.isExplicitlyPaused(), true);
   },
   // Fullscreen controls send no tap, so a pause there is only assumed to be the user's.
   async 'fullscreen Play works after a fullscreen pause'() {
@@ -501,7 +570,7 @@ const cases = {
     bg.prepareDeparture();
     bg.leaveForeground();
     await sleep(3300);
-    assert.ok(logs().some((m) => m.startsWith('no gap (clock moved')), logs().join('|'));
+    assert.ok(logs().some((m) => m.startsWith('no gap leaving (clock moved')), logs().join('|'));
   },
   async 'a pause while leaving is logged as a gap'() {
     const { bg, video, logs, systemPause } = makePage();
@@ -513,14 +582,55 @@ const cases = {
     await sleep(600);
     video.frozen = false;
     await sleep(2500);
-    assert.ok(logs().some((m) => /^audio gap \d+ ms \(pause at \+\d+, playing at \+\d+, clock moved /.test(m)), logs().join('|'));
+    assert.ok(logs().some((m) => /^audio gap leaving \d+ ms \(pause at \+\d+, playing at \+\d+, clock moved /.test(m)), logs().join('|'));
   },
   async 'a silent clock while not paused is logged as a gap'() {
     const { bg, video, logs } = makePage();
     bg.prepareDeparture();
     video.frozen = true;
     await sleep(3300);
-    assert.ok(logs().some((m) => m.startsWith('audio gap ') && m.includes('pause at -')), logs().join('|'));
+    assert.ok(logs().some((m) => m.startsWith('audio gap leaving ') && m.includes('pause at -')), logs().join('|'));
+  },
+  // The web video keeps playing while locked: the page never yields to the native player.
+  async 'keeping the web video does not hand off to native audio'() {
+    const { bg, video, window, logs } = makePage();
+    const left = yieldingHandoff(window, video);
+    bg.prepareDeparture();
+    bg.leaveForeground(true);
+    await sleep(20);
+    assert.equal(left.calls, 0);
+    assert.equal(video.paused, false);
+    assert.ok(logs().includes('web video keeps playing; native handoff not used'), logs().join('|'));
+  },
+  async 'leaving without the guard still hands off'() {
+    const { bg, video, window } = makePage();
+    const left = yieldingHandoff(window, video);
+    bg.prepareDeparture();
+    bg.leaveForeground(false);
+    assert.equal(left.calls, 1);
+  },
+  async 'keeping the web video: a lock-screen pause sticks through return'() {
+    const { bg, video } = makePage();
+    bg.prepareDeparture();
+    bg.leaveForeground(true);
+    bg.remotePause();
+    await sleep(600);
+    bg.enterForeground();
+    await sleep(20);
+    assert.equal(video.paused, true);
+    assert.equal(bg.isExplicitlyPaused(), true);
+  },
+  async 'a gap on return is logged as returning'() {
+    const { bg, video, logs } = makePage();
+    bg.prepareDeparture();
+    bg.leaveForeground(true);
+    await sleep(100);
+    bg.enterForeground();
+    video.frozen = true;
+    await sleep(600);
+    video.frozen = false;
+    await sleep(2600);
+    assert.ok(logs().some((m) => /^audio gap returning \d+ ms /.test(m)), logs().join('|'));
   },
   async 'an early return logs no gap result'() {
     const { bg, logs } = makePage();

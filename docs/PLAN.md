@@ -288,6 +288,8 @@ Known limits: the 500 ms loops that reclaim the audio session also run during ca
 
 **Follow-up (build 45, `fullscreen.js` v0.3.1):** the first tap on a new video could show only the miniplayer and PiP buttons, because YouTube creates its controls overlay on that tap. Fixed and ✅ confirmed by the user on the phone 2026-12-24. `USERSCRIPTS.md` §3.10, `TESTING.md` §21.
 
+**Follow-up (builds 57–58, `background.js` v0.9.7):** locking during PiP no longer leaves playback paused, and inline and miniplayer video keep playing through lock and unlock without switching to the native audio player. The user reported it seemed to work on the phone 2026-12-25; no log reviewed. `ARCHITECTURE.md` §7, `TESTING.md` §32–§33.
+
 ### Phase 6 — Hardening, diagnostics & polish
 
 - [ ] Diagnostics sheet: app/build, script versions installed, content-rule compile status + rule count, prune/dismiss counters, SSAI seen, current URL, video present, last log lines, "Reload page", "Copy diagnostics"

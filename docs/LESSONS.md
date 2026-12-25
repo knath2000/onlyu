@@ -1,6 +1,6 @@
 # What has been achieved and learned
 
-A summary as of 2026-12-25 (build 56; the table does not list every build between 48 and 56). Task detail is in [PLAN.md](PLAN.md), manual checks in [TESTING.md](TESTING.md), script specs in [USERSCRIPTS.md](USERSCRIPTS.md). Update this file when a stage lands or something surprising turns up.
+A summary as of 2026-12-25 (build 58; the table does not list every build between 48 and 58). Task detail is in [PLAN.md](PLAN.md), manual checks in [TESTING.md](TESTING.md), script specs in [USERSCRIPTS.md](USERSCRIPTS.md). Update this file when a stage lands or something surprising turns up.
 
 ## Achieved
 
@@ -19,13 +19,15 @@ A summary as of 2026-12-25 (build 56; the table does not list every build betwee
 | Picture no longer stuck under running audio after returning from another app (build 46) | Confirmed by the user; cause not checked against a log |
 | Opening the player's settings menu no longer leaves the video paused (build 48) | Confirmed by the user; no log reviewed |
 | YouTube's fullscreen panel no longer drawn over the inline watch page (build 56) | Confirmed by the user; no log reviewed |
+| Playback carries through lock and unlock, inline and miniplayer (builds 57–58) | User reported it seemed to work; no log reviewed |
 
 Still to build: Phase 6 (hardening, diagnostics, polish). The native video player was tried and dropped (below). The sleep timer and Shorts hiding were removed from the plan.
 
 ## Lessons: iOS and WebKit
 
 - **A playing clock doesn't mean a moving picture.** After a return, audio can run while the picture is frozen; `paused` and `currentTime` both look healthy. Check that new frames keep coming (`requestVideoFrameCallback`): one frame can be drawn by a seek on a picture that then stays frozen.
-- **The page can't tell who paused.** Fullscreen and PiP controls send no DOM click, and the system pauses with the same event. A pause counts as the user's from a recognised control or tap, or in PiP or fullscreen by assumption. The assumed ones are logged (`pause taken as the user's`).
+- **Switching players is itself a gap.** The native audio handoff worked around WebKit's background pause. Once that pause is skipped (`BackgroundPauseGuard`), yielding to a second player on lock and back on unlock is the only break left, so the web video keeps playing.
+- **The page can't tell who paused.** Fullscreen and PiP controls send no DOM click, and the system pauses with the same event. A pause counts as the user's from a recognised control or tap, or in PiP or fullscreen by assumption. The assumed ones are logged (`pause taken as the user's`). The assumption does not hold while the app is being left: a screen lock can pause a video that reports PiP, so a PiP pause with no tap just then is the system's.
 - **A guess must be reversible.** Fullscreen's Play sends no tap either, so a recorded guess made the script pause every Play, and playback stayed blocked after leaving fullscreen. A guessed pause now gives way to the next `play`; only a pause known to be the user's is enforced, and in fullscreen even that one gives way to a `play` the script didn't start (Play there sends no tap).
 - **Test stubs must fire media events.** The harness's `play()` didn't fire `play`/`playing`, which hid that bug.
 - **Only native knows the app is leaving.** WebKit fires `blur` and `visibilitychange` in the foreground too. Only `willResignActive` starts a background cycle and only `didBecomeActive` ends it.
@@ -64,6 +66,9 @@ Plan a stage, add logging where the cause is unknown, build with harness cases, 
 
 ## Known limits and open checks
 
+- Fullscreen and PiP are outside the pause guard: locking there still switches players or resumes after a pause, so a short dip is possible.
+- Whether iOS pauses PiP on lock, and whether a PiP window was visible when WebKit reported PiP, are not proven (build 57). The `PiP pause` lines log `mode=`, `pipElement=` and `pipWanted=`.
+- Taking the exclusive audio session on lock could still cause a small gap; check the `no gap` / `audio gap` lines before changing it.
 - Which path left YouTube stuck in fullscreen (before build 56) is not known. A `YouTube still thought it was fullscreen` line in Diagnostics, with the lines before it, would show it.
 - A call may still be contested on videos using native audio (500 ms audio-session reclaim loops).
 - Adding to an empty queue after a video has finished but is still open doesn't start the new video.

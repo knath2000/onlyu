@@ -574,3 +574,35 @@ Copy Diagnostics before closing the app. Expect `pause guard: installed`, then `
 | 31.5 | Stay in fullscreen, then in PiP, for a while | Both stay open; no unexpected pause |
 
 Copy Diagnostics after a pass. A `YouTube still thought it was fullscreen` line, with the lines before it, identifies what left the state stuck.
+
+## 32. Audio continues when locking during PiP (build 57; shipped with 58)
+
+`background.js` v0.9.6 (USERSCRIPTS.md §2, item 11).
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 32.1 | Play in PiP and lock | Audio continues for 2+ minutes |
+| 32.2 | Start PiP, return to the video page, lock | Audio continues |
+| 32.3 | Play inline without ever using PiP, lock | Audio continues, no gap |
+| 32.4 | Lock, wait a few seconds, pause from the lock screen | Stays paused; Play resumes |
+| 32.5 | Pause in the PiP window, then lock | Stays silent |
+| 32.6 | Pause PiP from Control Center over the open app, close it | Stays paused |
+
+Copy Diagnostics after 32.2, before closing the app. Expect `PiP pause N ms after going inactive -> the system's` (or `after leaving`), `leaveForeground: playing=true` and `background-entry: play() resolved`. A very short dip is possible, because playback resumes after the pause. If `mode=` says PiP with no window visible, the stale PiP state is a separate bug. If `play()` is rejected or pauses repeat, iOS is refusing PiP playback while locked.
+
+## 33. Lock and unlock without a break (build 58, ✅ confirmed by the user 2026-12-25)
+
+`background.js` v0.9.7 (USERSCRIPTS.md §2, item 12; ARCHITECTURE.md §7). Use a video with a native player ready (`prepared=1` in the log).
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 33.1 | Play inline, lock 5 s, unlock; repeat with 2+ minutes | No audible break either way; lock-screen controls stay |
+| 33.2 | Lock right after pressing Play; lock and unlock quickly several times | Audio continues |
+| 33.3 | The same from the miniplayer | As 33.1 |
+| 33.4 | Lock-screen pause, play, seek, next; unlock after a pause | All work; the pause survives unlocking |
+| 33.5 | Unplug headphones while locked; take a call; let the queue advance | Pauses; resumes after the call only; next video plays |
+| 33.6 | Fullscreen and PiP | No worse than build 57 |
+
+The user reported that build 58 seemed to work. Which rows of §32 and §33 were run is not recorded and no Diagnostics log was reviewed.
+
+Copy Diagnostics before closing the app. Expect `pause guard: armed`, `skipped WebKit's background pause`, `web video keeps playing`, and `no gap leaving` / `no gap returning`; no `handoff yield` or `handoffReturn`. A gap next to `remote-control: installed` or `audio session restored` points to the audio session. Watch battery and heat.

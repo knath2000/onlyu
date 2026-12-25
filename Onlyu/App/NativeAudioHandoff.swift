@@ -757,6 +757,23 @@ final class NativeAudioHandoff: RemotePlaybackHandling {
         }
     }
 
+    /// Called instead of `willResignActive()` when the web video keeps playing while away.
+    /// The muted player stays silent: `leftForeground` with `handoffAborted` refuses any late
+    /// start, and `didBecomeActive()` then neither seeks nor restarts the web video.
+    func standDown() {
+        cancelHandoffTasks()
+        leftForeground = true
+        wasPlayingAtLeave = false
+        pageYielded = false
+        handoffQueuedTime = nil
+        handoffQueuedRate = nil
+        handoffAborted = true
+        pendingHandoff = false
+        inHandoff = false
+        if let player, player.rate != 0 { player.pause() }
+        log("leave: web video keeps playing; native stays muted")
+    }
+
     private func cancelHandoffTasks() {
         handoffGeneration += 1
         handoffSeekPending = false

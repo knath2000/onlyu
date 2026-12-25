@@ -33,7 +33,11 @@ final class BackgroundPauseGuard {
             level: installed ? "info" : "warn")
     }
 
+    /// True when WebKit's next background pause for the armed web view will be skipped.
+    var isArmed: Bool { Self.original != nil && armedWebView != nil }
+
     func arm(_ webView: WKWebView) {
+        guard Self.original != nil else { return }
         armedWebView = webView
         log("pause guard: armed")
     }

@@ -18,9 +18,13 @@ import WebKit
 ///    when the system says `.shouldResume`.
 @MainActor
 final class BackgroundPlaybackKeeper {
-    private static let prepareDepartureJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.prepareDeparture && window.__onlyuBg.prepareDeparture());}catch(e){return false;}})()"
-    private static let canSkipPauseJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.canSkipBackgroundPause && window.__onlyuBg.canSkipBackgroundPause());}catch(e){return false;}})()"
-    private static let leaveForegroundJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.leaveForeground && window.__onlyuBg.leaveForeground());}catch(e){return false;}})()"
+    /// One round trip, so a fast lock is less likely to beat the pause guard.
+    /// 0 = not playing, 1 = playing, 2 = playing and WebKit's background pause may be skipped.
+    private static let prepareDepartureJS = "(function(){try{var b=window.__onlyuBg;if(!(b&&b.prepareDeparture&&b.prepareDeparture()))return 0;return b.canSkipBackgroundPause&&b.canSkipBackgroundPause()?2:1;}catch(e){return 0;}})()"
+    /// `keepWeb`: the web video keeps playing, so the page must not yield to native audio.
+    private static func leaveForegroundJS(keepWeb: Bool) -> String {
+        "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.leaveForeground && window.__onlyuBg.leaveForeground(\(keepWeb)));}catch(e){return false;}})()"
+    }
     private static let enterForegroundJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.enterForeground && window.__onlyuBg.enterForeground());}catch(e){return false;}})()"
     private static let resumeJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.resume && window.__onlyuBg.resume());}catch(e){return false;}})()"
     private static let interruptionBeganJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.interruptionBegan && window.__onlyuBg.interruptionBegan());}catch(e){return false;}})()"
@@ -160,13 +164,10 @@ final class BackgroundPlaybackKeeper {
         pauseGuard.disarm()
         Task { [weak self] in
             guard let self, !self.enteredBackground, self.lifecycleGeneration == generation else { return }
-            let playing = await self.evaluateBool(Self.prepareDepartureJS)
+            let state = await self.evaluateNumber(Self.prepareDepartureJS)
             guard self.lifecycleGeneration == generation else { return }
-            if playing, let webView = self.webViewProvider() {
-                let canSkip = await self.evaluateBool(Self.canSkipPauseJS)
-                guard self.lifecycleGeneration == generation else { return }
-                if canSkip { self.pauseGuard.arm(webView) }
-            }
+            let playing = state > 0
+            if state == 2, let webView = self.webViewProvider() { self.pauseGuard.arm(webView) }
             self.diagnostics.appendLog(
                 script: "background",
                 level: "debug",
@@ -215,8 +216,14 @@ final class BackgroundPlaybackKeeper {
         guard !enteredBackground else { return }
         enteredBackground = true
         let generation = lifecycleGeneration
+        // Read once: the native handoff and the page must agree on who keeps playing.
+        let keepWeb = pauseGuard.isArmed
         let activated = PlaybackAudioSession.activate()
-        nativeHandoff.willResignActive()
+        if keepWeb {
+            nativeHandoff.standDown()
+        } else {
+            nativeHandoff.willResignActive()
+        }
         let session = audioSessionStatus(activated)
         let hasTask = beginBackgroundTask()
         Log.background.info("didEnterBackground: \(session, privacy: .public) task=\(hasTask, privacy: .public)")
@@ -228,7 +235,7 @@ final class BackgroundPlaybackKeeper {
 
         Task { [weak self] in
             guard let self, self.enteredBackground, self.lifecycleGeneration == generation else { return }
-            let playing = await self.evaluateBool(Self.leaveForegroundJS)
+            let playing = await self.evaluateBool(Self.leaveForegroundJS(keepWeb: keepWeb))
             guard self.enteredBackground, self.lifecycleGeneration == generation else { return }
             let hasVideo = playing ? true : await self.evaluateBool(Self.hasPlayableVideoJS)
             guard self.enteredBackground, self.lifecycleGeneration == generation else { return }
@@ -501,6 +508,12 @@ final class BackgroundPlaybackKeeper {
     }
 
     // MARK: JS evaluation
+
+    private func evaluateNumber(_ script: String) async -> Int {
+        guard let webView = webViewProvider(),
+              let value = try? await webView.evaluateJavaScript(script) as? NSNumber else { return 0 }
+        return value.intValue
+    }
 
     private func evaluateBool(_ script: String) async -> Bool {
         await evaluateBoolReportingErrors(script, label: nil).value
