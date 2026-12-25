@@ -496,3 +496,15 @@ The feed reloads fully, so it may go blank briefly and the topic chip resets to 
 | 26.8 | Leave it alone while playing | Hides after about 1.2 s |
 
 In Diagnostics, a tap hide logs `playback controls hidden (video-tap)` and the timer logs `auto-hidden`.
+
+## 27. No PiP icon off video pages (build 52, ✅ confirmed by the user 2026-12-24)
+
+`fullscreen.js` v0.3.4 (USERSCRIPTS.md §3.9).
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 27.1 | Visit Home, search, Subscriptions, You and several channel pages, scrolling past playing previews | No PiP icon |
+| 27.2 | Open a video, then go to its channel | The icon goes within about 2 s |
+| 27.3 | Open a video | PiP, chevron, autoplay, CC and settings appear and work |
+| 27.4 | Shrink to the miniplayer and expand again | The icon is still on the video |
+| 27.5 | Start PiP, then browse | The PiP window stays open |

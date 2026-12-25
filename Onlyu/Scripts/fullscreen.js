@@ -81,7 +81,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3.3';
+  var VERSION = '0.3.4';
 
   function post(payload) {
     try {
@@ -635,6 +635,33 @@
 
   var lastMissingLogAt = 0;
 
+  // YouTube keeps an empty player on browsing pages, so Onlyu's controls are limited to video
+  // pages (same pattern as miniplayer.js).
+  var WATCH_RE = /^\/(watch|shorts)\b/;
+  var WATCH_PAGE_ATTR = 'data-onlyu-watch-page';
+
+  function onWatchPage() {
+    try { return WATCH_RE.test(location.pathname); } catch (e) { return false; }
+  }
+
+  // Marks <html> with the page type and, off a video page, removes the PiP button. The
+  // top-controls layer is hidden by CSS rather than removed: it can hold YouTube's buttons.
+  function syncWatchPage() {
+    var watch = onWatchPage();
+    try {
+      var root = document.documentElement;
+      var value = watch ? '1' : '0';
+      if (root && root.getAttribute(WATCH_PAGE_ATTR) !== value) { root.setAttribute(WATCH_PAGE_ATTR, value); }
+      if (!watch) {
+        var buttons = document.querySelectorAll('[' + PIP_BUTTON_ATTR + '="1"]');
+        for (var i = 0; i < buttons.length; i++) {
+          if (buttons[i].parentNode) { buttons[i].parentNode.removeChild(buttons[i]); }
+        }
+      }
+    } catch (e) {}
+    return watch;
+  }
+
   function ensureStyle() {
     if (document.getElementById && document.getElementById(STYLE_ID)) { return; }
     var parent = document.head || document.documentElement;
@@ -741,7 +768,9 @@
         'html.onlyu-controls .onlyu-pip-button {',
         '  display: inline-flex !important; width: 40px !important; min-width: 40px !important;',
         '  height: 40px !important; flex: 0 0 auto !important;',
-        '}'
+        '}',
+        // Off a video page the whole layer is hidden (see syncWatchPage). Keep this last.
+        'html[data-onlyu-watch-page="0"] [data-onlyu-top-controls="1"] { display: none !important; }'
       ].join('\n');
       parent.appendChild(style);
     } catch (e) {}
@@ -1091,6 +1120,7 @@
   }
 
   function ensurePipButton(forceLayout) {
+    if (!syncWatchPage()) { return; }
     var shouldLayout = forceLayout !== false;
     ensureStyle();
     var player = findPlayerContainer();
@@ -1810,6 +1840,7 @@
   }
 
   function placeTopControls(forceScan) {
+    if (!syncWatchPage()) { return; }
     if (window.__onlyuTopPlacing) { return; }
     var player = findPlayerContainer();
     if (!player) { return; }

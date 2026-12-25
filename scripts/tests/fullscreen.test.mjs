@@ -362,7 +362,7 @@ function queryOne(selector, scope) {
 
 globalThis.window = globalThis;
 globalThis.top = globalThis;
-globalThis.location = { hostname: 'm.youtube.com' };
+globalThis.location = { hostname: 'm.youtube.com', pathname: '/watch' };
 globalThis.Element = FakeElement;
 globalThis.HTMLVideoElement = FakeVideoElement;
 globalThis.document = {
@@ -448,7 +448,7 @@ const logs = () => messages.filter((m) => m.type === 'log').map((m) => m.message
 
 // --- install -------------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.3.3'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.3.4'),
   'scriptInstalled posted'
 );
 
@@ -1093,6 +1093,47 @@ await new Promise((resolve) => setTimeout(resolve, 1550));
 assert.equal(window.__onlyuFs.isDroppingPiP(), false);
 fire(winListeners, 'webkitendfullscreen', mainVideo);
 await new Promise((resolve) => setTimeout(resolve, 1150));
+
+// --- No PiP button off video pages (§27) ------------------------------------------------
+{
+  const sweepPage = () => fire(docListeners, 'yt-page-data-updated', mainVideo);
+  const pageFlag = () => document.documentElement.getAttribute('data-onlyu-watch-page');
+  const dropButtons = () => { for (const b of allButtons()) b.parentNode.removeChild(b); };
+
+  // A channel page: no video controls, only the player container, which can have a size.
+  location.pathname = '/@channel';
+  overlayMissing = true;
+  dropButtons();
+  sweepPage();
+  assert.equal(allButtons().length, 0, 'no PiP button on a channel page');
+
+  location.pathname = '/watch';
+  overlayMissing = false;
+  sweepPage();
+  assert.equal(allButtons().length, 1, 'PiP button on a video page');
+  assert.equal(pageFlag(), '1');
+
+  location.pathname = '/@channel';
+  sweepPage();
+  assert.equal(allButtons().length, 0, 'leaving the video page removes the button');
+  assert.equal(pageFlag(), '0');
+
+  // YouTube's own buttons stay where they are while off a video page.
+  const feedRow = new FakeNode('div');
+  for (const b of [ccButton, settingsButton]) feedRow.appendChild(b);
+  sweepPage();
+  window.__onlyuTopControls.place();
+  assert.equal(ccButton.parentNode, feedRow, 'CC is not moved off a video page');
+  assert.equal(settingsButton.parentNode, feedRow, 'settings is not moved off a video page');
+  const css = styleNodes['onlyu-pip-style'].textContent;
+  assert.ok(css.includes('html[data-onlyu-watch-page="0"] [data-onlyu-top-controls="1"] { display: none !important; }'), 'top-controls layer hidden off video pages');
+
+  location.pathname = '/watch';
+  sweepPage();
+  assert.equal(pageFlag(), '1');
+  assert.equal(allButtons().length, 1, 'returning restores exactly one button');
+  assert.equal(allButtons()[0].parentNode, portalNode(), 'button is back in the layer');
+}
 
 console.log('fullscreen.js harness: all checks passed');
 process.exit(0);
