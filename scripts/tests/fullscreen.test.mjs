@@ -436,7 +436,7 @@ const logs = () => messages.filter((m) => m.type === 'log').map((m) => m.message
 
 // --- install -------------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.2.7'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.3.0'),
   'scriptInstalled posted'
 );
 
@@ -580,7 +580,9 @@ assert.equal(document.fullscreenElement, mainVideo, 'fullscreenElement set on na
 mainVideo._mode = 'picture-in-picture';
 const endWhilePiP = fire(winListeners, 'webkitendfullscreen', mainVideo);
 assert.equal(endWhilePiP.stopped, true, 'end-fullscreen swallowed while switching to PiP');
-// Unsolicited PiP entry (e.g. swipe-up to Home from fullscreen): do not arm the guard,
+// Past the grace period after fullscreen, PiP counts as coming from the inline player.
+await new Promise((resolve) => setTimeout(resolve, 1100));
+// Unsolicited PiP entry from the inline player: do not arm the guard,
 // let the event propagate, and immediately exit back to inline.
 const sysPipEntry = fire(winListeners, 'webkitpresentationmodechanged', mainVideo);
 assert.equal(sysPipEntry.stopped, false, 'unsolicited PiP entry event is not swallowed');
@@ -849,6 +851,38 @@ assert.equal(hiddenCC.getAttribute('data-onlyu-top-kind'), null, 'hidden duplica
   assert.ok(logs().some((m) => /playback controls auto-hidden/.test(m)), 'auto-hide is logged');
   assert.ok(logs().some((m) => /playback controls shown/.test(m)), 'show is logged');
 }
+
+// End the PiP left from above, then run the fullscreen -> PiP decisions. Last in the file
+// because they wait out real timers.
+mainVideo._mode = 'inline';
+fire(winListeners, 'leavepictureinpicture', mainVideo);
+mainVideo._mode = 'fullscreen';
+fire(winListeners, 'webkitbeginfullscreen', mainVideo);
+// PiP from the fullscreen player's own button: kept while the app stays active.
+let leaving = false;
+window.__onlyuBg = { isLeaving: () => leaving };
+mainVideo._mode = 'picture-in-picture';
+fire(winListeners, 'webkitpresentationmodechanged', mainVideo);
+assert.equal(window.__onlyuFs.isDroppingPiP(), true, 'still deciding');
+await new Promise((resolve) => setTimeout(resolve, 350));
+assert.equal(mainVideo._mode, 'picture-in-picture', 'PiP button in fullscreen keeps PiP');
+assert.equal(window.__onlyuFs.isDroppingPiP(), false);
+fire(winListeners, 'leavepictureinpicture', mainVideo);
+
+// The same entry while the app is being left becomes audio only.
+mainVideo._mode = 'fullscreen';
+fire(winListeners, 'webkitbeginfullscreen', mainVideo);
+mainVideo._mode = 'picture-in-picture';
+fire(winListeners, 'webkitpresentationmodechanged', mainVideo);
+leaving = true;
+await new Promise((resolve) => setTimeout(resolve, 350));
+assert.equal(mainVideo._mode, 'inline', 'PiP closed when leaving the app');
+assert.equal(window.__onlyuFs.isDroppingPiP(), true, 'pauses from closing it are not the user\'s');
+assert.equal(window.__onlyuFs.isPiPWanted(), false);
+await new Promise((resolve) => setTimeout(resolve, 1550));
+assert.equal(window.__onlyuFs.isDroppingPiP(), false);
+fire(winListeners, 'webkitendfullscreen', mainVideo);
+await new Promise((resolve) => setTimeout(resolve, 1150));
 
 console.log('fullscreen.js harness: all checks passed');
 process.exit(0);

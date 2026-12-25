@@ -23,7 +23,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.7-spike';
+  var VERSION = '0.2.8-spike';
   var SCRIPT = 'native-audio';
   // Kill switch for isolating audio-session interference: launch with
   // ONLYU_DISABLE_NATIVE_AUDIO=1 (native injects window.__onlyuDisableNativeAudio).
@@ -959,7 +959,10 @@
       return;
     }
     var video = currentVideo();
-    if (video && (
+    // A PiP that fullscreen.js is closing because the app was left doesn't count.
+    var fs = window.__onlyuFs;
+    var closingPiP = !!(fs && typeof fs.isDroppingPiP === 'function' && fs.isDroppingPiP());
+    if (video && !closingPiP && (
       (typeof document !== 'undefined' && document.pictureInPictureElement === video) ||
       video.webkitPresentationMode === 'picture-in-picture' ||
       video.webkitPresentationMode === 'minimized'

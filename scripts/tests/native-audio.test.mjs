@@ -76,7 +76,7 @@ globalThis.fetch = async (url) => {
 vm.runInThisContext(code, { filename: 'native-audio.js' });
 
 // --- Install / passive? --------------------------------------------------------
-assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'native-audio' && m.version === '0.2.7-spike'), 'scriptInstalled posted');
+assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'native-audio' && m.version === '0.2.8-spike'), 'scriptInstalled posted');
 assert.ok(hasLog('fetch hook installed'), 'fetch hook installed');
 const api = window.__onlyuNativeAudio;
 assert.ok(api && api.spike === true, '__onlyuNativeAudio exposed');

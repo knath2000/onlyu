@@ -80,9 +80,9 @@ Test-set note: keep a stable list of at least five videos that normally show a p
 | 4.9 | Rotate while in PiP and after returning | PiP window and watch page adapt; no clipping |
 | 4.10 | Play a Short, then a normal video, then try fullscreen | Normal video fullscreen works; Short behaviour documented without crash |
 
-## 5. Queue & sleep timer (Phase 5)
+## 5. Queue (Phase 5)
 
-Sleep timer rows 5.14–5.16 are implemented in the Phase 5 follow-up; the queue core rows 5.1–5.13 are in v0.6.0 (build 20).
+Rows 5.1–5.13 are in v0.6.0 (build 20).
 
 | ID | Steps | Expected |
 | --- | --- | --- |
@@ -99,9 +99,6 @@ Sleep timer rows 5.14–5.16 are implemented in the Phase 5 follow-up; the queue
 | 5.11 | With repeat on, let the last item end; with shuffle on, let items end | Repeat wraps to the first item; shuffle plays every remaining item once (with repeat, a new shuffled round follows); toggling repeat/shuffle is reflected by the icon colour (white = on) and persists |
 | 5.12 | With the native queue empty, let a normal video end; play a YouTube playlist | Nothing native interferes: YouTube's own autoplay/playlist advances exactly as before; opening an unrelated video while a queue is active makes it the current item and the queue continues after it |
 | 5.13 | Force-quit and relaunch after 5.3/5.7/5.8 | Queue items, order, current item, repeat and shuffle are restored from `Application Support/Onlyu/queue.json`; the pill reappears |
-| 5.14 | Sleep timer (queue sheet/controls, Phase 5 follow-up): 5 min | Audio stops at ~5 minutes; no crash; lock-screen state shows paused |
-| 5.15 | Sleep timer "end of video" on a video with ~1 minute left | Stops at the end; next video does not start from the native queue |
-| 5.16 | Cancel a running sleep timer | Playback continues past the original deadline |
 
 ## 6. Stability & polish (Phase 6)
 
@@ -367,3 +364,38 @@ before departure while fullscreen is active.
 | 18.7 | One video, repeat on, in the miniplayer | It restarts in the miniplayer |
 | 18.8 | Drag a row to the end, then force-quit and relaunch | It stays last; the order is restored |
 | 18.9 | Tap the row that is playing | The panel closes; the video doesn't restart |
+
+## 19. Lock-screen controls (Stage 3, ✅ confirmed by the user)
+
+`NowPlayingCenter.swift`, `QueueCoordinator.swift`, `background.js` v0.7.0, `queue-bridge.js` v0.4.0 (build 43). The queue rules and script behaviour have harness cases; the lock screen itself has no automated tests.
+
+Previous / next are Onlyu's once the app is in the background. In Picture-in-Picture, and in Control Center pulled over the open app, the controls are still WebKit's.
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 19.1 | Play a video, lock | Title, channel, artwork; previous, play/pause and next buttons |
+| 19.2 | Queue three videos, lock, press next twice | Each next video starts with sound and the lock screen updates |
+| 19.3 | Within 3 s of a queued video starting, press previous | The video before it plays |
+| 19.4 | More than 3 s in, press previous | The same video restarts |
+| 19.5 | With no queue, press next | YouTube's up-next video plays |
+| 19.6 | Pause on the lock screen, then press next | The next video plays |
+| 19.7 | Turn YouTube Autoplay off, let a video end while locked, press play | It replays from the start |
+| 19.8 | After 19.2, unlock and open the app | The new video is showing, still playing, and the queue position matches |
+| 19.9 | Repeat 19.2 from the miniplayer | Stays in the miniplayer |
+
+## 20. PiP from fullscreen and tab changes (Stage 4, build 44, ✅ confirmed by the user)
+
+`fullscreen.js` v0.3.0, `background.js` v0.8.0, `native-audio.js` v0.2.8-spike. The script decisions have harness cases; the iOS behaviour they assume has no automated test.
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 20.1 | Play in fullscreen, tap the system PiP button | A floating PiP window that keeps playing |
+| 20.2 | Play in fullscreen, swipe up to Home | No PiP window stays; audio continues |
+| 20.3 | As 20.2, then lock and use play/pause | Lock-screen controls work |
+| 20.4 | Play inline (not fullscreen), swipe up to Home | No PiP window; audio continues |
+| 20.5 | Pause in fullscreen, swipe up to Home | Stays paused, no PiP window |
+| 20.6 | Open a video and tap another tab while it is still loading | The video shrinks into the miniplayer once ready and plays on the chosen tab |
+| 20.7 | With a video playing full screen, tap another tab | Miniplayer straight away |
+| 20.8 | Let a video end (Autoplay off), tap another tab | The video closes and the tab shows |
+
+**Unexplained pauses.** A pause in PiP or fullscreen still counts as yours. Diagnostics now logs each one (`pause taken as the user's (…)`), and adds `…it may have been the system's` if an interruption or an app switch follows within 3 s. If playback stays paused when you didn't pause it, send those lines.

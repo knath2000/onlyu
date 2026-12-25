@@ -199,6 +199,8 @@ final class BrowserController: NSObject {
     enum WatchPresentation { case hidden, fullscreen, miniplayer }
     private(set) var watchPresentation: WatchPresentation = .hidden
     private var currentWatchVideoId: String?
+    /// Bumped to drop an earlier "shrink for this tab" wait.
+    private var cardRequestSerial = 0
     private var ruleList: WKContentRuleList?
 
     /// One in-flight native watch request. The JS lifecycle echoes `token` on every readiness
@@ -329,6 +331,11 @@ final class BrowserController: NSObject {
     private let scriptLoader = ScriptLoader()
     private var backgroundKeeper: BackgroundPlaybackKeeper!
     private var nativeAudioHandoff: NativeAudioHandoff!
+    private let nowPlaying = NowPlayingCenter()
+    /// Set by `BrowserModel`: lock screen next / previous for the queue. False means the
+    /// queue has nothing to move to.
+    var onQueueNext: (() -> Bool)?
+    var onQueuePrevious: ((Double) -> Bool)?
     private var nativeVideoSpike: NativeVideoSpike!
 
     init(diagnostics: DiagnosticsStore) {
@@ -343,12 +350,14 @@ final class BrowserController: NSObject {
         // `activePlaybackWebView` is already the browse view while a video is being closed.
         nativeAudioHandoff = NativeAudioHandoff(
             webViewProvider: { [weak self] in self?.watchWebView },
-            diagnostics: diagnostics
+            diagnostics: diagnostics,
+            nowPlaying: nowPlaying
         )
         backgroundKeeper = BackgroundPlaybackKeeper(
             webViewProvider: { [weak self] in self?.activePlaybackWebView },
             diagnostics: diagnostics,
-            nativeHandoff: nativeAudioHandoff
+            nativeHandoff: nativeAudioHandoff,
+            nowPlaying: nowPlaying
         )
         nativeVideoSpike = NativeVideoSpike(
             webViewProvider: { [weak self] in self?.watchWebView },
@@ -367,6 +376,9 @@ final class BrowserController: NSObject {
         webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         rootView.addSubview(webView)
         rootView.onLayout = { [weak self] in self?.layoutWebViews() }
+
+        nowPlaying.onNext = { [weak self] in self?.remoteNext() }
+        nowPlaying.onPrevious = { [weak self] position in self?.remotePrevious(position: position) }
 
         installHiddenDiagnosticsGesture()
         NotificationCenter.default.addObserver(
@@ -538,6 +550,9 @@ final class BrowserController: NSObject {
             onUserOpen?(QueueVideo(videoId: videoId, title: title, thumbnailURL: thumbnailURL.flatMap { URL(string: $0) }))
         }
         handlePrewarmUserOpen()
+        if !keepsView { cardRequestSerial += 1 }
+        // The queue and the lock screen change video without leaving the current view.
+        if keepsView { backgroundKeeper.willSwitchVideo() }
         let url: URL
         if let href, href.hasPrefix("/watch"),
            let built = URL(string: href, relativeTo: URL(string: "https://m.youtube.com"))?.absoluteURL {
@@ -1223,6 +1238,9 @@ final class BrowserController: NSObject {
 
     // MARK: Native bottom tab bar
 
+    /// Half a second apart, counted once the video is no longer loading.
+    private static let cardAttempts = 10
+
     static let validTabs: Set<String> = ["home", "shorts", "subscriptions", "you"]
 
     /// Switches destination from the native bottom bar (or the watch view's home logo).
@@ -1233,18 +1251,53 @@ final class BrowserController: NSObject {
         if tab == "subs" { tab = "subscriptions" }
         guard Self.validTabs.contains(tab) else { return }
         diagnostics.appendLog(script: "tabs", level: "info", message: "select \(tab)")
+        cardRequestSerial += 1
         if watchWebView != nil, watchPresentation == .fullscreen {
-            enterMiniplayer()
-            // If the watch page cannot enter the card (loading/ended/no player), do not leave
-            // a full-screen watch view covering the newly selected tab: dismiss it shortly.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
-                guard let self else { return }
-                if self.watchPresentation == .fullscreen {
+            shrinkWatch(for: tab, serial: cardRequestSerial, attemptsLeft: Self.cardAttempts)
+        }
+        selectBrowseTab(tab)
+    }
+
+    /// Asks the watch page for the miniplayer card until it confirms. A loading video is
+    /// waited for; one that can't become a card (ended, or still not playable) is closed so it
+    /// doesn't cover the selected tab.
+    private func shrinkWatch(for tab: String, serial: Int, attemptsLeft: Int) {
+        guard serial == cardRequestSerial, watchPresentation == .fullscreen, let wv = watchWebView else { return }
+        let retry = { [weak self] (left: Int) in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                self?.shrinkWatch(for: tab, serial: serial, attemptsLeft: left)
+            }
+        }
+        // Until the new video shows, the page can only make a card of the previous one.
+        // The reveal cap ends this wait.
+        if pendingWatch != nil {
+            retry(attemptsLeft)
+            return
+        }
+        let js = "(function(){try{var v=document.querySelector('video');if(v&&v.ended)return 'ended';" +
+            "var r=window.__onlyuMini.enter();return r.ok?'ok':r.reason}catch(e){return 'unavailable'}})()"
+        wv.evaluateJavaScript(js) { [weak self] result, _ in
+            Task { @MainActor [weak self] in
+                guard let self, serial == self.cardRequestSerial, self.watchPresentation == .fullscreen else { return }
+                let answer = result as? String ?? "unavailable"
+                switch answer {
+                case "ok":
+                    // The page's `miniplayer active` message shrinks the view.
+                    break
+                case "already-active":
+                    self.collapseWatchToMiniplayer()
+                case "ended":
                     self.dismissWatch(source: "tab-\(tab)")
+                default:
+                    if attemptsLeft > 1 {
+                        retry(attemptsLeft - 1)
+                    } else {
+                        self.diagnostics.appendLog(script: "tabs", level: "info", message: "no miniplayer (\(answer)); closing video")
+                        self.dismissWatch(source: "tab-\(tab)")
+                    }
                 }
             }
         }
-        selectBrowseTab(tab)
     }
 
     private func selectBrowseTab(_ tab: String) {
@@ -1743,6 +1796,40 @@ extension BrowserController: QueuePlaybackHost {
         let js = "(function(){try{if(navigator.onLine===false)return 'offline';return window.__onlyuQueue.probe(\(Self.jsString(id)));}catch(e){return 'loading'}})()"
         let value = try? await wv.evaluateJavaScript(js)
         return (value as? String).flatMap(QueueProbe.init(rawValue:)) ?? .loading
+    }
+}
+
+// MARK: - Lock screen next / previous
+
+extension BrowserController {
+    func remoteNext() {
+        guard watchPresentation != .hidden, let wv = watchWebView else { return }
+        diagnostics.appendLog(script: "queue", level: "info", message: "remote-control: next received")
+        if onQueueNext?() == true { return }
+        let current = currentWatchVideoId
+        let js = "(function(){try{return window.__onlyuQueue.upNext()}catch(e){return null}})()"
+        wv.evaluateJavaScript(js) { [weak self] result, _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.watchPresentation != .hidden, self.currentWatchVideoId == current else { return }
+                guard let id = result as? String, Self.isValidVideoId(id), id != current else {
+                    self.diagnostics.appendLog(script: "queue", level: "info", message: "next: no up-next video")
+                    return
+                }
+                self.openWatch(videoId: id, source: "remote-next", keepsView: true)
+            }
+        }
+    }
+
+    func remotePrevious(position: Double) {
+        guard watchPresentation != .hidden else { return }
+        diagnostics.appendLog(script: "queue", level: "info",
+                              message: "remote-control: previous received at \(Int(position))s")
+        if onQueuePrevious?(position) == true { return }
+        if nativeAudioHandoff.ownsRemoteCommands {
+            nativeAudioHandoff.remoteRestart()
+        } else {
+            backgroundKeeper.restartVideo()
+        }
     }
 }
 

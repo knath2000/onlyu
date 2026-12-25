@@ -21,7 +21,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.6.2';
+  var VERSION = '0.8.0';
 
   function post(payload) {
     try {
@@ -161,8 +161,42 @@
     return false;
   }
 
+  function isDroppingPiP() {
+    try {
+      var fs = window.__onlyuFs;
+      return !!(fs && typeof fs.isDroppingPiP === 'function' && fs.isDroppingPiP());
+    } catch (e) { return false; }
+  }
+
+  // A pause in PiP or fullscreen is taken as the user's, but the system can make one too.
+  // Logged with what surrounded it, so a wrong call can be found in the device log.
+  var assumedUserPauseAt = 0;
+
+  function logAssumedPause(where, video) {
+    var now = Date.now();
+    assumedUserPauseAt = now;
+    function ago(at) { return at ? String(now - at) + 'ms' : '-'; }
+    log('info', 'pause taken as the user\'s (' + where + '): leaving=' + String(inBackgroundCycle || !!departure) +
+      ' tap=' + ago(lastTapAt) + ' control=' + ago(lastControlAt) +
+      ' interruption=' + ago(interruptionAt) + ' ' + stateText());
+  }
+
+  function logAfterAssumedPause(what) {
+    var since = Date.now() - assumedUserPauseAt;
+    if (assumedUserPauseAt && since <= 3000) {
+      log('info', what + ' ' + String(since) + 'ms after a pause taken as the user\'s; it may have been the system\'s');
+    }
+    assumedUserPauseAt = 0;
+  }
+
   function isNativeFullscreen(video) {
     if (!video) { return false; }
+    // Entering PiP ends fullscreen without this page hearing `webkitendfullscreen`.
+    if (isInPiP(video)) { return false; }
+    if (video.webkitDisplayingFullscreen === false && video.webkitPresentationMode !== 'fullscreen') {
+      if (fullscreenVideo === video) { fullscreenVideo = null; }
+      return false;
+    }
     return fullscreenVideo === video || video.webkitDisplayingFullscreen === true ||
       video.webkitPresentationMode === 'fullscreen';
   }
@@ -379,6 +413,7 @@
    */
   bg.leaveForeground = function () {
     var now = Date.now();
+    logAfterAssumedPause('leaving the app');
     hiddenAt = now;
     stallWatchFrom = now;
     returnGraceUntil = 0;
@@ -392,7 +427,7 @@
     internalPauseVideo = null;
     // Fullscreen's native controls can pause without a DOM interaction or even a
     // delivered pause event yet. Prefer the observed paused state at departure.
-    if (!inBackgroundCycle && isNativeFullscreen(startVideo) && startVideo.paused &&
+    if (!inBackgroundCycle && !isDroppingPiP() && isNativeFullscreen(startVideo) && startVideo.paused &&
         !startVideo.ended && !handoffActive()) {
       markPauseIntent();
       log('debug', 'fullscreen paused at departure -> preserving pause');
@@ -550,6 +585,9 @@
 
   // Resigning active can be temporary. Remember intent without yielding the player,
   // starting recovery timers, or changing the audio owner.
+  /** True from the moment native says the app is being left until it is active again. */
+  bg.isLeaving = function () { return inBackgroundCycle || !!departure; };
+
   bg.prepareDeparture = function () {
     var video = currentVideo();
     var now = Date.now();
@@ -603,7 +641,7 @@
       lastPauseAt = Date.now();
       // A pause while in Picture-in-Picture comes from the floating PiP window's native
       // controls; always respect it as a user pause so pause-net never restarts playback.
-      if (isInPiP(target) && !target.ended) {
+      if (isInPiP(target) && !target.ended && !isDroppingPiP()) {
         if (interruptionAt && lastPauseAt - interruptionAt <= INTERRUPTION_PAUSE_MS) {
           log('debug', 'pause while in PiP -> audio interruption ' + stateText());
           return;
@@ -611,14 +649,15 @@
         markPauseIntent();
         pipPauseIntentAt = lastPauseAt;
         stopHealTimer();
-        log('debug', 'pause while in PiP -> treated as user pause ' + stateText());
+        logAssumedPause('PiP', target);
         return;
       }
       // A pause observed in native fullscreen before departure may be a native
       // control press. There is no reliable DOM indication of its origin.
-      if (!inBackgroundCycle && isNativeFullscreen(target) && !handoffActive() && !target.ended) {
+      if (!inBackgroundCycle && isNativeFullscreen(target) && !handoffActive() && !target.ended &&
+          !isDroppingPiP()) {
         markPauseIntent();
-        log('debug', 'fullscreen pause before departure -> preserving pause');
+        logAssumedPause('fullscreen', target);
         return;
       }
       if (isUserInitiatedPause(lastPauseAt)) {
@@ -707,9 +746,16 @@
 
   bg.remotePlay = function () {
     var video = currentVideo();
-    if (!video || video.ended) {
+    if (!video) {
       log('info', 'remote play -> no playable video ' + stateText());
       return false;
+    }
+    // Play after the end replays from the start.
+    if (video.ended) {
+      try { video.currentTime = 0; } catch (e) {
+        log('warn', 'remote play: rewind threw (' + e + ')');
+        return false;
+      }
     }
     clearPauseIntent();
     interruptionAt = 0;
@@ -737,6 +783,16 @@
     var video = currentVideo();
     if (isPlaying(video)) { return bg.remotePause(); }
     return bg.remotePlay();
+  };
+
+  /** Lock-screen "previous" with nothing before this video: back to the start, playing. */
+  bg.remoteRestart = function () {
+    var video = currentVideo();
+    if (!video) { return false; }
+    if (!video.ended && !bg.remoteSeek(0)) { return false; }
+    if (video.paused || video.ended) { return bg.remotePlay(); }
+    clearPauseIntent();
+    return true;
   };
 
   bg.remoteSeek = function (time) {
@@ -796,6 +852,7 @@
    */
   bg.interruptionBegan = function () {
     try {
+      logAfterAssumedPause('an audio interruption arrived');
       var now = Date.now();
       interruptionAt = now;
       if (handoffActive()) { return handoffIsPlaying(); }
@@ -841,11 +898,25 @@
   // The next video of a queue or autoplay starts off screen, long after the app was left. It
   // gets its own window, because the system pauses a new video there just like at departure.
   var endedInCycle = false;
+  var leavingKey = '';
   document.addEventListener('ended', function (event) {
-    if (event.target === currentVideo()) { endedInCycle = inBackgroundCycle; }
+    if (event.target === currentVideo()) { endedInCycle = inBackgroundCycle; leavingKey = ''; }
   }, true);
+  /** Native is about to load another video (lock-screen next / previous, queue). */
+  bg.expectNextVideo = function () {
+    clearPauseIntent();
+    interruptionAt = 0;
+    returnGraceUntil = 0;
+    lastControlAt = 0;
+    lastTapAt = 0;
+    endedInCycle = inBackgroundCycle;
+    // The old video can report `playing` again before the page has navigated.
+    leavingKey = videoKey();
+    return endedInCycle;
+  };
   document.addEventListener('playing', function (event) {
     if (!endedInCycle || event.target !== currentVideo() || event.target.paused) { return; }
+    if (leavingKey && videoKey() === leavingKey) { return; }
     endedInCycle = false;
     if (!inBackgroundCycle || explicitlyPaused() || handoffActive()) { return; }
     var now = Date.now();

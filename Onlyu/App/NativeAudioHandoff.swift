@@ -1,6 +1,5 @@
 import AVFoundation
 import Foundation
-import MediaPlayer
 import UIKit
 import WebKit
 
@@ -16,9 +15,10 @@ import WebKit
 /// the old web background behavior remains in control. No auto-advance, background seeking or
 /// live-stream handling in this spike.
 @MainActor
-final class NativeAudioHandoff {
+final class NativeAudioHandoff: RemotePlaybackHandling {
     private let webViewProvider: () -> WKWebView?
     private let diagnostics: DiagnosticsStore
+    private let nowPlaying: NowPlayingCenter
 
     private var player: AVPlayer?
     private var item: AVPlayerItem?
@@ -77,7 +77,6 @@ final class NativeAudioHandoff {
     private var nowPlayingPublished = false
     private var nowPlayingLoggedState: Bool?
     private var nowPlayingRefreshTask: Task<Void, Never>?
-    private var remoteCommandTokens: [(MPRemoteCommand, Any)] = []
     // Build 41: only downgrade to the mixable baseline if the handoff itself upgraded the
     // session. The web-fallback remote controller also uses the exclusive session now and must
     // keep it when a pending handoff aborts without ever starting.
@@ -98,9 +97,10 @@ final class NativeAudioHandoff {
         return URLSession(configuration: config)
     }()
 
-    init(webViewProvider: @escaping () -> WKWebView?, diagnostics: DiagnosticsStore) {
+    init(webViewProvider: @escaping () -> WKWebView?, diagnostics: DiagnosticsStore, nowPlaying: NowPlayingCenter) {
         self.webViewProvider = webViewProvider
         self.diagnostics = diagnostics
+        self.nowPlaying = nowPlaying
     }
 
     var isPrepared: Bool { prepared }
@@ -847,7 +847,7 @@ final class NativeAudioHandoff {
         // Install commands + publish the paused entry now; the exclusive session is upgraded in
         // `unmuteAfterHandoffSeek` (after the seek) so the session switch cannot stall the seek
         // / playback kick that immediately follows it.
-        installRemoteCommands()
+        nowPlaying.attach(.native, self)
         publishNowPlayingInfo(rate: 0)
         startNowPlayingRefresh()
         if needsSeek {
@@ -996,7 +996,7 @@ final class NativeAudioHandoff {
     /// cancelled so it cannot start on the speaker, and the caller pauses the web video.
     func pauseForRouteLoss() -> Bool {
         if ownsRemoteCommands, prepared, player != nil {
-            handleRemotePause()
+            remotePause()
             return true
         }
         guard leftForeground else { return false }
@@ -1024,48 +1024,7 @@ final class NativeAudioHandoff {
 
     // MARK: Lock-screen Now Playing + remote commands (handoff only)
 
-    private func installRemoteCommands(logInstall: Bool = true) {
-        guard remoteCommandTokens.isEmpty else { return }
-        UIApplication.shared.beginReceivingRemoteControlEvents()
-        let center = MPRemoteCommandCenter.shared()
-        center.playCommand.isEnabled = true
-        let playToken = center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.handleRemotePlay() }
-            return self == nil ? .commandFailed : .success
-        }
-        let pauseToken = center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.handleRemotePause() }
-            return self == nil ? .commandFailed : .success
-        }
-        let toggleToken = center.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.handleRemoteToggle() }
-            return self == nil ? .commandFailed : .success
-        }
-        let seekToken = center.changePlaybackPositionCommand.addTarget { [weak self] event in
-            guard let seek = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            let position = seek.positionTime
-            Task { @MainActor in self?.handleRemoteSeek(to: position) }
-            return self == nil ? .commandFailed : .success
-        }
-        remoteCommandTokens = [
-            (center.playCommand, playToken),
-            (center.pauseCommand, pauseToken),
-            (center.togglePlayPauseCommand, toggleToken),
-            (center.changePlaybackPositionCommand, seekToken)
-        ]
-        if logInstall { log("now playing: remote commands installed") }
-    }
-
-    private func removeRemoteCommands() {
-        guard !remoteCommandTokens.isEmpty else { return }
-        for (command, token) in remoteCommandTokens {
-            command.removeTarget(token)
-        }
-        remoteCommandTokens.removeAll()
-        log("now playing: remote commands removed")
-    }
-
-    private func handleRemotePlay() {
+    func remotePlay() {
         guard inHandoff, prepared, let player else { return }
         lastWebPlaying = true
         guard !handoffSeekPending else { return }
@@ -1080,7 +1039,7 @@ final class NativeAudioHandoff {
         log("remote play -> native playing t=\(fmt(player.currentTime().seconds)) tcs=\(tcsText(player.timeControlStatus))")
     }
 
-    private func handleRemotePause() {
+    func remotePause() {
         guard inHandoff, prepared, let player else { return }
         player.pause()
         lastWebPlaying = false
@@ -1088,16 +1047,16 @@ final class NativeAudioHandoff {
         log("remote pause -> native paused t=\(fmt(player.currentTime().seconds))")
     }
 
-    private func handleRemoteToggle() {
+    func remoteToggle() {
         guard player != nil else { return }
         if lastWebPlaying {
-            handleRemotePause()
+            remotePause()
         } else {
-            handleRemotePlay()
+            remotePlay()
         }
     }
 
-    private func handleRemoteSeek(to time: Double) {
+    func remoteSeek(to time: Double) {
         guard inHandoff, prepared, let player else { return }
         let target = max(0, time)
         player.seek(
@@ -1115,25 +1074,29 @@ final class NativeAudioHandoff {
         log("remote seek -> native t=\(fmt(target))")
     }
 
+    func remoteRestart() {
+        remoteSeek(to: 0)
+        remotePlay()
+    }
+
+    /// Another video (or the same one from the start) is about to load. Silences this player
+    /// now instead of waiting for the page to report the change.
+    func releaseForVideoChange() {
+        guard videoId != nil else { return }
+        log("video change requested; releasing \(videoId ?? "-")")
+        releaseVideo()
+    }
+
     private func publishNowPlayingInfo(rate: Double) {
         guard let player else { return }
         let current = player.currentTime().seconds
         let elapsed = current.isFinite ? max(0, current) : max(0, lastWebTime)
         let itemDuration = item?.duration.seconds ?? 0
         let duration = (itemDuration.isFinite && itemDuration > 0) ? itemDuration : mediaDuration
-        var info: [String: Any] = [
-            MPMediaItemPropertyTitle: mediaTitle.isEmpty ? (videoId ?? "Onlyu") : mediaTitle,
-            MPMediaItemPropertyPlaybackDuration: duration > 0 ? duration : max(elapsed, 0),
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
-            MPNowPlayingInfoPropertyPlaybackRate: rate,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: lastWebRate
-        ]
-        if !mediaChannel.isEmpty {
-            info[MPMediaItemPropertyArtist] = mediaChannel
-        }
-        let center = MPNowPlayingInfoCenter.default()
-        center.nowPlayingInfo = info
-        center.playbackState = rate > 0 ? .playing : .paused
+        let entry = NowPlayingEntry(videoId: videoId ?? "", title: mediaTitle.isEmpty ? (videoId ?? "") : mediaTitle,
+                                    artist: mediaChannel, duration: duration > 0 ? duration : max(elapsed, 0),
+                                    elapsed: elapsed, rate: rate, defaultRate: lastWebRate)
+        guard nowPlaying.publish(entry, from: .native) else { return }
         nowPlayingPublished = true
         let playingNow = rate > 0
         if nowPlayingLoggedState != playingNow {
@@ -1210,11 +1173,8 @@ final class NativeAudioHandoff {
     private func endNowPlaying() {
         nowPlayingRefreshTask?.cancel()
         nowPlayingRefreshTask = nil
-        removeRemoteCommands()
+        nowPlaying.detach(.native)
         guard nowPlayingPublished else { return }
-        let center = MPNowPlayingInfoCenter.default()
-        center.nowPlayingInfo = nil
-        center.playbackState = .stopped
         nowPlayingPublished = false
         nowPlayingLoggedState = nil
         log("now playing cleared")
@@ -1651,6 +1611,10 @@ final class NativeAudioHandoff {
     private func invalidateForVideoChange(_ incomingId: String) {
         guard !incomingId.isEmpty, incomingId != videoId else { return }
         log("video changed \(videoId ?? "-") -> \(incomingId); invalidating old native candidate")
+        releaseVideo()
+    }
+
+    private func releaseVideo() {
         cancelAltRequest()
         clearPendingCandidates()
         cancelHandoffTasks()

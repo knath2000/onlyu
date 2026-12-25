@@ -18,7 +18,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3.0';
+  var VERSION = '0.4.0';
   var SCRIPT = 'queue-bridge';
 
   function post(payload) {
@@ -910,6 +910,25 @@
     return video.paused ? 'ready' : 'playing';
   }
 
+  // The video YouTube itself would play after this one, or null.
+  function upNext() {
+    var player = getMainPlayer();
+    var playing = currentPlayerData();
+    try {
+      var next = player.getWatchNextResponse();
+      // Still the previous video's answer right after a navigation.
+      var shown = next.currentVideoEndpoint && next.currentVideoEndpoint.watchEndpoint;
+      if (shown && playing && shown.videoId !== playing.video_id) { return null; }
+      var sets = next.contents.singleColumnWatchNextResults.autoplay.autoplay.sets;
+      for (var i = 0; i < sets.length; i++) {
+        var video = sets[i].autoplayVideo || sets[i].nextButtonVideo;
+        var id = validId(video && video.watchEndpoint && video.watchEndpoint.videoId);
+        if (id) { return id; }
+      }
+    } catch (e) { log('info', 'up next unavailable: ' + e); }
+    return null;
+  }
+
   function queueGetState() {
     var video = getMainVideo();
     var cur = getCurrentVideo();
@@ -928,6 +947,7 @@
   window.__onlyuQueue = {
     version: VERSION,
     probe: probe,
+    upNext: upNext,
     getState: queueGetState,
     sweep: function () { try { checkNavigation(); enhanceOpenSheets(); } catch (e) { /* ignore */ } return true; }
   };

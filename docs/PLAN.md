@@ -30,7 +30,7 @@ Public distribution, App Store submission, iPad/Apple TV/Mac, video downloads, C
 | PiP + fullscreen | `fullscreen.js` restores the fullscreen button and routes it to `video.webkitEnterFullscreen()`; iOS's native fullscreen player provides PiP, AirPlay and lock-screen controls |
 | Queue | `QueueStore` in Swift + `queue-bridge.js` events; auto-advance via `loadVideoByPlayerVars` |
 | Sign-in | Normal Google login in the web view with `WKWebsiteDataStore.default()` and the default Safari-like user agent; popup handling in `WKUIDelegate` |
-| Native feel | YouTube's own UI, forced dark theme, black launch background, swipe back/forward gestures, no app-specific UI except a queue sheet, sleep timer and diagnostics |
+| Native feel | YouTube's own UI, forced dark theme, black launch background, swipe back/forward gestures, no app-specific UI except a queue sheet and diagnostics |
 
 ### Why not the alternatives
 
@@ -47,7 +47,7 @@ Both alternatives remain possible as later add-ons (Phase 7), never as the prima
 | D2 | All injected JS ships in the app bundle; no remote code | Security, and App Review rules if it ever leaves the phone; remote *data* is acceptable later |
 | D3 | Injected scripts run in the page world, all frames, fixed order `codec-guard → adblock → background → fullscreen → ui-cleanup → queue-bridge` | Hooks must patch the page's own objects; ordering guarantees pruning and codec hiding are installed before the page runs |
 | D4 | PiP and fullscreen come from iOS's system player via `webkitEnterFullscreen()`, not an `AVPlayer` we own | No stream extraction; PiP and background-while-PiP come for free |
-| D5 | Queue, sleep timer, settings and diagnostics are native Swift | Small state machines; not worth doing in the page |
+| D5 | Queue, settings and diagnostics are native Swift | Small state machines; not worth doing in the page |
 | D6 | Personal distribution only: free Apple Personal Team `ZF7B8XHJ8P`, bundle ID `com.knath88.onlyu`, iPhone 14 Pro `00008120-000A75340AC0201E` | Free re-sign every 7 days is acceptable for a personal app; see `SETUP.md` |
 | D7 | No `SFSafariViewController`, no custom user agent suffix, no `WKURLSchemeHandler` for https | Cannot inject scripts in SFSafariViewController; branding the UA breaks Google sign-in; WKWebView cannot intercept https |
 | D8 | iOS 17.0 minimum, iPhone only | Uses modern WebKit APIs (`isElementFullscreenEnabled`, PiP content source) and matches the target device |
@@ -176,7 +176,7 @@ Device verification still required:
 
 **Exit criteria:** `TESTING.md` §4 passes: PiP from watch page, PiP while backgrounded, AirPlay route picker in fullscreen player, exit returns to a working page.
 
-### Phase 5 — Queue & sleep timer 🟡 (queue core in v0.6.0, build 20; sleep timer pending)
+### Phase 5 — Queue 🟡 (v0.6.0, build 20)
 
 - [x] `QueueStore` (JSON at `Application Support/Onlyu/queue.json`; add/remove/reorder/clear; `advanceAfterEnded(videoId:)`; repeat/shuffle; seeds the playing video as current item)
 - [x] `queue-bridge.js` v0.2.0: top-frame-only, Shorts ignored; injects "Play next in queue" / "Play last in queue" as the first two rows of YouTube's three-dot video menu (new `yt-list-view-model` + old `.bottom-sheet-media-menu-item` + watch action-bar `toggleable-list-item-view-model` styles), relaxes the sheet wrapper `max-height` to `none` so it grows without clipping, closes the sheet via the scrim; main-player event tracking (`playing`/`paused`/`ended`/`ratechange`/`timeupdate`/`videoChanged`, throttle 5 s), hash-ignoring SPA navigation tracking, `window.__onlyuQueue.playVideoById/pause/play/seekTo/setRate/getState/sweep`; hover-preview players ignored via the `sticky-player` container check. Live-verified against m.youtube.com (Edge + CDP): both menu styles, sheet expansion, click→scrim close, SPA navigation via synthetic watch anchor, transport controls
@@ -186,10 +186,9 @@ Device verification still required:
 - [x] Auto-advance on `ended` when the ended video is the queue's current item; never fights YouTube's playlist/autoplay when the native queue is empty or the user wandered to unrelated videos; queue clears when exhausted
 - [x] Persist queue (items, order, current item, repeat, shuffle) across launches
 - [x] Node harness `scripts/tests/queue-bridge.test.mjs` (fake DOM; menu context/metadata extraction, new + old + action-bar injection, `max-height: none`, marker/TTL/non-video sheet rejection, click → `queue` message + scrim close, preview-player isolation, events, playback + navigation API, passive sub-frames/hosts), added to `scripts/test-scripts.sh`
-- [ ] `SleepTimer`: 5/10/15/30/45/60 min and "end of video"; pauses via page JS; cancel from queue/settings sheet — **not yet implemented (next Phase 5 step)**
 - [ ] Confirm the queue flow on device (`TESTING.md` §5 rows 5.1–5.13)
 
-**Exit criteria:** `TESTING.md` §5 passes (rows 5.14–5.16 included once the sleep timer lands).
+**Exit criteria:** `TESTING.md` §5 passes.
 
 ### Playback smoothness & scripting overhead (v0.7.0 → v0.8.0, build 22) ✅
 
@@ -276,13 +275,12 @@ Goal: playback stops only when the user or a call stops it, resumes when it shou
 - [x] **Stage 1 — Play/pause intent** ✅ 2026-12-24. Only real play/pause controls count as a user pause; interruptions and returning to the app resume correctly. `TESTING.md` §16.
 - [x] **Stage 2A — Audio ownership and handoff** ✅ 2026-12-24. Losing headphones pauses and stays paused; quick returns, PiP and closing a video no longer leave the wrong player in control. `TESTING.md` §17.
 - [x] **Stage 2B — Queue** ✅ 2026-12-24. Rules moved to `QueueCoordinator`; fixes for adding from Home, shuffle, detours, unplayable videos, menus and drag; queue advances keep the miniplayer, PiP or background. `ARCHITECTURE.md` §7, `TESTING.md` §18.
-- [ ] **Stage 3 — Lock-screen controls** (not started; waits for the user's go-ahead)
+- [x] **Stage 3 — Lock-screen controls** ✅ confirmed by the user on the phone. `TESTING.md` §19.
   - New `Onlyu/App/NowPlayingCenter.swift`: one owner for the `MPRemoteCommandCenter` / `MPNowPlayingInfoCenter` code now duplicated in `NativeAudioHandoff` and `WebFallbackRemoteControl`, plus artwork.
   - Next: the queue through `QueueCoordinator`, then YouTube's up-next video. Previous: restart if more than 3 s in, otherwise the previous queue item.
   - Play after the end replays from the start.
-- [ ] **Stage 4 — PiP, fullscreen and miniplayer** (not started)
+- [x] **Stage 4 — PiP, fullscreen and miniplayer** ✅ confirmed by the user on the phone (build 44). `TESTING.md` §20. The third item is logging only; fix it if the log shows a wrong call.
   - Allow the PiP button in native fullscreen. About 300 ms after it starts, keep PiP if the app is still active, or exit to audio if it is leaving.
-  - Opening Shorts closes the miniplayer.
   - Changing tabs while a video loads waits for the miniplayer's confirmation, not a fixed 0.7 s.
   - System pauses in fullscreen or PiP that look like the user's: add logging first, fix only if the phone confirms it.
 
@@ -295,7 +293,6 @@ Known limits: the 500 ms loops that reclaim the audio session also run during ca
 - [ ] Selector/key cleanup pass using Web Inspector on the device; remove dead selectors; keep tables at the top of each script
 - [ ] Performance pass: launch time, scroll smoothness, memory after 20 minutes of playback, battery drain in background audio
 - [ ] Rotation, Dynamic Island/notch layout, and status-bar/background colour checks
-- [ ] Decide "Hide Shorts" default and expose it in a small settings section (queue sheet); any other toggles from `ui-cleanup.js`
 - [ ] Watch-page "Sponsored" row: add `inFeedAdLayoutRenderer` / `adSlotAndLayoutMetadata` to `adblock.js`'s `FEED_AD_RENDERER_KEYS` (documented in USERSCRIPTS §1.3) and verify it disappears from the related list on a video with promoted rows
 - [ ] Write the 7-day re-sign reminder/workflow (see `SETUP.md`) and do one full re-sign cycle to prove it
 
@@ -701,7 +698,7 @@ watch screen, then decide whether it becomes the default.
 
 ## 6. Definition of done for v1
 
-All sections of [TESTING.md](TESTING.md) pass on the physical iPhone in one continuous session: signed in, ad-free across the test set, 10+ minutes of locked-screen playback, PiP from fullscreen, queue of three videos auto-advancing and surviving relaunch, sleep timer firing, and no bounces out of the app.
+All sections of [TESTING.md](TESTING.md) pass on the physical iPhone in one continuous session: signed in, ad-free across the test set, 10+ minutes of locked-screen playback, PiP from fullscreen, queue of three videos auto-advancing and surviving relaunch, and no bounces out of the app.
 
 ## 7. Maintenance routine
 

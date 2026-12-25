@@ -1,6 +1,6 @@
 # Architecture
 
-Onlyu is a **web-native wrapper**: YouTube's mobile website is the entire product UI, and Swift provides the handful of capabilities the web cannot do on its own (background audio, system fullscreen/PiP, a persistent queue, a sleep timer, diagnostics).
+Onlyu is a **web-native wrapper**: YouTube's mobile website is the entire product UI, and Swift provides the handful of capabilities the web cannot do on its own (background audio, system fullscreen/PiP, a persistent queue, diagnostics).
 
 ## 1. Component overview
 
@@ -36,7 +36,7 @@ Onlyu is a **web-native wrapper**: YouTube's mobile website is the entire produc
 │   documentEnd:   ui-cleanup.js → queue-bridge.js → watch-lifecycle.js → miniplayer.js → watch-router.js → tab-bar.js │
 │                                                                               │
 │ Native services (added in later phases)                                        │
-│   QueueStore · SleepTimer · Diagnostics                                       │
+│   QueueStore · Diagnostics                                                    │
 └───────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -51,7 +51,6 @@ Onlyu is a **web-native wrapper**: YouTube's mobile website is the entire produc
 | Background audio | `PlaybackAudioSession` + `background.js` + `BrowserController` lifecycle | WebKit needs the `.playback` session and `audio` background mode; the page needs to believe it is visible |
 | Fullscreen, PiP, AirPlay, lock-screen player controls | iOS system fullscreen player, reached through `video.webkitEnterFullscreen()` from `fullscreen.js` | Avoids owning an `AVPlayer`/stream extractor; the system player already supports PiP and background |
 | Queue | `QueueStore` (Swift) + `queue-bridge.js` | Not a YouTube web feature in the form we need; small native state advanced by page events |
-| Sleep timer | Swift timer → JS `video.pause()` | Trivial native capability |
 | Keep-in-app navigation | `WKNavigationDelegate` / `WKUIDelegate` | Prevent bounces to the native YouTube app and `youtube://` links; route browse `/watch` hard navigations/popups to the watch web view |
 | Miniplayer / home preserved | Two web views + Swift frame animation (`BrowserController`) + `watch-router.js` | Browse home is never navigated or reloaded; the watch web view owns the player and shrinks/grows in place over it (Stage 2, v0.9.9 — single-webview navigation destroys the watch player) |
 | Fast watch opens + synchronized reveal | Retained watch web view, `watch-lifecycle.js`, native `WatchLoadingCoverView` (`BrowserController`) | First open hard-loads `/watch`; dismissed watch views stay warm behind browse and later opens use YouTube's SPA router (no second cold boot). A cover with the tapped thumbnail hides intermediate paint until the lifecycle probe reports primary UI + playback ready, then fades out. The view is released on memory warnings |
@@ -94,7 +93,7 @@ Scripts are plain `.js` files in `Onlyu/Scripts/`, copied into the bundle as res
 | 3b | `native-audio.js` (spike) | document start | top frame | Capture YouTube's audio stream URL + playback state for the native `AVPlayer` handoff (`window.__onlyuNativeAudio`, `window.__onlyuHandoff` shim) |
 | 3c | `native-video.js` (Phase 0 spike, **dormant**) | document end | top frame | Only injected with `ONLYU_NATIVE_VIDEO_SPIKE=1` after the Phase 0 no-go. Hybrid native video overlay: player rect, hide web video pixels, pause/mute, restore web; `window.__onlyuNativeVideo` |
 | 4 | `fullscreen.js` | document start | all | Make `requestFullscreen` route to `video.webkitEnterFullscreen()`; expose PiP helpers |
-| 5 | `ui-cleanup.js` | document end | all | CSS/JS cleanup: banners, feed ads, optional Shorts hiding, dark theme |
+| 5 | `ui-cleanup.js` | document end | all | CSS/JS cleanup: banners, feed ads, dark theme |
 | 6 | `queue-bridge.js` | document end | all | Inject "Play next/last in queue" into YouTube's three-dot video menu, report watch-player events/navigation, expose `window.__onlyuQueue` (top YouTube frame only) |
 | 6b | `watch-lifecycle.js` | document end | top frame only | Retained watch document lifecycle (watch role only): report SPA-router readiness (`watchShell` settle `ready` + strong `router` signal) and route id changes (`watchRoute`); `window.__onlyuWatch.navigate(id, token)` SPA-navigates via a synthetic `/watch` anchor, `attach(id, token)` arms a hard-loaded route, `suspend()` keeps a hidden retained page silent; reports `watchStage` (`route`/`ui`/`playing`/`frame`/`failed`) and performs one-shot autoplay nudges while the target route/player data settle |
 | 7 | `miniplayer.js` | document end | top frame only | Miniplayer (Stage 2): enters card mode inside the watch web view (viewport-filling CSS, in-player chevron, pause/play/close/tap-to-expand controls), posts `miniplayer active` (native shrinks the watch web view to the card frame over the untouched browse web view), expand/close post `action:"expand"|"close"`; exposes `window.__onlyuMini` |
@@ -197,14 +196,10 @@ Every rule about *when* the queue changes. It has no WebKit dependency; `scripts
 - **Videos outside the queue** become the current item and the queue continues after them. A current item that hasn't played yet (a restored queue, or one interrupted while loading) keeps its turn. A video opened but abandoned before it played is removed again.
 - **Transition:** after `ended`, the coordinator waits for one specific video. Events from any other are ignored until it plays or the user opens something else.
 - **Failures:** the page is probed every 5 s. Unavailable videos are skipped at once, silent ones after 15 s. Loaded but paused counts as started; time offline doesn't count, and the video is requested again afterwards. It stops after one pass. If YouTube's own video started instead, that video is kept and the queue continues after it.
-- **Views:** auto-advance uses `.keepCurrentView`; tapping a row uses `.fullscreen`. In the miniplayer or off screen `openWatch(keepsView:)` shows no cover and doesn't gate the audio. A background task covers the gap from `ended` to 3 s after the next `playing`.
+- **Lock screen:** `next()` moves to the next queued item; with none, `BrowserController` opens YouTube's up-next video (`__onlyuQueue.upNext()`). `previous(position:)` goes back one item within the first 3 s, otherwise the video restarts.
+- **Views:** auto-advance and lock-screen skips use `.keepCurrentView`; tapping a row uses `.fullscreen`. In the miniplayer or off screen `openWatch(keepsView:)` shows no cover and doesn't gate the audio. A background task covers the gap from `ended` to 3 s after the next `playing`.
 
 - UI (`Features/QueueView.swift`): `QueuePanelView` sheet (large detent, hidden system drag indicator, #0F0F0F background, header `Queue • n/total` + X, repeat/shuffle toggles + ⋮ "Clear queue", scrollable rows with ≡ drag handle using `.draggable`/`.dropDestination`, 16:9 thumbnail + duration badge, gold ring + waveform badge on the current row, trailing ⋮ menu with "Play now"/"Replay" and "Remove from queue") and `QueuePillView` capsule (`Queue • n/total`, bottom padding 12 above the native tab bar) shown only while the queue is non-empty and the sheet is closed. Wired in `ContentView` as a bottom overlay + `.sheet(isPresented: $model.isQueuePresented)`.
-
-### `SleepTimer` (Phase 5)
-
-- One `Timer` (or `Task.sleep`); on fire: `evaluateJavaScript("document.querySelector('video')?.pause()")`.
-- UI: a short list (5/10/15/30/45/60 min, "end of video"). Cancel on user action. State shown in the diagnostics/controls sheet.
 
 ### `PlaybackAudioSession` (Phase 0)
 
@@ -231,6 +226,10 @@ Owned by `BrowserController`; created after the web view. Listens on `Notificati
 
 The page-side counterpart is `background.js` (docs/USERSCRIPTS.md §2): visibility spoof, swallowed lifecycle events that never overwrite the `leaveForeground()` snapshot, a **3 s** transition window (v0.4.8; system pre-pause accepted up to 3.5 s before `willResignActive` when not user-initiated) with a pause event net and a 250 ms page-side self-heal interval that since v0.4.9 is also a stall watchdog (ghost playing: `paused=false` but `currentTime` frozen → pause+play kick for up to 8 s, then pause so Now Playing matches; confirmed working on device build 33, 2026-12-20), and the JS entry points `leaveForeground()`, `enterForeground()`, `resume()`, `isPlaying()`, `resumeAfterInterruption()`, plus (v0.5.2) `remotePause()`, `remotePlay()`, `remoteToggle()`, `remoteSeek(t)`.
 
+### `NowPlayingCenter` (`App/NowPlayingCenter.swift`)
+
+The only code that touches `MPRemoteCommandCenter` and `MPNowPlayingInfoCenter`. `NativeAudioHandoff` and `WebFallbackRemoteControl` attach as `.native` / `.web` and publish a `NowPlayingEntry`; native outranks web for both commands and publishing. Previous / next go to `BrowserController`. Artwork is the video's 16:9 thumbnail. Before a skip or queue advance off screen, `BackgroundPlaybackKeeper.willSwitchVideo()` holds a background task, releases the native player, clears the web pause latch and calls `__onlyuBg.expectNextVideo()`.
+
 ### `WebFallbackRemoteControl` (builds 40–41)
 
 Small `@MainActor` controller owned by `BackgroundPlaybackKeeper`, created alongside `NativeAudioHandoff`. It gives the web-fallback lock (no native handoff owning playback) the lock-screen controls that only the native handoff had before:
@@ -239,7 +238,7 @@ Small `@MainActor` controller owned by `BackgroundPlaybackKeeper`, created along
 - **Install is cancellable**: `install()` waits for the page's PiP state, so `uninstall()` always bumps the generation, even before the controller is active. A late install is dropped if it was superseded or the app is active again; taking the exclusive session on screen would pause WebKit.
 - **Headphones**: `BackgroundPlaybackKeeper` handles `.oldDeviceUnavailable` when the previous route was external. It pauses the native player, the web fallback, or the page (`__onlyuBg.routeLost`), whichever owns playback, and cancels a handoff still in progress.
 - **500 ms refresh tick**: remove only our stored tokens and re-add them (WKWebView can wipe targets), re-assert the exclusive session (`remote-control: exclusive session re-asserted …`), and query the page (`document.title`/`navigator.mediaSession.metadata` + `<video>` duration/currentTime/rate/playing) to refresh Now Playing elapsed/rate/state. While `NativeAudioHandoff.isHandoffActive` is true the tick skips session/Now Playing publication and every handler logs `… ignored (native handoff active)` / declines, so the two owners never fight.
-- **Remote commands**: handlers log `remote-control: pause received (web fallback)` / `-> handled`, evaluate `__onlyuBg.remotePause()` / `remotePlay()` / `remoteToggle()` / `remoteSeek(t)`, then republish Now Playing immediately. `background.js` sets `userPausedInCycle`, stops the heal timer and pauses the video; the pause-net logs `pause after remote user pause -> respected`, `resume()` reports `skip:user-paused`, the stall watchdog leaves it alone, and `enterForeground` does not undo it (even inside the 3 s window / 500 ms return tolerance). `remotePlay()` clears the flag, plays, and restarts the watchdog.
+- **Remote commands**: `NowPlayingCenter` routes them here; handlers log `remote-control: pause received (web fallback)` / `-> handled`, evaluate `__onlyuBg.remotePause()` / `remotePlay()` / `remoteToggle()` / `remoteSeek(t)`, then republish Now Playing immediately. `background.js` sets `userPausedInCycle`, stops the heal timer and pauses the video; the pause-net logs `pause after remote user pause -> respected`, `resume()` reports `skip:user-paused`, the stall watchdog leaves it alone, and `enterForeground` does not undo it (even inside the 3 s window / 500 ms return tolerance). `remotePlay()` clears the flag, plays, and restarts the watchdog.
 - **Uninstall** (`didBecomeActive`): remove our targets, clear Now Playing (`now playing: cleared (web fallback)`), log `remote-control: removed`; `PlaybackAudioSession.restoreForeground()` then restores the inactive mixable baseline.
 
 **Device result (build 41, 2026-12-21):** user confirmed "lock screen controls show and video plays and pauses from lockscreen fine". The log showed `audio interruption began (reason=0 … otherAudio=true nativePrepared=0)` immediately after entering background while the session was momentarily mixable (before the 500 ms re-assert to `live=exclusive`), yet audio kept playing and controls worked; the late WebKit system pause at `3166 ms` was correctly treated as a user pause. Earlier builds pinned the failure chain: build 39 had the mixable session and received no remote commands; build 40 armed the handoff on a native alt-client candidate while `AVPlayerItem` was `item=unknown`, so the page yielded immediately and aborted 1.6 s later to a frozen web clock (no audio, no usable controls); builds 38/39 logs had `candidate=0` because the candidate came from Swift's alternate-client probe rather than the page's `inspectPlayerResponse`.
@@ -433,6 +432,7 @@ Onlyu/
     ContentView.swift                 Root view: WebViewContainer + native bottom bar + queue pill/sheet + diagnostics sheet
     OnlyuTabBar.swift                 Native pinned bottom bar (Home / Shorts / Subscriptions / You), vector icons, avatar, dark frosted background
     PlaybackAudioSession.swift        AVAudioSession helper
+    NowPlayingCenter.swift            Lock-screen commands, Now Playing info and artwork
     BackgroundPlaybackKeeper.swift    Background task, resume retries, interruption handling (Phase 3)
   Web/
     WebViewContainer.swift            UIViewRepresentable bridge to SwiftUI
@@ -449,7 +449,6 @@ Onlyu/
     QueueStore.swift                  Queue model, JSON persistence, add/advance/move/remove (Phase 5)
     QueueCoordinator.swift            When the queue advances, skips or takes in a detour; no WebKit dependency
     QueueView.swift                   QueuePanelView sheet + QueuePillView capsule (Phase 5)
-    SleepTimer.swift                  (Phase 5 follow-up, to add)
   Support/
     Log.swift                         os_log categories and script→category mapping
     AppInfo.swift                     Marketing version + build string

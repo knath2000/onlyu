@@ -25,6 +25,8 @@ final class BackgroundPlaybackKeeper {
     private static let hasPlayableVideoJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.hasPlayableVideo && window.__onlyuBg.hasPlayableVideo());}catch(e){return false;}})()"
     private static let resumeAfterInterruptionJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.resumeAfterInterruption && window.__onlyuBg.resumeAfterInterruption());}catch(e){return false;}})()"
 
+    private static let expectNextVideoJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.expectNextVideo && window.__onlyuBg.expectNextVideo());}catch(e){return false;}})()"
+
     /// Background resume cadence: one attempt immediately on `didEnterBackground`, then one
     /// every 150 ms until the 1 s transition window in background.js has passed. Keeping this
     /// window short means a pause from Dynamic Island / Control Center right after
@@ -46,9 +48,9 @@ final class BackgroundPlaybackKeeper {
     /// Returns the web view that currently owns playback (watch view when present, else browse).
     private let webViewProvider: () -> WKWebView?
     private let diagnostics: DiagnosticsStore
-    private let nativeHandoff: NativeAudioHandoff?
+    private let nativeHandoff: NativeAudioHandoff
     /// Lock-screen remote commands while the web `<video>` (not the native handoff) is audible.
-    private let webFallbackRemote: WebFallbackRemoteControl?
+    private let webFallbackRemote: WebFallbackRemoteControl
 
     private var observers: [NSObjectProtocol] = []
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
@@ -64,18 +66,18 @@ final class BackgroundPlaybackKeeper {
     init(
         webViewProvider: @escaping () -> WKWebView?,
         diagnostics: DiagnosticsStore,
-        nativeHandoff: NativeAudioHandoff? = nil
+        nativeHandoff: NativeAudioHandoff,
+        nowPlaying: NowPlayingCenter
     ) {
         self.webViewProvider = webViewProvider
         self.diagnostics = diagnostics
         self.nativeHandoff = nativeHandoff
-        self.webFallbackRemote = nativeHandoff.map {
-            WebFallbackRemoteControl(
-                webViewProvider: webViewProvider,
-                diagnostics: diagnostics,
-                nativeHandoff: $0
-            )
-        }
+        self.webFallbackRemote = WebFallbackRemoteControl(
+            webViewProvider: webViewProvider,
+            diagnostics: diagnostics,
+            nativeHandoff: nativeHandoff,
+            nowPlaying: nowPlaying
+        )
 
         let center = NotificationCenter.default
         observers.append(center.addObserver(
@@ -176,8 +178,8 @@ final class BackgroundPlaybackKeeper {
         let wasBackground = enteredBackground
         enteredBackground = false
         if wasBackground {
-            nativeHandoff?.didBecomeActive()
-            webFallbackRemote?.uninstall()
+            nativeHandoff.didBecomeActive()
+            webFallbackRemote.uninstall()
         }
         // Drop any exclusive handoff session and return to the inactive mixable baseline so
         // WebKit's foreground audio is not interrupted and the lock screen Now Playing is
@@ -201,7 +203,7 @@ final class BackgroundPlaybackKeeper {
         enteredBackground = true
         let generation = lifecycleGeneration
         let activated = PlaybackAudioSession.activate()
-        nativeHandoff?.willResignActive()
+        nativeHandoff.willResignActive()
         let session = audioSessionStatus(activated)
         let hasTask = beginBackgroundTask()
         Log.background.info("didEnterBackground: \(session, privacy: .public) task=\(hasTask, privacy: .public)")
@@ -217,7 +219,7 @@ final class BackgroundPlaybackKeeper {
             guard self.enteredBackground, self.lifecycleGeneration == generation else { return }
             let hasVideo = playing ? true : await self.evaluateBool(Self.hasPlayableVideoJS)
             guard self.enteredBackground, self.lifecycleGeneration == generation else { return }
-            if hasVideo { self.webFallbackRemote?.install() }
+            if hasVideo { self.webFallbackRemote.install() }
         }
 
         resumeTask?.cancel()
@@ -303,9 +305,9 @@ final class BackgroundPlaybackKeeper {
 
         let away = enteredBackground
         let owner: String
-        if nativeHandoff?.pauseForRouteLoss() == true {
+        if nativeHandoff.pauseForRouteLoss() {
             owner = "native"
-        } else if webFallbackRemote?.pauseForRouteLoss() == true {
+        } else if webFallbackRemote.pauseForRouteLoss() {
             owner = "web-remote"
         } else {
             owner = "web"
@@ -349,7 +351,7 @@ final class BackgroundPlaybackKeeper {
             wasPlayingAtInterruption = false
             let reasonRaw = (info[AVAudioSessionInterruptionReasonKey] as? NSNumber)?.uintValue
             let reasonText = reasonRaw.map(String.init) ?? "none"
-            let nativePrepared = nativeHandoff?.isPrepared == true
+            let nativePrepared = nativeHandoff.isPrepared
             Log.background.info("audio interruption began; reason=\(reasonText, privacy: .public) category=\(category, privacy: .public) mode=\(mode, privacy: .public) otherAudio=\(otherAudio, privacy: .public) nativePrepared=\(nativePrepared, privacy: .public)")
             diagnostics.appendLog(
                 script: "background",
@@ -364,7 +366,7 @@ final class BackgroundPlaybackKeeper {
                 self.diagnostics.appendLog(
                     script: "background",
                     level: "info",
-                    message: "interruption began: wasPlaying=\(playing ? 1 : 0) nativePrepared=\(self.nativeHandoff?.isPrepared == true ? 1 : 0)"
+                    message: "interruption began: wasPlaying=\(playing ? 1 : 0) nativePrepared=\(self.nativeHandoff.isPrepared ? 1 : 0)"
                 )
                 Log.background.debug("was playing at interruption: \(playing, privacy: .public)")
             }
@@ -386,8 +388,8 @@ final class BackgroundPlaybackKeeper {
             guard shouldResume else { return }
 
             PlaybackAudioSession.activate()
-            if nativeHandoff?.ownsRemoteCommands == true {
-                nativeHandoff?.resumeAfterInterruption()
+            if nativeHandoff.ownsRemoteCommands {
+                nativeHandoff.resumeAfterInterruption()
                 return
             }
             guard resume else { return }
@@ -435,6 +437,23 @@ final class BackgroundPlaybackKeeper {
         let task = backgroundTask
         backgroundTask = .invalid
         UIApplication.shared.endBackgroundTask(task)
+    }
+
+    /// Lock screen "previous" with nowhere to go back to.
+    func restartVideo() {
+        webFallbackRemote.remoteRestart()
+    }
+
+    /// The lock screen asked for another video, or the queue moved on. Off screen the web
+    /// player takes over, and a paused or finished state from the old video must not stick.
+    func willSwitchVideo() {
+        guard enteredBackground else { return }
+        holdForNextVideo()
+        nativeHandoff.releaseForVideoChange()
+        webFallbackRemote.videoWillChange()
+        webFallbackRemote.install()
+        // Sent directly so it reaches the page before the navigation that follows.
+        webViewProvider()?.evaluateJavaScript(Self.expectNextVideoJS, completionHandler: nil)
     }
 
     /// A video ended. Off screen nothing is audible until the next one loads, so iOS could

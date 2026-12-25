@@ -34,6 +34,12 @@ final class BrowserModel: ObservableObject {
         browser.onQueueAdd = { [weak self] command in
             self?.queueCoordinator.add(command)
         }
+        browser.onQueueNext = { [weak self] in
+            self?.queueCoordinator.next() ?? false
+        }
+        browser.onQueuePrevious = { [weak self] position in
+            self?.queueCoordinator.previous(position: position) ?? false
+        }
         browser.onPlayerEvent = { [weak self] event in
             self?.queueCoordinator.handle(event)
         }

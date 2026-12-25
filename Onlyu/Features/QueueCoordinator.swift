@@ -40,6 +40,8 @@ final class QueueCoordinator {
     private static let checksBeforeSkipping = 3
     /// How long late events are ignored after the user opens a video.
     private static let userOpenSettleTime: TimeInterval = 10
+    /// Past this point "previous" restarts the video.
+    private static let restartAfter: Double = 3
 
     let store: QueueStore
     weak var host: QueuePlaybackHost?
@@ -99,6 +101,40 @@ final class QueueCoordinator {
         store.clear()
         pendingDetour = nil
         if transition?.requestedByQueue == true { endTransition() }
+    }
+
+    /// Lock screen "next". False when the queue has nothing to move to.
+    func next() -> Bool {
+        guard store.isActive else { return false }
+        failures = 0
+        // The current item is still owed its turn, e.g. YouTube's own video started instead.
+        if transition == nil, !currentHasPlayed, let current = store.currentItem,
+           current.videoId != loaded?.videoId {
+            start(current, style: .keepCurrentView)
+            return true
+        }
+        let abandoned = pendingDetour
+        guard let item = store.advance() else { return false }
+        pendingDetour = nil
+        if let abandoned, abandoned != item.id { store.remove(itemID: abandoned) }
+        log("info", "next → \"\(item.title)\" (\(store.positionText))")
+        start(item, style: .keepCurrentView)
+        return true
+    }
+
+    /// Lock screen "previous". False when the current video should restart instead: it is
+    /// more than 3 s in, or nothing comes before it.
+    func previous(position: Double) -> Bool {
+        // While a video loads, the position still belongs to the one before.
+        guard transition != nil || position <= Self.restartAfter,
+              let index = store.currentIndex, index > 0 else { return false }
+        let item = store.items[index - 1]
+        failures = 0
+        discardPendingDetour()
+        store.makeCurrent(item.id)
+        log("info", "previous → \"\(item.title)\" (\(store.positionText))")
+        start(item, style: .keepCurrentView)
+        return true
     }
 
     /// The user opened a video outside the queue panel.
@@ -188,8 +224,10 @@ final class QueueCoordinator {
     }
 
     private func start(_ item: QueueItem, style: QueuePlayStyle) {
-        var stale: Set<String> = []
-        if let id = loaded?.videoId, id != item.videoId { stale.insert(id) }
+        // Quick repeated skips: every video passed over may still report late.
+        var stale = transition?.stale ?? []
+        if let id = loaded?.videoId { stale.insert(id) }
+        stale.remove(item.videoId)
         endTransition()
         let next = Transition(videoId: item.videoId, stale: stale, requestedByQueue: true)
         transition = next

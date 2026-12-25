@@ -470,11 +470,11 @@ vm.runInThisContext(code, { filename: 'queue-bridge.js' });
 assert.ok(sweepFn, 'sweep interval registered');
 
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'queue-bridge' && m.version === '0.3.0'),
-  'scriptInstalled posted with version 0.3.0'
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'queue-bridge' && m.version === '0.4.0'),
+  'scriptInstalled posted with version 0.4.0'
 );
 const api = window.__onlyuQueue;
-assert.equal(api.version, '0.3.0', 'API version');
+assert.equal(api.version, '0.4.0', 'API version');
 for (const fn of ['probe', 'getState']) {
   assert.equal(typeof api[fn], 'function', `window.__onlyuQueue.${fn} available`);
 }
@@ -819,6 +819,33 @@ assert.ok(logMessages().every((m) => !/^error/.test(m)), 'no error logs during t
   vm.runInNewContext(code, sandbox, { filename: 'queue-bridge-otherhost.js' });
   assert.equal(otherMessages.length, 1, 'non-YouTube host posts only scriptInstalled');
   assert.equal(sandbox.__onlyuQueue.passive, true, 'non-YouTube marker is passive');
+}
+
+// Up next: what YouTube would play after the current video.
+{
+  const page = (watchNext) => {
+    const player = { closest: () => null, matches: () => false, getVideoData: () => ({ video_id: 'CURRENT0001' }), getWatchNextResponse: () => watchNext };
+    const sandbox = {
+      window: null,
+      location: { hostname: 'm.youtube.com', href: 'https://m.youtube.com/watch?v=CURRENT0001', pathname: '/watch', search: '?v=CURRENT0001', origin: 'https://m.youtube.com' },
+      document: { addEventListener() {}, querySelector: () => null, querySelectorAll: (selector) => (selector.includes('#movie_player') ? [player] : []), title: '' },
+      setTimeout, clearTimeout, setInterval() { return 1; }, URLSearchParams,
+    };
+    sandbox.window = sandbox;
+    sandbox.top = sandbox;
+    sandbox.webkit = { messageHandlers: { onlyu: { postMessage() {} } } };
+    vm.runInNewContext(code, sandbox, { filename: 'queue-bridge-upnext.js' });
+    return sandbox.__onlyuQueue;
+  };
+  const response = (shown, id) => ({
+    currentVideoEndpoint: { watchEndpoint: { videoId: shown } },
+    contents: { singleColumnWatchNextResults: { autoplay: { autoplay: { sets: [
+      { autoplayVideo: { watchEndpoint: { videoId: id } } },
+    ] } } } },
+  });
+  assert.equal(page(response('CURRENT0001', 'UPNEXT00001')).upNext(), 'UPNEXT00001', 'up next id');
+  assert.equal(page(response('PREVIOUS001', 'CURRENT0001')).upNext(), null, 'stale response ignored');
+  assert.equal(page(null).upNext(), null, 'no response');
 }
 
 console.log('queue-bridge.js harness: all checks passed');

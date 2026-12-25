@@ -159,6 +159,34 @@ let A = "video000A", B = "video000B", C = "video000C", D = "video000D", E = "vid
         r.event("videoChanged", A, title: "Real title")
         check(r.store.currentItem?.title == "Real title", "metadata refreshes")
     }
+    do { // Lock screen next.
+        let r = Rig(); check(!r.queue.next(), "next without a queue")
+        r.open(A); r.add(B); r.add(C)
+        check(r.queue.next() && r.host.ids == [B] && r.host.plays[0].style == .keepCurrentView, "next keeps the view")
+        check(r.queue.next() && r.current == C, "a second press while loading moves on", r.current)
+        r.event("playing", B)
+        check(r.current == C, "the skipped video reporting late is ignored", r.order)
+        r.event("playing", C)
+        check(!r.queue.next() && r.store.isActive, "nothing after the last item; queue kept")
+        r.store.repeatEnabled = true
+        check(r.queue.next() && r.current == A, "repeat wraps")
+    }
+    do { // Next abandons a detour that never played.
+        let r = Rig(); r.open(A); r.add(B); r.queue.userOpened(QueueVideo(videoId: X))
+        check(r.queue.next() && r.order == "AB" && r.current == B, "detour dropped", r.order)
+    }
+    do { // Lock screen previous.
+        let r = Rig(); check(!r.queue.previous(position: 0), "previous without a queue")
+        r.open(A); r.add(B)
+        check(!r.queue.previous(position: 0), "first item restarts")
+        r.finish(A); r.event("playing", B)
+        check(!r.queue.previous(position: 3.5) && r.current == B, "past 3 s restarts")
+        check(r.queue.previous(position: 3) && r.current == A, "early goes back", r.current)
+        check(r.host.plays.last?.style == .keepCurrentView, "previous keeps the view")
+        r.event("playing", A)
+        check(r.queue.next() && r.current == B && r.order == "AB", "forward again", r.order)
+        check(r.queue.previous(position: 200) && r.current == A, "position is stale while loading")
+    }
     do { // Input validation and lossy load.
         let r = Rig(); r.add("bad id!"); r.add(A, "explode")
         check(!r.store.isActive && r.host.plays.isEmpty, "bad id and unknown action rejected")

@@ -81,7 +81,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.7';
+  var VERSION = '0.3.0';
 
   function post(payload) {
     try {
@@ -191,7 +191,8 @@
     var videos;
     try { videos = document.querySelectorAll('video'); } catch (e) { videos = []; }
     for (var i = 0; i < videos.length; i++) {
-      if (pipWanted) { allowPiP(videos[i]); }
+      // The system player only shows its PiP button when the video allows PiP.
+      if (pipWanted || fromFullscreen(videos[i])) { allowPiP(videos[i]); }
       else { disallowPiP(videos[i]); }
     }
   }
@@ -201,6 +202,16 @@
   // ===========================================================================
 
   var fullscreenVideo = null;
+  // Entering PiP ends fullscreen, in either order, so the exit is remembered briefly.
+  var FULLSCREEN_GRACE_MS = 1000;
+  var lastFullscreenVideo = null;
+  var lastFullscreenEndAt = 0;
+
+  function fromFullscreen(video) {
+    return !!video && (fullscreenVideo === video || video.webkitDisplayingFullscreen === true ||
+      presentationMode(video) === 'fullscreen' ||
+      (lastFullscreenVideo === video && Date.now() - lastFullscreenEndAt < FULLSCREEN_GRACE_MS));
+  }
 
   function realFullscreenAvailable() {
     try {
@@ -302,7 +313,12 @@
 
   function onEndFullscreen(event) {
     var video = event && event.target;
-    if (isVideo(video) && fullscreenVideo === video) { fullscreenVideo = null; }
+    if (isVideo(video) && fullscreenVideo === video) {
+      fullscreenVideo = null;
+      lastFullscreenVideo = video;
+      lastFullscreenEndAt = Date.now();
+      setTimeout(allowPiPAll, FULLSCREEN_GRACE_MS + 100);
+    }
     // When the user taps PiP in the native fullscreen player, WebKit ends fullscreen and
     // enters PiP. YouTube's end-fullscreen handler can tear the player down / exit PiP, so
     // swallow this event when the video is already in PiP (Onlyu's PiP was just started or is
@@ -374,6 +390,46 @@
     log('info', 'PiP ended (' + how + '); ' + describeVideo(video));
   }
 
+  // PiP started from the fullscreen player is either its PiP button, or iOS moving the video
+  // into PiP because the app is being left. Only the first is kept. The page can't tell them
+  // apart at once: background.js hears from native that the app is leaving.
+  var PIP_DECIDE_MS = 300;
+  var PIP_DROP_SETTLE_MS = 1500;
+  var pipDeciding = false;
+  var pipDropping = false;
+
+  function appLeaving() {
+    try {
+      var bg = window.__onlyuBg;
+      return !!(bg && typeof bg.isLeaving === 'function' && bg.isLeaving());
+    } catch (e) { return false; }
+  }
+
+  function startFullscreenPiP(video, how) {
+    pipDeciding = true;
+    markPiPStarted(video, how);
+    setTimeout(function () {
+      pipDeciding = false;
+      if (!pipWanted || !isInPiP(video)) { return; }
+      if (!appLeaving()) {
+        log('info', 'PiP from fullscreen kept; ' + describeVideo(video));
+        return;
+      }
+      log('info', 'PiP from fullscreen while leaving the app -> audio only; ' + describeVideo(video));
+      pipDropping = true;
+      markPiPEnded(video, 'app leaving');
+      exitToInline(video);
+      setTimeout(function () { pipDropping = false; }, PIP_DROP_SETTLE_MS);
+    }, PIP_DECIDE_MS);
+  }
+
+  function exitToInline(video) {
+    try {
+      if (typeof originalSetPM === 'function') { originalSetPM.call(video, 'inline'); }
+      else if (typeof video.webkitSetPresentationMode === 'function') { video.webkitSetPresentationMode('inline'); }
+    } catch (e) { log('warn', 'PiP exit failed: ' + e); }
+  }
+
   // Our capture listeners are registered at document start, before YouTube's player adds its
   // own, so they run first. Entry events are swallowed; exit events propagate so YouTube can
   // restore the inline player.
@@ -383,16 +439,16 @@
     if (!isVideo(video)) { return; }
     var mode = presentationMode(video);
     if (mode === 'picture-in-picture' || mode === 'minimized') {
-      if (!pipWanted) {
+      if (!pipWanted && !pipDropping && fromFullscreen(video)) {
+        startFullscreenPiP(video, 'fullscreen -> ' + mode);
+      } else if (!pipWanted) {
         log('warn', 'PiP guard: unsolicited ' + mode + ' (user did not tap PiP); exiting');
         disallowPiP(video);
-        try {
-          if (typeof originalSetPM === 'function') { originalSetPM.call(video, 'inline'); }
-          else if (typeof video.webkitSetPresentationMode === 'function') { video.webkitSetPresentationMode('inline'); }
-        } catch (e) {}
+        exitToInline(video);
         return;
+      } else {
+        markPiPStarted(video, 'presentationmodechanged -> ' + mode);
       }
-      markPiPStarted(video, 'presentationmodechanged -> ' + mode);
       suppressEvent(event);
       logSuppressed('webkitpresentationmodechanged(' + mode + ')', video);
     } else if (mode === 'inline' || mode === 'fullscreen') {
@@ -405,12 +461,15 @@
   window.addEventListener('enterpictureinpicture', function (event) {
     var video = event && event.target;
     if (!isVideo(video)) { return; }
-    if (!pipWanted) {
+    if (!pipWanted && !pipDropping && fromFullscreen(video)) {
+      startFullscreenPiP(video, 'fullscreen -> enterpictureinpicture');
+    } else if (!pipWanted) {
       log('warn', 'PiP guard: unsolicited enterpictureinpicture (user did not tap PiP); ignoring');
       disallowPiP(video);
       return;
+    } else {
+      markPiPStarted(video, 'enterpictureinpicture');
     }
-    markPiPStarted(video, 'enterpictureinpicture');
     suppressEvent(event);
     logSuppressed('enterpictureinpicture', video);
   }, true);
@@ -566,6 +625,9 @@
 
   fs.isInPiP = function () { return isInPiP(mainVideo()); };
   fs.isPiPWanted = function () { return pipWanted; };
+  // True while a PiP that started from fullscreen is being judged or closed. Pauses seen then
+  // are not the user's, and native must not treat PiP as active.
+  fs.isDroppingPiP = function () { return pipDeciding || pipDropping; };
 
   // ===========================================================================
   // 4. In-player PiP button, immediately left of the CC button

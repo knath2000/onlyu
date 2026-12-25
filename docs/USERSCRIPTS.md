@@ -213,6 +213,8 @@ AVAudioSession.interruptionNotification .ended:
 
 ---
 
+**v0.7.0 (lock-screen controls):** `remotePlay()` on an ended video rewinds and replays it. `remoteRestart()` goes to the start and plays. `expectNextVideo()` is called before native loads another video off screen: it clears pause intent and gives the new video (not the one being left) a fresh system-pause window.
+
 ## 2b. `audio-handoff.js` — feasibility spike (document start, top frame)
 
 **Status (v0.1.2-spike, previous spike — disabled/not injected while the native AVPlayer spike is tested; file kept for reference):** tests whether WebKit's background/lock-screen video pause can be avoided by mirroring YouTube's **audio** MSE SourceBuffer into a hidden `<audio>` element (WebKit's `Audio` media type has no background/lockscreen playback restriction, unlike `Video`/`VideoAudio`). This is a spike, not the final product behavior; it has no YouTube UI-state / auto-advance handoff and the video is muted while the shadow plays.
@@ -323,6 +325,8 @@ If `document.fullscreenEnabled` and `document.webkitFullscreenEnabled` are both 
 - **Diagnostics:** `PiP button added before CC button`, `enterPiP: webkitSetPresentationMode("picture-in-picture") requested; mode=…`, `PiP started (presentationmodechanged -> picture-in-picture)`, `PiP guard: suppressed …`, `PiP ended (…)`, `PiP did not start; …` (after a 1.8 s verify if the mode never became PiP, e.g. a refused gesture).
 
 
+**PiP from the fullscreen player (v0.3.0, Stage 4).** The video in fullscreen is allowed to use PiP, so the system player shows its button. iOS can also move it into PiP on its own when the app is left, and the page can't tell the two apart at once. 300 ms after PiP starts from fullscreen, it is kept if the app is still active (`__onlyuBg.isLeaving()` is false) and closed to audio only if the app is being left. While that is undecided or closing, `__onlyuFs.isDroppingPiP()` is true: `background.js` doesn't read pauses as the user's, and the leave hook and web-fallback controls don't treat PiP as active. PiP from the inline player is still only the in-player button's.
+
 ### 3.5 v0.2.1 fix (app v0.5.1): standard-player PiP button not showing
 
 The v0.2.0 button only looked for `.ytp-subtitles-button` / caption aria-labels and built its SVG with `innerHTML`. On the current mobile watch page the top-right controls (autoplay toggle, `CC`, gear) use different markup, so the CC button was not found (or the insert was rejected), and no PiP button appeared. v0.2.1:
@@ -389,9 +393,9 @@ Reduced main-thread work during playback while keeping the PiP button and spacin
 
 ## 4. `ui-cleanup.js` — injected at document end, all frames
 
-Goal: remove web-only clutter that breaks the "native app" feel, and support hiding Shorts and other options. None of this is playback-critical.
+Goal: remove web-only clutter that breaks the "native app" feel. None of this is playback-critical.
 
-**Status (v0.6.2, Phase 2 + header fix + preview guard):** the module injects the hide-style `<style id="onlyu-cleanup-style">` for the "Open in YouTube app" banners/promos (first two groups), **backup selectors for leftover ad containers** (third group: `ytd-ad-slot-renderer`, `ytd-companion-slot-renderer`, `ytd-promoted-sparkles-web-renderer`, `ytd-display-ad-renderer`, `ytd-promoted-video-renderer`, `ytd-in-feed-ad-layout-renderer`, `ytm-companion-slot`, `ytm-companion-slot-renderer`, `ytm-ad-slot-renderer`, `ytm-promoted-video-renderer`), appends `html { color-scheme: dark !important; }`, sets `<html dark>` (re-applied on `yt-navigate-finish` / `yt-page-data-updated` and whenever YouTube removes the attribute), and only acts on YouTube hosts (`youtube.com`, `*.youtube.com`, `youtu.be`). Shorts hiding, settings and merch shelves are Phase 6 work. The CSS selectors below are *candidates* until verified on the device with Web Inspector, and the rules are hide-only so an unknown selector is harmless.
+**Status (v0.6.2, Phase 2 + header fix + preview guard):** the module injects the hide-style `<style id="onlyu-cleanup-style">` for the "Open in YouTube app" banners/promos (first two groups), **backup selectors for leftover ad containers** (third group: `ytd-ad-slot-renderer`, `ytd-companion-slot-renderer`, `ytd-promoted-sparkles-web-renderer`, `ytd-display-ad-renderer`, `ytd-promoted-video-renderer`, `ytd-in-feed-ad-layout-renderer`, `ytm-companion-slot`, `ytm-companion-slot-renderer`, `ytm-ad-slot-renderer`, `ytm-promoted-video-renderer`), appends `html { color-scheme: dark !important; }`, sets `<html dark>` (re-applied on `yt-navigate-finish` / `yt-page-data-updated` and whenever YouTube removes the attribute), and only acts on YouTube hosts (`youtube.com`, `*.youtube.com`, `youtu.be`). Settings and merch shelves are Phase 6 work. The CSS selectors below are *candidates* until verified on the device with Web Inspector, and the rules are hide-only so an unknown selector is harmless.
 
 **"Open App" header pill (added v0.4.0):** the pill has no stable tag or class, so `hideOpenAppButtons()` scans clickable elements (`a, button, yt-button-renderer, yt-button-shape, tp-yt-paper-button, [role="button"]`), matches visible text `Open App` / `Open in app` / `Get the app` (or an `aria-label` ending in `open … app`) up to 24 characters, and requires the element to be in the header area (`rect.top` in −10…160 px, width > 0 and < 260 px, height > 0 and < 90 px) so content cards are never hit. Matches get `data-onlyu-hidden="1"` (CSS `display: none !important`), and up to three enclosing `*BUTTON*` wrappers smaller than the same size limits are marked too. Re-swept (750 ms debounce, at most one header scan per second) on `MutationObserver` child-list changes and applied immediately on YouTube navigation events; the pill scan is scoped to the header element and falls back to `document` if no header selector matches; verified by `scripts/tests/ui-cleanup.test.mjs`.
 
@@ -412,10 +416,8 @@ Inject (once) a `<style id="onlyu-style">` with rules grouped by purpose:
 | "Open in YouTube app" banners/interstitials | `ytm-smart-app-banner`, `#smartbanner`, `ytd-smart-app-banner-renderer`, `.smartbanner`, `ytm-promo-shelf-renderer` app promos |
 | Feed ad containers (backup to pruning) | `ytd-ad-slot-renderer`, `ytd-companion-slot-renderer`, `ytd-promoted-sparkles-web-renderer`, `ytd-display-ad-renderer`, `ytd-promoted-video-renderer`, `ytm-companion-slot`, `ytd-in-feed-ad-layout-renderer` |
 | Promo/consent dialogs | `ytd-popup-container tp-yt-paper-dialog` matching known copy (click dismiss in JS instead of blind hiding), `ytd-mealbar-promo-renderer` |
-| Shorts (only when the "Hide Shorts" setting is on) | `ytd-reel-shelf-renderer`, `ytd-rich-shelf-renderer[is-shorts]`, `ytd-guide-entry-renderer:has(a[title="Shorts"])`, `ytm-pivot-bar-item-renderer:has([title="Shorts"])` |
 | Merch / ticket / shop shelves (optional) | `ytd-merch-shelf-renderer`, `ytd-ticket-shelf-renderer` |
 
-Settings come from a `window.__onlyuSettings` object injected by Swift (or read from `localStorage` under `onlyu.*` keys). Start with `hideShorts: false` until Phase 6 decides the default.
 
 ### 4.2 Behaviour
 
@@ -427,7 +429,6 @@ Settings come from a `window.__onlyuSettings` object injected by Swift (or read 
 
 - Home feed blank or missing sections → a selector is too broad; narrow to the ad/promo elements.
 - Sign-in broken → cleanup must not touch accounts.google.com; scope selectors so they never match on Google domains (check `location.hostname` before running).
-- Shorts hiding removes the Shorts tab but also hides a legitimate shelf on channel pages → acceptable; document.
 
 ---
 
@@ -476,6 +477,7 @@ Video payload sent to native: `{ videoId, title, channel, duration (seconds), th
 
   | Function | Behaviour |
   | --- | --- |
+  | `upNext()` | The id of the video YouTube would autoplay next (`getWatchNextResponse()` autoplay set), or `null`, also while that response still describes the previous video (v0.4.0). |
   | `probe(id)` | `'playing'`, `'ready'` (loaded, paused), `'failed'` (`playabilityStatus` is not `OK`) or `'loading'`. |
   | `getState()` | `{ videoId, title, channel, currentTime, duration, rate, paused, href }`. |
   | `sweep()` | Runs the navigation check + sheet enhancement now (diagnostics/testing). |

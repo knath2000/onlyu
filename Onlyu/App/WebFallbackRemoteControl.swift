@@ -1,4 +1,3 @@
-import MediaPlayer
 import UIKit
 import WebKit
 
@@ -11,16 +10,17 @@ import WebKit
 /// owns the lock screen for that path:
 ///   - upgrades to the non-mixable exclusive session (`PlaybackAudioSession.activateExclusive()`)
 ///     and publishes `MPNowPlayingInfoCenter` metadata/state from the page every 500 ms;
-///   - installs `MPRemoteCommandCenter` play/pause/toggle/seek handlers and forwards them to
+///   - attaches to `NowPlayingCenter` and forwards play/pause/toggle/seek to
 ///     `background.js`'s `remotePause()` / `remotePlay()` / `remoteToggle()` / `remoteSeek(t)`,
 ///     which mark an explicit user pause so the background transition logic never overrides it.
 ///
 /// While the native handoff is active its own handlers own the commands; this controller
 /// declines (and does not evaluate JS / publish Now Playing) so the two never fight.
 @MainActor
-final class WebFallbackRemoteControl {
+final class WebFallbackRemoteControl: RemotePlaybackHandling {
     private static let pauseJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.remotePause && window.__onlyuBg.remotePause());}catch(e){return false;}})()"
     private static let playJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.remotePlay && window.__onlyuBg.remotePlay());}catch(e){return false;}})()"
+    private static let restartJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.remoteRestart && window.__onlyuBg.remoteRestart());}catch(e){return false;}})()"
     private static let nowPlayingJS = """
     (function(){try{
       var v=document.querySelector('video.html5-main-video')||document.querySelector('video');
@@ -40,11 +40,10 @@ final class WebFallbackRemoteControl {
     private let webViewProvider: () -> WKWebView?
     private let diagnostics: DiagnosticsStore
     private let nativeHandoff: NativeAudioHandoff
+    private let nowPlaying: NowPlayingCenter
 
-    private var remoteCommandTokens: [(MPRemoteCommand, Any)] = []
     private var refreshTask: Task<Void, Never>?
     private var active = false
-    private var nowPlayingPublished = false
     private var nowPlayingLoggedKey: String?
     private var lastExclusiveOK: Bool?
     private var commandGeneration = 0
@@ -57,11 +56,13 @@ final class WebFallbackRemoteControl {
     init(
         webViewProvider: @escaping () -> WKWebView?,
         diagnostics: DiagnosticsStore,
-        nativeHandoff: NativeAudioHandoff
+        nativeHandoff: NativeAudioHandoff,
+        nowPlaying: NowPlayingCenter
     ) {
         self.webViewProvider = webViewProvider
         self.diagnostics = diagnostics
         self.nativeHandoff = nativeHandoff
+        self.nowPlaying = nowPlaying
     }
 
     var isActive: Bool { active }
@@ -72,6 +73,9 @@ final class WebFallbackRemoteControl {
         let js = """
         (function(){
           try {
+            // A PiP that is being closed because the app was left still needs our controls.
+            var fs = window.__onlyuFs;
+            if (fs && fs.isDroppingPiP && fs.isDroppingPiP()) return false;
             if (document.pictureInPictureElement) return true;
             var v = document.querySelectorAll('video');
             for (var i = 0; i < v.length; i++) {
@@ -114,7 +118,7 @@ final class WebFallbackRemoteControl {
             self.pausedVideoKey = ""
             self.lastVideoKey = ""
             self.lastPublishedPlaying = true
-            self.installTargets()
+            self.nowPlaying.attach(.web, self)
             // Build 39: the mixable session cannot receive lock-screen remote commands. Upgrade
             // to the non-mixable exclusive category so Onlyu owns Now Playing for the web video.
             let exclusiveOK = PlaybackAudioSession.activateExclusive()
@@ -138,9 +142,20 @@ final class WebFallbackRemoteControl {
         commandTask = nil
         refreshTask?.cancel()
         refreshTask = nil
-        removeTargets()
-        clearNowPlaying()
+        nowPlaying.detach(.web)
+        nowPlayingLoggedKey = nil
         log("remote-control: removed")
+    }
+
+    /// Another video is about to load: a pause or command meant for this one no longer applies.
+    func videoWillChange() {
+        guard active else { return }
+        commandGeneration += 1
+        commandTask?.cancel()
+        commandTask = nil
+        remotePaused = false
+        pausedVideoKey = ""
+        lastPublishedPlaying = true
     }
 
     private func startRefresh() {
@@ -162,48 +177,6 @@ final class WebFallbackRemoteControl {
                 await self.publishNowPlayingNow()
             }
         }
-    }
-
-    private func installTargets() {
-        guard remoteCommandTokens.isEmpty else { return }
-        UIApplication.shared.beginReceivingRemoteControlEvents()
-        let center = MPRemoteCommandCenter.shared()
-        center.playCommand.isEnabled = true
-        center.pauseCommand.isEnabled = true
-        center.togglePlayPauseCommand.isEnabled = true
-        center.changePlaybackPositionCommand.isEnabled = true
-
-        let playToken = center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.handleRemotePlay() }
-            return self == nil ? .commandFailed : .success
-        }
-        let pauseToken = center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.handleRemotePause() }
-            return self == nil ? .commandFailed : .success
-        }
-        let toggleToken = center.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.handleRemoteToggle() }
-            return self == nil ? .commandFailed : .success
-        }
-        let seekToken = center.changePlaybackPositionCommand.addTarget { [weak self] event in
-            guard let seek = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            let position = seek.positionTime
-            Task { @MainActor in self?.handleRemoteSeek(to: position) }
-            return self == nil ? .commandFailed : .success
-        }
-        remoteCommandTokens = [
-            (center.playCommand, playToken),
-            (center.pauseCommand, pauseToken),
-            (center.togglePlayPauseCommand, toggleToken),
-            (center.changePlaybackPositionCommand, seekToken)
-        ]
-    }
-
-    private func removeTargets() {
-        for (command, token) in remoteCommandTokens {
-            command.removeTarget(token)
-        }
-        remoteCommandTokens.removeAll()
     }
 
     /// The native handoff owns lock-screen commands while it is actually handling playback.
@@ -262,20 +235,10 @@ final class WebFallbackRemoteControl {
         lastVideoKey = snap.videoKey
         let playing = snap.playing && !remotePaused
         lastPublishedPlaying = playing
-        var info: [String: Any] = [
-            MPMediaItemPropertyTitle: snap.title.isEmpty ? "Onlyu" : snap.title,
-            MPMediaItemPropertyPlaybackDuration: snap.duration,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: snap.elapsed,
-            MPNowPlayingInfoPropertyPlaybackRate: playing ? snap.rate : 0,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: snap.rate
-        ]
-        if !snap.artist.isEmpty {
-            info[MPMediaItemPropertyArtist] = snap.artist
-        }
-        let center = MPNowPlayingInfoCenter.default()
-        center.nowPlayingInfo = info
-        center.playbackState = playing ? .playing : .paused
-        nowPlayingPublished = true
+        let entry = NowPlayingEntry(videoId: snap.videoKey, title: snap.title, artist: snap.artist,
+                                    duration: snap.duration, elapsed: snap.elapsed,
+                                    rate: playing ? snap.rate : 0, defaultRate: snap.rate)
+        guard nowPlaying.publish(entry, from: .web) else { return }
 
         let key = "\(playing ? 1 : 0)|\(snap.title)|\(String(format: "%.2f", snap.rate))"
         if nowPlayingLoggedKey != key {
@@ -287,24 +250,9 @@ final class WebFallbackRemoteControl {
         }
     }
 
-    private func clearNowPlaying() {
-        guard nowPlayingPublished else { return }
-        if nativeOwnsPlayback {
-            nowPlayingPublished = false
-            nowPlayingLoggedKey = nil
-            return
-        }
-        let center = MPNowPlayingInfoCenter.default()
-        center.nowPlayingInfo = nil
-        center.playbackState = .stopped
-        nowPlayingPublished = false
-        nowPlayingLoggedKey = nil
-        log("now playing: cleared (web fallback)")
-    }
-
     // MARK: Remote command handlers
 
-    private func handleRemotePlay() {
+    func remotePlay() {
         guard active else { return }
         if nativeOwnsPlayback {
             log("remote-control: play ignored (native handoff active)")
@@ -313,13 +261,18 @@ final class WebFallbackRemoteControl {
         setRemotePlayback(playing: true)
     }
 
-    private func handleRemotePause() {
+    func remotePause() {
         guard active else { return }
         if nativeOwnsPlayback {
             log("remote-control: pause ignored (native handoff active)")
             return
         }
         setRemotePlayback(playing: false)
+    }
+
+    func remoteRestart() {
+        guard active, !nativeOwnsPlayback else { return }
+        setRemotePlayback(playing: true, script: Self.restartJS, label: "restart")
     }
 
     /// The headphones (or another external output) disconnected. Returns false when this
@@ -330,7 +283,7 @@ final class WebFallbackRemoteControl {
         return true
     }
 
-    private func handleRemoteToggle() {
+    func remoteToggle() {
         guard active else { return }
         if nativeOwnsPlayback {
             log("remote-control: toggle ignored (native handoff active)")
@@ -339,20 +292,21 @@ final class WebFallbackRemoteControl {
         setRemotePlayback(playing: remotePaused || !lastPublishedPlaying)
     }
 
-    private func setRemotePlayback(playing: Bool) {
+    private func setRemotePlayback(playing: Bool, script: String? = nil, label: String? = nil) {
         remotePaused = !playing
         pausedVideoKey = playing ? "" : lastVideoKey
         lastPublishedPlaying = playing
         commandGeneration += 1
         let generation = commandGeneration
-        let label = playing ? "play" : "pause"
+        let label = label ?? (playing ? "play" : "pause")
+        let script = script ?? (playing ? Self.playJS : Self.pauseJS)
         log("remote-control: \(label) received (web fallback); intent latched")
         let previous = commandTask
         commandTask = Task { @MainActor [weak self] in
             await previous?.value
             guard let self, !Task.isCancelled, self.active, !self.nativeOwnsPlayback,
                   self.commandGeneration == generation else { return }
-            await self.evaluatePlaybackCommand(playing ? Self.playJS : Self.pauseJS, label: label, generation: generation)
+            await self.evaluatePlaybackCommand(script, label: label, generation: generation)
         }
     }
 
@@ -375,7 +329,7 @@ final class WebFallbackRemoteControl {
         }
     }
 
-    private func handleRemoteSeek(to position: Double) {
+    func remoteSeek(to position: Double) {
         guard active else { return }
         if nativeOwnsPlayback {
             log("remote-control: seek ignored (native handoff active)")

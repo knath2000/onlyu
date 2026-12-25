@@ -53,7 +53,8 @@ function makePage() {
     for (const type of ['touchstart', 'pointerdown', 'click']) fire(type, { target });
   };
   const systemPause = () => { video.paused = true; fire('pause', { target: video }); };
-  return { bg: win.__onlyuBg, video, fire, tap, element, systemPause };
+  win.__onlyuBg.testLocation = win.location;
+  return { window: win, bg: win.__onlyuBg, video, fire, tap, element, systemPause };
 }
 
 const cases = {
@@ -222,6 +223,75 @@ const cases = {
     await sleep(20);
     video.play();
     assert.equal(bg.leaveForeground(), true, 'resumed playback survives the next lock');
+  },
+  async 'play after the end replays from the start'() {
+    for (const command of ['remotePlay', 'remoteToggle', 'remoteRestart']) {
+      const { bg, video } = makePage();
+      bg.leaveForeground();
+      let time = 600;
+      Object.defineProperty(video, 'currentTime', {
+        get: () => time, set: (value) => { time = value; video.ended = false; },
+      });
+      video.paused = true;
+      video.ended = true;
+      assert.equal(bg[command](), true, command);
+      assert.equal(video.paused, false, command);
+      assert.ok(time < 1, `${command}: rewound`);
+    }
+  },
+  async 'restart plays a paused video from the start'() {
+    const { bg, video } = makePage();
+    bg.leaveForeground();
+    bg.remotePause();
+    video.currentTime = 40;
+    assert.equal(bg.remoteRestart(), true);
+    assert.equal(video.paused, false);
+    assert.ok(video.currentTime < 1);
+    assert.equal(bg.isExplicitlyPaused(), false);
+  },
+  async 'the next video gets its own window after a skip'() {
+    const { bg, video, fire, systemPause } = makePage();
+    bg.leaveForeground();
+    bg.remotePause();
+    assert.equal(bg.expectNextVideo(), true);
+    assert.equal(bg.isExplicitlyPaused(), false);
+    await sleep(3200);
+    video.paused = false;
+    fire('playing', { target: video });
+    bg.testLocation.search = '?v=VIDEO000002';
+    fire('playing', { target: video });
+    systemPause();
+    await sleep(600);
+    assert.equal(video.paused, false, 'the system pause on the new video is undone');
+  },
+  async 'closing PiP on the way out is not a user pause'() {
+    const { bg, video, fire, window } = makePage();
+    window.__onlyuFs = { isDroppingPiP: () => true };
+    video.webkitPresentationMode = 'picture-in-picture';
+    bg.prepareDeparture();
+    video.paused = true;
+    fire('pause', { target: video });
+    assert.equal(bg.isExplicitlyPaused(), false);
+    video.webkitPresentationMode = 'inline';
+    assert.equal(bg.leaveForeground(), true, 'audio continues');
+  },
+  async 'PiP that replaced fullscreen leaves no fullscreen behind'() {
+    const { bg, video, fire } = makePage();
+    video.webkitDisplayingFullscreen = true;
+    fire('webkitbeginfullscreen', { target: video });
+    video.webkitDisplayingFullscreen = false;
+    video.webkitPresentationMode = 'inline';
+    video.paused = true;
+    fire('pause', { target: video });
+    assert.equal(bg.isExplicitlyPaused(), false);
+  },
+  async 'leaving is reported until the app is back'() {
+    const { bg } = makePage();
+    assert.equal(bg.isLeaving(), false);
+    bg.prepareDeparture();
+    assert.equal(bg.isLeaving(), true);
+    bg.enterForeground();
+    assert.equal(bg.isLeaving(), false);
   },
   async 'interruption never revives a user pause'() {
     const { bg } = makePage();
