@@ -1,6 +1,6 @@
 # What has been achieved and learned
 
-A summary as of 2026-12-24 (build 45). Task detail is in [PLAN.md](PLAN.md), manual checks in [TESTING.md](TESTING.md), script specs in [USERSCRIPTS.md](USERSCRIPTS.md). Update this file when a stage lands or something surprising turns up.
+A summary as of 2026-12-24 (build 46). Task detail is in [PLAN.md](PLAN.md), manual checks in [TESTING.md](TESTING.md), script specs in [USERSCRIPTS.md](USERSCRIPTS.md). Update this file when a stage lands or something surprising turns up.
 
 ## Achieved
 
@@ -16,11 +16,13 @@ A summary as of 2026-12-24 (build 45). Task detail is in [PLAN.md](PLAN.md), man
 | Stage 3: lock-screen previous/next, artwork, replay | Confirmed by the user |
 | Stage 4: PiP from fullscreen, tab changes during loading | Confirmed by the user |
 | Full top row of player buttons on the first tap (build 45) | Confirmed by the user |
+| Picture no longer stuck under running audio after returning from another app (build 46) | Confirmed by the user; cause not checked against a log |
 
 Still to build: Phase 6 (hardening, diagnostics, polish). The native video player was tried and dropped (below). The sleep timer and Shorts hiding were removed from the plan.
 
 ## Lessons: iOS and WebKit
 
+- **A playing clock doesn't mean a moving picture.** After a return, audio can run while the picture is frozen; `paused` and `currentTime` both look healthy. Check for a new frame (`requestVideoFrameCallback`).
 - **The page can't tell who paused.** Fullscreen and PiP controls send no DOM click, and the system pauses with the same event. A pause counts as the user's from a recognised control or tap, or in PiP or fullscreen by assumption. The assumed ones are logged (`pause taken as the user's`).
 - **Only native knows the app is leaving.** WebKit fires `blur` and `visibilitychange` in the foreground too. Only `willResignActive` starts a background cycle and only `didBecomeActive` ends it.
 - **PiP from fullscreen is ambiguous at first.** The system PiP button and iOS moving the video into PiP on the way out look the same. Wait 300 ms, then keep it if the app is still active, or close it if it is leaving.

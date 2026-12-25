@@ -409,3 +409,22 @@ Previous / next are Onlyu's once the app is in the background. In Picture-in-Pic
 | 21.1 | Open a video, wait 5 s without touching it, tap once | Chevron, autoplay, CC, settings, PiP and play/pause all appear, then hide together |
 | 21.2 | Repeat right after load, after switching videos, and while paused | Same full set on the first tap |
 | 21.3 | Use each top-row button; try a video without captions | Each works; the other buttons still show |
+
+## 22. Picture stuck after returning from another app (build 46, ✅ confirmed by the user 2026-12-24)
+
+`background.js` v0.9.0 (USERSCRIPTS.md §2.1 item 7). The decisions have harness cases; the iOS behaviour they assume has no automated test. The user reported that build 46 worked on the phone; no Diagnostics log was reviewed, so which recovery step (if any) ran is not recorded.
+
+Play a video, use another app and return, about 10 times.
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 22.1 | Away for 5 s, 30 s and over 2 minutes | Picture moves within about 1–2 s; a normal return has no audio hiccup |
+| 22.2 | Repeat inline, in the miniplayer and in fullscreen | Same |
+| 22.3 | Use an app that plays sound while away | Same |
+| 22.4 | Pause before leaving, or from the lock screen, then return | Stays paused |
+
+After any freeze, read the `background` lines in Diagnostics:
+
+- `picture stuck`, then `picture ok after return (recovered by …)`: cause confirmed and fixed.
+- `picture ok` while the picture is visibly frozen: frame callbacks can't detect it. Refresh on every web-fallback return instead, at the cost of a brief audio hiccup.
+- `picture stuck` that never recovers: the two recovery steps aren't enough; revisit with the log.

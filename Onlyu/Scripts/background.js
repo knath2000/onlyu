@@ -18,10 +18,13 @@
 //   5. Native API on window.__onlyuBg: leaveForeground(), enterForeground(), resume(),
 //      isPlaying(), resumeAfterInterruption(), remotePause(), remotePlay(), remoteToggle(),
 //      remoteSeek(t).
+//   6. Picture check on return: iOS can leave the web video's picture stuck while its audio
+//      plays. enterForeground() checks that new frames arrive and, if not, tries one
+//      pause+play and then one seek to the current position.
 (function () {
   'use strict';
 
-  var VERSION = '0.8.0';
+  var VERSION = '0.9.0';
 
   function post(payload) {
     try {
@@ -148,6 +151,11 @@
   var explicitPauseVideo = null;
   var explicitPauseKey = '';
   var fullscreenVideo = null;
+  var nativeAudioInCycle = false;           // the handoff owned the audio at some point this cycle
+  var pictureCheck = null;                  // the running picture check after a return, if any
+  var PICTURE_CHECK_MS = 5000;              // the whole check, recovery steps included
+  var PICTURE_TICK_MS = 100;
+  var PICTURE_STUCK_CLOCK_S = 0.8;          // clock advanced this far with no new frame = stuck
 
   function isInPiP(video) {
     if (!video) { return false; }
@@ -332,7 +340,7 @@
   }
 
   function healTick() {
-    if (handoffActive()) { return; }
+    if (handoffActive()) { nativeAudioInCycle = true; return; }
     if (explicitlyPaused()) { stopHealTimer(); return; }
     if (!inBackgroundCycle || !wasPlaying || !hiddenAt) { stopHealTimer(); return; }
     var now = Date.now();
@@ -371,28 +379,119 @@
       }
       stallLastKickAt = now;
       stallLastProgressAt = now; // require another full freeze interval before the next kick
-      kickStalledPlayback(video, frozenMs);
+      var at = '-';
+      try { at = Number(video.currentTime).toFixed(2); } catch (e) {}
+      var ready = (typeof video.readyState === 'number') ? String(video.readyState) : '-';
+      log('warn', 'stalled: video reports playing but currentTime frozen for ' + String(Math.round(frozenMs)) +
+        ' ms (t=' + at + ' ready=' + ready + '); pause+play kick');
+      kickStalledPlayback(video, 'stall-kick', function () { return inBackgroundCycle && wasPlaying; });
       return;
     }
     if (watched > STALL_WATCH_MS) { stopHealTimer(); }
   }
 
-  function kickStalledPlayback(video, frozenMs) {
-    var t = '-';
-    try { t = Number(video.currentTime).toFixed(2); } catch (e) {}
-    var ready = (typeof video.readyState === 'number') ? String(video.readyState) : '-';
-    log('warn', 'stalled: video reports playing but currentTime frozen for ' + String(Math.round(frozenMs)) +
-      ' ms (t=' + t + ' ready=' + ready + '); pause+play kick');
+  function kickStalledPlayback(video, source, stillValid) {
     internalPauseAt = Date.now();
     internalPauseVideo = video;
     try { video.pause(); } catch (e) {}
     // Re-issue play on the next task so the pause event from our own pause() drains first
     // (the pause listener ignores it); play() alone on a paused=false element is a no-op.
     setTimeout(function () {
-      if (!inBackgroundCycle || !wasPlaying || handoffActive() || explicitlyPaused()) { return; }
+      if (!stillValid() || handoffActive() || explicitlyPaused()) { return; }
       if (currentVideo() !== video || !video.paused || video.ended) { return; }
-      tryPlay(video, 'stall-kick');
+      tryPlay(video, source);
     }, 0);
+  }
+
+  // ---- Picture check on return -------------------------------------------------
+  // iOS stops drawing a web video's picture in the background and WebKit can fail to start
+  // again, leaving a frozen frame under running audio (WebKit bug 261834). The clock and
+  // paused=false both look healthy then, so only a new video frame proves the picture moves.
+
+  function cancelPictureCheck() {
+    if (!pictureCheck) { return; }
+    try { clearInterval(pictureCheck.timer); } catch (e) {}
+    pictureCheck = null;
+  }
+
+  function startPictureCheck(source) {
+    cancelPictureCheck();
+    var video = currentVideo();
+    if (!video || typeof video.requestVideoFrameCallback !== 'function') { return; }
+    var check = { video: video, key: videoKey(), source: source, startedAt: Date.now(),
+      baseline: null, step: 0, timer: null };
+    pictureCheck = check;
+    check.timer = setInterval(function () { pictureTick(check); }, PICTURE_TICK_MS);
+    pictureTick(check);
+  }
+
+  function armPictureFrame(check) {
+    var step = check.step;
+    check.baseline = Number(check.video.currentTime);
+    try {
+      check.video.requestVideoFrameCallback(function () {
+        if (check !== pictureCheck || check.step !== step) { return; }
+        log('info', 'picture ok after return' +
+          (step ? ' (recovered by ' + (step === 1 ? 'pause+play' : 'seek') + ')' : '') + ' audio=' + check.source);
+        cancelPictureCheck();
+      });
+    } catch (e) {
+      log('warn', 'picture check: requestVideoFrameCallback threw (' + e + ')');
+      cancelPictureCheck();
+    }
+  }
+
+  function pictureTick(check) {
+    if (check !== pictureCheck) { return; }
+    var video = check.video;
+    if (Date.now() - check.startedAt > PICTURE_CHECK_MS || explicitlyPaused() || handoffActive() ||
+        currentVideo() !== video || videoKey() !== check.key || video.ended || isInPiP(video)) {
+      cancelPictureCheck();
+      return;
+    }
+    if (video.paused) {
+      // Before the first look this is a video still resuming; later it is a pause by someone
+      // else, unless it is the one our own kick just made.
+      if (check.baseline !== null && internalPauseVideo !== video) { cancelPictureCheck(); }
+      return;
+    }
+    if (check.baseline === null) {
+      if (!video.videoWidth) { cancelPictureCheck(); return; }
+      armPictureFrame(check);
+      return;
+    }
+    var t = Number(video.currentTime);
+    if (t < check.baseline) { check.baseline = t; return; }
+    // A clock that is not advancing is buffering, not a stuck picture.
+    if (!(t - check.baseline >= PICTURE_STUCK_CLOCK_S)) { return; }
+    recoverPicture(check);
+  }
+
+  function recoverPicture(check) {
+    var video = check.video;
+    var frames = '-';
+    try { frames = String(video.getVideoPlaybackQuality().totalVideoFrames); } catch (e) {}
+    var detail = ' audio=' + check.source + ' frames=' + frames + ' ' + stateText();
+    if (isNativeFullscreen(video)) {
+      // Frame callbacks may not be reliable in native fullscreen: record it, touch nothing.
+      log('warn', 'picture stuck in fullscreen; not recovering' + detail);
+      cancelPictureCheck();
+      return;
+    }
+    if (check.step >= 2) {
+      log('warn', 'picture still stuck after pause+play and seek; giving up' + detail);
+      cancelPictureCheck();
+      return;
+    }
+    check.step += 1;
+    check.baseline = null;
+    log('warn', 'picture stuck (' + (check.step === 1 ? 'pause+play' : 'seek') + ')' + detail);
+    if (check.step === 1) {
+      kickStalledPlayback(video, 'picture-kick', function () { return check === pictureCheck; });
+      return;
+    }
+    try { video.currentTime = video.currentTime; } catch (e) { log('warn', 'picture seek threw (' + e + ')'); }
+    armPictureFrame(check);
   }
 
   function startHealTimer() {
@@ -414,6 +513,8 @@
   bg.leaveForeground = function () {
     var now = Date.now();
     logAfterAssumedPause('leaving the app');
+    cancelPictureCheck();
+    nativeAudioInCycle = false;
     hiddenAt = now;
     stallWatchFrom = now;
     returnGraceUntil = 0;
@@ -450,6 +551,7 @@
     // asking the handoff to yield the web player; the fallback timer covers a failed play.
     if (wasPlaying && savedPlaying && startVideo && startVideo.paused) { tryPlay(startVideo, 'background-entry'); }
     notifyHandoff('onLeaveForeground', wasPlaying);
+    if (handoffActive()) { nativeAudioInCycle = true; }
     // Keep the heal timer alive even when a handoff is active: healTick() returns immediately
     // while handoffActive() is true, but if the handoff aborts / never arms (lock race with
     // native player preparation) the timer must still be there to recover the web video.
@@ -468,6 +570,7 @@
   bg.enterForeground = function () {
     var now = Date.now();
     var wasCycle = inBackgroundCycle;
+    var returnAudio = nativeAudioInCycle || handoffActive() ? 'native' : 'web';
     var transientVideo = !wasCycle ? currentVideo() : null;
     var resumeTransient = departureMatches(transientVideo) && departure.playing &&
       !explicitlyPaused() && transientVideo && transientVideo.paused && !transientVideo.ended &&
@@ -503,6 +606,7 @@
     } else if (wasCycle) {
       log('debug', 'enterForeground: cycle reset');
     }
+    if (wasCycle) { startPictureCheck(returnAudio); }
     return true;
   };
 
@@ -589,6 +693,7 @@
   bg.isLeaving = function () { return inBackgroundCycle || !!departure; };
 
   bg.prepareDeparture = function () {
+    cancelPictureCheck();
     var video = currentVideo();
     var now = Date.now();
     var playing = !explicitlyPaused() && (isPlaying(video) ||

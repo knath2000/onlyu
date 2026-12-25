@@ -173,6 +173,8 @@ Native side (app v0.4.10): the resume loop and the background task are decoupled
 
 Target video: `document.querySelector("video.html5-main-video") || document.querySelector("video")`. Only react to `pause` events whose target is a `VIDEO` element.
 
+7. **Picture check on return (v0.9.0).** iOS stops drawing a web video's picture in the background and may not start again, leaving a frozen frame under running audio (probably WebKit bug 261834; the user confirmed the fix on the phone 2026-12-24, but no log was reviewed to confirm the cause). A clock and `paused=false` look healthy then. When `enterForeground()` ends a real background cycle, a check of up to 5 s waits for the main video to play and asks for one `requestVideoFrameCallback`. A frame logs `picture ok after return`. If the clock advances 0.8 s without one, it logs `picture stuck` (with the frame count, state and whether native or web audio was in use) and tries one pause+play, then one seek to the current position, then stops with a warning. It is cancelled by a user pause, a video change or end, leaving again or an active handoff; skipped in PiP, for audio-only video (`videoWidth` 0) and without `requestVideoFrameCallback`. In native fullscreen it only logs. A clock that is not advancing is buffering and is left alone.
+
 ### 2.2 Native side (implemented in `App/BackgroundPlaybackKeeper.swift`)
 
 ```

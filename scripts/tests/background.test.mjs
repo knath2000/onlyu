@@ -97,7 +97,7 @@ vm.runInThisContext(code, { filename: 'background.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.8.0'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.9.0'),
   'scriptInstalled posted'
 );
 const bg = window.__onlyuBg;
@@ -570,6 +570,126 @@ video.paused = false;
 await sleep(1300);
 for (const fn of docListeners.playing || []) fn({ target: video });
 assert.equal(video.paused, false, 'delayed playing after user play stays playing');
+
+// --- 9k. picture check after returning to the app ------------------------------
+let frameCallbacks = [];
+let framesFlowing = false;
+let seeks = 0;
+let clock = video.currentTime;
+let advancing = true;
+clearInterval(clockTimer);
+const pictureClock = setInterval(() => { if (!video.paused && advancing) clock += 0.025; }, 25);
+// The test clock writes `clock` directly, so only the page's own seeks are counted.
+Object.defineProperty(video, 'currentTime', {
+  configurable: true,
+  get() { return clock; },
+  set(value) { seeks += 1; clock = value; },
+});
+video.videoWidth = 1280;
+video.getVideoPlaybackQuality = () => ({ totalVideoFrames: 42 });
+video.requestVideoFrameCallback = (fn) => { frameCallbacks.push(fn); };
+const frameTimer = setInterval(() => {
+  if (!framesFlowing || video.paused) return;
+  for (const fn of frameCallbacks.splice(0)) fn();
+}, 30);
+
+async function returnToApp() {
+  bg.enterForeground();
+  bg.remotePlay();
+  for (const fn of docListeners.playing || []) fn({ target: video });
+  assert.equal(bg.leaveForeground(), true);
+  frameCallbacks = [];
+  messages.length = 0;
+  seeks = 0;
+  const before = { pause: video.pauseCalls, play: video.playCalls };
+  bg.enterForeground();
+  return () => ({ pauses: video.pauseCalls - before.pause, plays: video.playCalls - before.play, seeks });
+}
+const logged = (text) => logs().some((m) => m.includes(text));
+
+// Frames arrive: nothing is touched.
+framesFlowing = true;
+let counts = await returnToApp();
+await sleep(1200);
+assert.deepEqual(counts(), { pauses: 0, plays: 0, seeks: 0 });
+assert.ok(logged('picture ok after return audio=web'));
+
+// Stuck, then fixed by one pause/play.
+framesFlowing = false;
+counts = await returnToApp();
+await sleep(1100);
+assert.deepEqual(counts(), { pauses: 1, plays: 1, seeks: 0 });
+assert.ok(logged('picture stuck (pause+play) audio=web frames=42'));
+assert.equal(bg.isExplicitlyPaused(), false, 'our own kick records no pause intent');
+assert.equal(video.paused, false);
+framesFlowing = true;
+await sleep(200);
+assert.ok(logged('recovered by pause+play'));
+assert.deepEqual(counts(), { pauses: 1, plays: 1, seeks: 0 });
+
+// Still stuck: one seek, then it stops for good.
+framesFlowing = false;
+counts = await returnToApp();
+await sleep(3500);
+assert.deepEqual(counts(), { pauses: 1, plays: 1, seeks: 1 });
+assert.ok(logged('picture still stuck after pause+play and seek'));
+
+// Buffering is not a stuck picture.
+advancing = false;
+counts = await returnToApp();
+await sleep(1200);
+assert.deepEqual(counts(), { pauses: 0, plays: 0, seeks: 0 });
+advancing = true;
+
+// A user pause, leaving again and a video change all cancel the check.
+counts = await returnToApp();
+await sleep(300);
+bg.remotePause();
+await sleep(1100);
+assert.deepEqual(counts(), { pauses: 1, plays: 0, seeks: 0 }, 'only the user pause');
+assert.equal(video.paused, true);
+
+counts = await returnToApp();
+await sleep(300);
+bg.leaveForeground();
+await sleep(1100);
+assert.equal(counts().seeks, 0);
+assert.ok(!logged('picture stuck'));
+
+counts = await returnToApp();
+await sleep(300);
+location.search = '?v=other';
+await sleep(1100);
+assert.deepEqual(counts(), { pauses: 0, plays: 0, seeks: 0 });
+location.search = '';
+
+// PiP is skipped; fullscreen only logs.
+video.webkitPresentationMode = 'picture-in-picture';
+counts = await returnToApp();
+await sleep(1100);
+assert.deepEqual(counts(), { pauses: 0, plays: 0, seeks: 0 });
+assert.ok(!logged('picture stuck'));
+video.webkitPresentationMode = 'fullscreen';
+counts = await returnToApp();
+await sleep(1100);
+assert.deepEqual(counts(), { pauses: 0, plays: 0, seeks: 0 });
+assert.ok(logged('picture stuck in fullscreen'));
+video.webkitPresentationMode = 'inline';
+
+// A return from native audio is labelled as such.
+framesFlowing = true;
+bg.enterForeground();
+bg.remotePlay();
+handoff.activeFlag = true;
+assert.equal(bg.leaveForeground(), true);
+handoff.activeFlag = false;
+messages.length = 0;
+bg.enterForeground();
+await sleep(200);
+assert.ok(logged('picture ok after return audio=native'));
+clearInterval(frameTimer);
+clearInterval(pictureClock);
+delete video.requestVideoFrameCallback;
 
 // --- 10. passive in sub-frames / non-YouTube hosts ------------------------------
 bg.enterForeground();
