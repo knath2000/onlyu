@@ -460,3 +460,22 @@ Check Diagnostics for `settings pause -> resuming`. If a pause sticks, the `skip
 Before closing the app, use **Copy diagnostics**. Expect `ms after going inactive -> the system's` and no `unexpected playing while user-paused` after pressing Play.
 
 The user reported that build 49 worked great on the phone; no Diagnostics log was reviewed, and which rows were run is not recorded.
+
+## 25. Pull to refresh on Home (build 50, ✅ confirmed by the user 2026-12-24)
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 25.1 | Pull down at the top of Home | Spinner, new feed, spinner stops |
+| 25.2 | Short pull, then let go | No refresh |
+| 25.3 | Scroll down, then scroll up normally | No accidental refresh mid-feed |
+| 25.4 | Refresh with a video in the miniplayer | Video and sound continue |
+| 25.5 | Pull on Shorts, Subscriptions, You, search, and with a video menu open | No refresh |
+| 25.6 | Switch to another tab and back to Home, then pull | Works again |
+| 25.7 | Pull in airplane mode | Spinner stops; feed stays |
+| 25.8 | Open a video after refreshing | Opens as usual |
+
+In Diagnostics, each `home refresh started` line has a matching `home refresh ended` line.
+
+The user reported that build 50 works great on the phone; no Diagnostics log was reviewed, and which rows were run is not recorded.
+
+The feed reloads fully, so it may go blank briefly and the topic chip resets to "All". A bottom-tab tap in the first moments of a reload may be ignored.

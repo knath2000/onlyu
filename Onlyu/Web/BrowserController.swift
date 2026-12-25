@@ -257,6 +257,13 @@ final class BrowserController: NSObject {
     private var prewarmNavigation: WKNavigation?
     private var targetNavigation: WKNavigation?
 
+    /// Pull-to-refresh on Home: attached to the browse scroll view only while Home is showing.
+    private let homeRefreshControl = UIRefreshControl()
+    private var homeURLObservation: NSKeyValueObservation?
+    /// The reload started by the last pull, until it finishes, fails or times out.
+    private var homeRefreshNavigation: WKNavigation?
+    private static let homeRefreshTimeout: TimeInterval = 10.0
+
     /// First-open prewarm state machine. Automatic attempt once per launch, on Wi-Fi and
     /// cellular alike, unless Low Data Mode (default) or `ONLYU_WATCH_PREWARM=0` disables it.
     private enum PrewarmState: Equatable {
@@ -370,6 +377,7 @@ final class BrowserController: NSObject {
         let controller = configuration.userContentController
         controller.add(WeakScriptMessageHandler(self), name: WebViewConfigurationBuilder.bridgeName)
         configure(webView, role: "browse")
+        installHomeRefresh()
 
         rootView.backgroundColor = .black
         webView.frame = rootView.bounds
@@ -463,6 +471,54 @@ final class BrowserController: NSObject {
         #if DEBUG
         if #available(iOS 16.4, *) { wv.isInspectable = true }
         #endif
+    }
+
+    // MARK: - Home pull-to-refresh
+
+    private func installHomeRefresh() {
+        homeRefreshControl.tintColor = .white
+        homeRefreshControl.addTarget(self, action: #selector(handleHomeRefresh), for: .valueChanged)
+        // KVO on `url` also follows YouTube's in-page navigation.
+        homeURLObservation = webView.observe(\.url, options: [.initial, .new]) { [weak self] _, _ in
+            self?.updateHomeRefreshAvailability()
+        }
+    }
+
+    /// Home only. A `#fragment` means a menu is open (`#bottom-sheet`), where a pull must not reload.
+    private func updateHomeRefreshAvailability() {
+        let url = webView.url
+        let onHome = url?.host == "m.youtube.com" && (url?.path == "/" || url?.path == "")
+            && url?.fragment == nil
+        let control = onHome ? homeRefreshControl : nil
+        guard webView.scrollView.refreshControl !== control else { return }
+        if !onHome, homeRefreshNavigation != nil {
+            endHomeRefresh(reason: "left home")
+        }
+        webView.scrollView.refreshControl = control
+    }
+
+    @objc private func handleHomeRefresh() {
+        diagnostics.appendLog(script: "web", level: "info", message: "home refresh started")
+        guard let navigation = webView.reload() else {
+            endHomeRefresh(reason: "no navigation")
+            return
+        }
+        homeRefreshNavigation = navigation
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.homeRefreshTimeout) { [weak self] in
+            guard let self, self.homeRefreshNavigation === navigation else { return }
+            self.endHomeRefresh(reason: "timeout")
+        }
+    }
+
+    private func endHomeRefresh(reason: String) {
+        homeRefreshNavigation = nil
+        homeRefreshControl.endRefreshing()
+        diagnostics.appendLog(script: "web", level: "info", message: "home refresh ended (\(reason))")
+    }
+
+    private func endHomeRefresh(for navigation: WKNavigation?, reason: String) {
+        guard let pending = homeRefreshNavigation, navigation === pending else { return }
+        endHomeRefresh(reason: reason)
     }
 
     /// Compiles/loads the ad-blocking rule list first, then loads YouTube's mobile web client.
@@ -1625,6 +1681,7 @@ extension BrowserController: WKNavigationDelegate {
         diagnostics.notePageFinished(url: webView.url?.absoluteString)
         if webView === self.webView {
             schedulePrewarmAttempt()
+            endHomeRefresh(for: navigation, reason: "finished")
         }
         if webView === watchWebView, let url = webView.url,
            url.host?.contains("youtube.com") == true, url.path == "/watch",
@@ -1652,12 +1709,15 @@ extension BrowserController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         Log.web.error("navigation failed: \(error.localizedDescription, privacy: .public)")
         diagnostics.appendLog(script: "web", level: "error", message: "navigation failed: \(error.localizedDescription)")
+        endHomeRefresh(for: navigation, reason: "failed")
         if webView === watchWebView {
             handleWatchNavigationFailure(navigation: navigation, error: error)
         }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        // Before the early returns: a cancelled reload must still stop the spinner.
+        endHomeRefresh(for: navigation, reason: "failed")
         // Cancelled navigations (our own scheme cancellations) are not failures.
         let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled { return }
