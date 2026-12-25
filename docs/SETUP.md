@@ -132,7 +132,7 @@ Xcode 27's `devicectl` has no `device console` subcommand. For bridge traffic th
 
 - The Xcode target uses a **file-system-synchronized group** (`Onlyu/`): any `.swift`, `.js`, `.json`, or `.xcassets` added under `Onlyu/` is included automatically. No `project.pbxproj` edits are needed for new source or resource files.
 - New script modules must also be registered in `ScriptLoader.modules` (order matters; see `docs/ARCHITECTURE.md` §4).
-- After editing a script, run `scripts/test-scripts.sh` (needs Node 18+, takes ~5 s): it syntax-checks every `Onlyu/Scripts/*.js` and runs all script harnesses under `scripts/tests/` (codec-guard, adblock, background, fullscreen, ui-cleanup, queue-bridge).
+- After editing a script, run `scripts/test-scripts.sh` (needs Node 18+, takes ~5 s): it syntax-checks every `Onlyu/Scripts/*.js` and runs all script harnesses under `scripts/tests/` (one per script, plus the queue rules in Swift).
 - `Config/Info.plist` is a partial plist merged with generated keys (`GENERATE_INFOPLIST_FILE = YES`). Put only non-generated keys there (currently `UIBackgroundModes` and `ITSAppUsesNonExemptEncryption`).
 - Orientation and display-name keys live in the target build settings (`INFOPLIST_KEY_*`).
 

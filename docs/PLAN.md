@@ -286,6 +286,8 @@ Goal: playback stops only when the user or a call stops it, resumes when it shou
 
 Known limits: the 500 ms loops that reclaim the audio session also run during calls, so a call may still be contested on videos using native audio. Adding to an empty queue after a video has finished but is still open doesn't start the new video.
 
+**Follow-up (build 45, `fullscreen.js` v0.3.1):** the first tap on a new video could show only the miniplayer and PiP buttons, because YouTube creates its controls overlay on that tap. Fixed and ✅ confirmed by the user on the phone 2026-12-24. `USERSCRIPTS.md` §3.10, `TESTING.md` §21.
+
 ### Phase 6 — Hardening, diagnostics & polish
 
 - [ ] Diagnostics sheet: app/build, script versions installed, content-rule compile status + rule count, prune/dismiss counters, SSAI seen, current URL, video present, last log lines, "Reload page", "Copy diagnostics"
@@ -701,6 +703,8 @@ watch screen, then decide whether it becomes the default.
 All sections of [TESTING.md](TESTING.md) pass on the physical iPhone in one continuous session: signed in, ad-free across the test set, 10+ minutes of locked-screen playback, PiP from fullscreen, queue of three videos auto-advancing and surviving relaunch, and no bounces out of the app.
 
 ## 7. Maintenance routine
+
+What has been learned so far is in [LESSONS.md](LESSONS.md).
 
 - Once a week when re-signing the app (free team), open it over cellular and Wi-Fi and run the short smoke test from `TESTING.md` (ads on one long video with midrolls, background 5 minutes, PiP, queue advance).
 - When something breaks: open diagnostics, note which module is stale, use Web Inspector to inspect `ytInitialPlayerResponse` / DOM, update the key/selector table in the affected script, bump its version, rebuild.

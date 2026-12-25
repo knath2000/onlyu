@@ -81,7 +81,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3.0';
+  var VERSION = '0.3.1';
 
   function post(payload) {
     try {
@@ -1470,7 +1470,11 @@
     if (reason === 'video-tap' || reason === 'video-click') {
       try {
         var layer = findTopLayer();
-        if (portalMissingTopControls(layer)) { placeTopControls(true); }
+        if (portalMissingTopControls(layer)) {
+          // YouTube may only create the buttons in response to this tap.
+          topCtl.retryCount = 0;
+          placeTopControls(true);
+        }
       } catch (e) {}
     }
   }
@@ -1547,6 +1551,10 @@
     try { host.el.appendChild(layer); } catch (e) { return null; }
     topCtl.portalReason = host.reason;
     topCtl.portalParent = host.el;
+    // A new home usually means YouTube just created its overlay: scan it now, with fresh
+    // retries in case its buttons render later.
+    topCtl.scanned = false;
+    topCtl.retryCount = 0;
     var now = Date.now();
     if (now - (topCtl.lastSubtreeAt || 0) > 5000) {
       topCtl.lastSubtreeAt = now;
@@ -1864,6 +1872,8 @@
         }
       } catch (e2) {}
       placeOnlyuSlots(layer, pr);
+      // Buttons that arrive late get the full display time, not what is left of the tap's.
+      if (found.length && playbackCtl.timer !== null && !playbackCtl.hidden) { armPlaybackHide('controls-arrived'); }
       if (portalMissingTopControls(layer)) {
         scheduleTopControlsRetry();
       } else {

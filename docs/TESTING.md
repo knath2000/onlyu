@@ -399,3 +399,13 @@ Previous / next are Onlyu's once the app is in the background. In Picture-in-Pic
 | 20.8 | Let a video end (Autoplay off), tap another tab | The video closes and the tab shows |
 
 **Unexplained pauses.** A pause in PiP or fullscreen still counts as yours. Diagnostics now logs each one (`pause taken as the user's (…)`), and adds `…it may have been the system's` if an interruption or an app switch follows within 3 s. If playback stays paused when you didn't pause it, send those lines.
+
+## 21. Full top row on the first tap (build 45, ✅ confirmed by the user 2026-12-24)
+
+`fullscreen.js` v0.3.1. YouTube creates its controls overlay on the first tap (USERSCRIPTS.md §3.10).
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 21.1 | Open a video, wait 5 s without touching it, tap once | Chevron, autoplay, CC, settings, PiP and play/pause all appear, then hide together |
+| 21.2 | Repeat right after load, after switching videos, and while paused | Same full set on the first tap |
+| 21.3 | Use each top-row button; try a video without captions | Each works; the other buttons still show |

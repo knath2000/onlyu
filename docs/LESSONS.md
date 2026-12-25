@@ -1,0 +1,57 @@
+# What has been achieved and learned
+
+A summary as of 2026-12-24 (build 45). Task detail is in [PLAN.md](PLAN.md), manual checks in [TESTING.md](TESTING.md), script specs in [USERSCRIPTS.md](USERSCRIPTS.md). Update this file when a stage lands or something surprising turns up.
+
+## Achieved
+
+| Area | State |
+| --- | --- |
+| Shell, sign-in, ad blocking, background audio, fullscreen and PiP | Built (Phases 1–4) |
+| Queue inside YouTube's own menus, auto-advance, saved across launches | Built (Phase 5) |
+| Miniplayer over a second web view, native tab bar | Confirmed on the phone |
+| Native audio handoff and lock-screen Now Playing | Confirmed on the phone |
+| Stage 1: play/pause intent | Confirmed by the user |
+| Stage 2A: audio ownership, headphone loss, handoff | Confirmed on the phone |
+| Stage 2B: queue rules in `QueueCoordinator` | Confirmed by the user |
+| Stage 3: lock-screen previous/next, artwork, replay | Confirmed by the user |
+| Stage 4: PiP from fullscreen, tab changes during loading | Confirmed by the user |
+| Full top row of player buttons on the first tap (build 45) | Confirmed by the user |
+
+Still to build: Phase 6 (hardening, diagnostics, polish). The native video player was tried and dropped (below). The sleep timer and Shorts hiding were removed from the plan.
+
+## Lessons: iOS and WebKit
+
+- **The page can't tell who paused.** Fullscreen and PiP controls send no DOM click, and the system pauses with the same event. A pause counts as the user's from a recognised control or tap, or in PiP or fullscreen by assumption. The assumed ones are logged (`pause taken as the user's`).
+- **Only native knows the app is leaving.** WebKit fires `blur` and `visibilitychange` in the foreground too. Only `willResignActive` starts a background cycle and only `didBecomeActive` ends it.
+- **PiP from fullscreen is ambiguous at first.** The system PiP button and iOS moving the video into PiP on the way out look the same. Wait 300 ms, then keep it if the app is still active, or close it if it is leaving.
+- **Entering PiP ends fullscreen quietly.** `fullscreen.js` swallows `webkitendfullscreen`, so other scripts must read the video's current mode rather than remember that fullscreen began.
+- **Keep PiP disabled except when wanted** (in-player button or fullscreen), or iOS enters it on swipe-up from places we don't want.
+- **Order matters when changing video off screen.** Native must tell the page to expect a new video before navigating, so send it directly, not from an async task. Hold a background task until the next video is playing, or iOS may suspend the app in the silence.
+- **One owner for the lock screen.** Two classes installing remote commands conflicted; `NowPlayingCenter` is now the only one. In PiP, and with Control Center pulled over the open app, the controls are still WebKit's.
+- **Hardware VP9 works.** iOS 26.2+ decodes it in WebKit's GPU process even though the app-process check says otherwise. Hiding VP9 capped quality at 1080p; only AV1 is hidden.
+
+## Lessons: YouTube
+
+- The controls overlay is created on the first tap, not at load.
+- A single-page navigation can start playing without firing `yt-navigate-finish`, so readiness also has to be polled.
+- The up-next video comes from `player.getWatchNextResponse()`, which can still describe the previous video just after a change.
+- A direct video stream for a native player is not available: adaptive formats are SABR-only, the one direct URL returned 403, and other client identities were refused. Details in PLAN.md, "Phase 0 results". Do not restart this without new evidence.
+
+## Lessons: tools and testing
+
+- **Install without launching:** `ONLYU_LAUNCH=0 scripts/run-device.sh`, then open from the home screen. A `devicectl` launch can leave a Debug build waiting for a debugger, looking frozen.
+- **Scripts and queue rules are tested on the Mac** (`scripts/test-scripts.sh`). Most Swift and everything iOS decides (audio session, PiP timing, lock screen) can only be checked on the phone.
+- **Harnesses assert script versions**, so a version bump needs the matching test edit.
+- **Harness stubs must match the real lookups.** For example `queue-bridge.js` finds the player with `querySelectorAll`, not `getElementById`.
+- **The desktop browser with mobile emulation** is enough to check what `m.youtube.com` exposes, but not how iOS behaves.
+
+## How stages have gone well
+
+Plan a stage, add logging where the cause is unknown, build with harness cases, install, and have the user check on the phone before the next stage. Bump the script version and build number so diagnostics show what is running.
+
+## Known limits and open checks
+
+- A call may still be contested on videos using native audio (500 ms audio-session reclaim loops).
+- Adding to an empty queue after a video has finished but is still open doesn't start the new video.
+- A system pause in fullscreen just before leaving can stay paused.
+- Some older device checks in PLAN.md and TESTING.md (for example §12) are still unticked. Later testing may cover them, but they haven't been matched up.

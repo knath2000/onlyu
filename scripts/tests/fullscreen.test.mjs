@@ -291,7 +291,10 @@ const styles = [];
 const root = new FakeNode('html');
 const head = new FakeNode('head');
 
-const curContent = () => globalThis.__controlsContent || controlsContentNode;
+// True while YouTube has not created its controls overlay yet; the portal then sits in
+// #player-container-id (only the late-controls cases set this).
+let overlayMissing = false;
+const curContent = () => overlayMissing ? playerContainerNode : globalThis.__controlsContent || controlsContentNode;
 const portalNode = () => curContent().children.find((c) => c.getAttribute && c.getAttribute('data-onlyu-top-controls') === '1') || null;
 function allButtons() {
   // Wherever the button lives (CC row, the top-controls portal, or overlay fallback).
@@ -312,6 +315,7 @@ function queryAll(selector, scope) {
   if (selector.includes('.ytp-popup') && selector.includes('[role="menu"]')) {
     return autohideMenu.visible ? [autohideMenu] : [];
   }
+  if (overlayMissing && (selector === '#player-control-overlay' || selector === '.player-controls-content')) return [];
   if (selector === 'video') return [mainVideo];
   if (selector === '[data-onlyu-pip-button="1"]') return allButtons();
   if (selector === '*' || selector === '#movie_player *') return allNodes;
@@ -390,7 +394,10 @@ globalThis.document = {
     return new FakeNode(tag);
   },
   createElementNS(ns, tag) { return new FakeNode(tag); },
-  getElementById(id) { return styles.find((s) => s === id) || null; },
+  getElementById(id) {
+    if (overlayMissing && id === 'player-container-id') return playerContainerNode;
+    return styles.find((s) => s === id) || null;
+  },
   querySelector(selector) { return queryAll(selector)[0] || null; },
   querySelectorAll(selector) { return queryAll(selector); },
   body: new FakeNode('body'),
@@ -405,7 +412,11 @@ head.appendChild = (node) => {
   return originalAppend(node);
 };
 globalThis.window.addEventListener = (type, fn, capture) => addListener(winListeners, type, fn, capture);
-globalThis.MutationObserver = class { observe() {} };
+const mutationCallbacks = [];
+globalThis.MutationObserver = class {
+  constructor(callback) { mutationCallbacks.push(callback); }
+  observe() {}
+};
 globalThis.window.webkit = {
   messageHandlers: { onlyu: { postMessage: (m) => messages.push(m) } },
 };
@@ -436,7 +447,7 @@ const logs = () => messages.filter((m) => m.type === 'log').map((m) => m.message
 
 // --- install -------------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.3.0'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.3.1'),
   'scriptInstalled posted'
 );
 
@@ -850,6 +861,66 @@ assert.equal(hiddenCC.getAttribute('data-onlyu-top-kind'), null, 'hidden duplica
   // The controller logs the transitions for device diagnostics.
   assert.ok(logs().some((m) => /playback controls auto-hidden/.test(m)), 'auto-hide is logged');
   assert.ok(logs().some((m) => /playback controls shown/.test(m)), 'show is logged');
+}
+
+// --- YouTube creates its controls late: the first tap still shows the whole row --------------
+{
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const root = document.documentElement;
+  const lateButtons = [autoplayToggle, ccButton, settingsButton];
+  const shown = () => root.getAttribute('data-onlyu-playback-controls');
+  const mutate = () => { for (const callback of mutationCallbacks) callback([]); };
+  const tap = () => {
+    fire(docListeners, 'pointerdown', mainVideo, { clientX: 100, clientY: 150 });
+    fire(docListeners, 'pointerup', mainVideo, { clientX: 100, clientY: 150 });
+  };
+  const addButtons = () => { for (const b of lateButtons) newTopBar.appendChild(b); };
+  const removeButtons = () => {
+    for (const b of lateButtons) {
+      if (b.parentNode) b.parentNode.removeChild(b);
+      for (const name of Object.keys(b.attrs)) if (name.startsWith('data-onlyu-top')) delete b.attrs[name];
+    }
+  };
+  const assertRowComplete = (label) => {
+    for (const b of lateButtons) assert.equal(b.parentNode, portalNode(), label + ': ' + b.className + ' is in the portal');
+    assert.equal(shown(), 'shown', label + ': row still shown');
+  };
+  // Outlasts the retry budget (10 x 200 ms) after a new video.
+  const exhaustRetries = async () => {
+    fire(docListeners, 'yt-navigate-finish', mainVideo);
+    await wait(2600);
+  };
+  mainVideo.paused = false;
+  autohideMenu.visible = false;
+
+  // Case 1: no overlay at all until the tap, then it arrives complete ~220 ms later.
+  removeButtons();
+  portalNode().parentNode.removeChild(portalNode());
+  overlayMissing = true;
+  await exhaustRetries();
+  assert.equal(portalNode().parentNode, playerContainerNode, 'precondition: portal in the fallback host');
+  window.__onlyuTopControls.hide();
+  tap();
+  await wait(220);
+  overlayMissing = false;
+  addButtons();
+  mutate();
+  await wait(1130); // 1350 ms after the tap, past the tap's own hide
+  assertRowComplete('late overlay');
+  await wait(550);
+  assert.equal(shown(), 'hidden', 'late overlay: the row then hides');
+
+  // Case 2: the overlay is there but its buttons come later, with no observer callback.
+  removeButtons();
+  await exhaustRetries();
+  window.__onlyuTopControls.hide();
+  tap();
+  await wait(500);
+  addButtons();
+  await wait(850);
+  assertRowComplete('late buttons');
+  await wait(800);
+  assert.equal(shown(), 'hidden', 'late buttons: the row then hides');
 }
 
 // End the PiP left from above, then run the fullscreen -> PiP decisions. Last in the file
