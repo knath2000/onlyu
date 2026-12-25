@@ -97,7 +97,7 @@ vm.runInThisContext(code, { filename: 'background.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.9.0'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.9.1'),
   'scriptInstalled posted'
 );
 const bg = window.__onlyuBg;
@@ -610,7 +610,7 @@ const logged = (text) => logs().some((m) => m.includes(text));
 // Frames arrive: nothing is touched.
 framesFlowing = true;
 let counts = await returnToApp();
-await sleep(1200);
+await sleep(1400);
 assert.deepEqual(counts(), { pauses: 0, plays: 0, seeks: 0 });
 assert.ok(logged('picture ok after return audio=web'));
 
@@ -623,7 +623,7 @@ assert.ok(logged('picture stuck (pause+play) audio=web frames=42'));
 assert.equal(bg.isExplicitlyPaused(), false, 'our own kick records no pause intent');
 assert.equal(video.paused, false);
 framesFlowing = true;
-await sleep(200);
+await sleep(1400);
 assert.ok(logged('recovered by pause+play'));
 assert.deepEqual(counts(), { pauses: 1, plays: 1, seeks: 0 });
 
@@ -633,6 +633,21 @@ counts = await returnToApp();
 await sleep(3500);
 assert.deepEqual(counts(), { pauses: 1, plays: 1, seeks: 1 });
 assert.ok(logged('picture still stuck after pause+play and seek'));
+
+// One frame (as a seek can draw) and then frozen is still stuck, at both steps.
+const oneFrame = () => { for (const fn of frameCallbacks.splice(0)) fn(); };
+counts = await returnToApp();
+oneFrame();
+await sleep(1100);
+assert.deepEqual(counts(), { pauses: 1, plays: 1, seeks: 0 });
+assert.ok(logged('picture stuck (pause+play)'));
+assert.ok(!logged('picture ok'));
+oneFrame();
+await sleep(1100);
+assert.deepEqual(counts(), { pauses: 1, plays: 1, seeks: 1 });
+assert.ok(logged('picture stuck (seek)'));
+assert.ok(!logged('picture ok'));
+bg.leaveForeground();
 
 // Buffering is not a stuck picture.
 advancing = false;
@@ -685,7 +700,7 @@ assert.equal(bg.leaveForeground(), true);
 handoff.activeFlag = false;
 messages.length = 0;
 bg.enterForeground();
-await sleep(200);
+await sleep(1400);
 assert.ok(logged('picture ok after return audio=native'));
 clearInterval(frameTimer);
 clearInterval(pictureClock);

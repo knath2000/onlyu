@@ -19,12 +19,12 @@
 //      isPlaying(), resumeAfterInterruption(), remotePause(), remotePlay(), remoteToggle(),
 //      remoteSeek(t).
 //   6. Picture check on return: iOS can leave the web video's picture stuck while its audio
-//      plays. enterForeground() checks that new frames arrive and, if not, tries one
+//      plays. enterForeground() checks that new frames keep arriving and, if not, tries one
 //      pause+play and then one seek to the current position.
 (function () {
   'use strict';
 
-  var VERSION = '0.9.0';
+  var VERSION = '0.9.1';
 
   function post(payload) {
     try {
@@ -153,9 +153,11 @@
   var fullscreenVideo = null;
   var nativeAudioInCycle = false;           // the handoff owned the audio at some point this cycle
   var pictureCheck = null;                  // the running picture check after a return, if any
-  var PICTURE_CHECK_MS = 5000;              // the whole check, recovery steps included
+  var PICTURE_CHECK_MS = 8000;              // the whole check, recovery steps included
   var PICTURE_TICK_MS = 100;
   var PICTURE_STUCK_CLOCK_S = 0.8;          // clock advanced this far with no new frame = stuck
+  var PICTURE_OK_CLOCK_S = 1;               // frames still coming after this much playback = moving
+  var PICTURE_OK_FRAMES = 2;                // one frame can come from a seek on a frozen picture
 
   function isInPiP(video) {
     if (!video) { return false; }
@@ -405,8 +407,9 @@
 
   // ---- Picture check on return -------------------------------------------------
   // iOS stops drawing a web video's picture in the background and WebKit can fail to start
-  // again, leaving a frozen frame under running audio (WebKit bug 261834). The clock and
-  // paused=false both look healthy then, so only a new video frame proves the picture moves.
+  // again, leaving a frozen frame under running audio (not confirmed by a device log; WebKit bug
+  // 261834 is similar but not the known cause). The clock and paused=false both look healthy
+  // then, so only new video frames that keep coming prove the picture moves.
 
   function cancelPictureCheck() {
     if (!pictureCheck) { return; }
@@ -419,26 +422,35 @@
     var video = currentVideo();
     if (!video || typeof video.requestVideoFrameCallback !== 'function') { return; }
     var check = { video: video, key: videoKey(), source: source, startedAt: Date.now(),
-      baseline: null, step: 0, timer: null };
+      baseline: null, lastFrameClock: 0, frames: 0, step: 0, timer: null };
     pictureCheck = check;
     check.timer = setInterval(function () { pictureTick(check); }, PICTURE_TICK_MS);
     pictureTick(check);
   }
 
+  function restartPictureMeasure(check) {
+    check.baseline = check.lastFrameClock = Number(check.video.currentTime);
+    check.frames = 0;
+  }
+
+  // Starts measuring this step and asks for frames, one after another.
   function armPictureFrame(check) {
     var step = check.step;
-    check.baseline = Number(check.video.currentTime);
-    try {
-      check.video.requestVideoFrameCallback(function () {
-        if (check !== pictureCheck || check.step !== step) { return; }
-        log('info', 'picture ok after return' +
-          (step ? ' (recovered by ' + (step === 1 ? 'pause+play' : 'seek') + ')' : '') + ' audio=' + check.source);
+    restartPictureMeasure(check);
+    function request() {
+      try {
+        check.video.requestVideoFrameCallback(function () {
+          if (check !== pictureCheck || check.step !== step) { return; }
+          check.frames += 1;
+          check.lastFrameClock = Number(check.video.currentTime);
+          request();
+        });
+      } catch (e) {
+        log('warn', 'picture check: requestVideoFrameCallback threw (' + e + ')');
         cancelPictureCheck();
-      });
-    } catch (e) {
-      log('warn', 'picture check: requestVideoFrameCallback threw (' + e + ')');
-      cancelPictureCheck();
+      }
     }
+    request();
   }
 
   function pictureTick(check) {
@@ -461,17 +473,22 @@
       return;
     }
     var t = Number(video.currentTime);
-    if (t < check.baseline) { check.baseline = t; return; }
+    if (t < check.lastFrameClock) { restartPictureMeasure(check); return; }   // a seek back
     // A clock that is not advancing is buffering, not a stuck picture.
-    if (!(t - check.baseline >= PICTURE_STUCK_CLOCK_S)) { return; }
-    recoverPicture(check);
+    if (t - check.lastFrameClock >= PICTURE_STUCK_CLOCK_S) { recoverPicture(check); return; }
+    if (check.frames >= PICTURE_OK_FRAMES && t - check.baseline >= PICTURE_OK_CLOCK_S) {
+      log('info', 'picture ok after return' +
+        (check.step ? ' (recovered by ' + (check.step === 1 ? 'pause+play' : 'seek') + ')' : '') +
+        ' audio=' + check.source + ' seen=' + check.frames);
+      cancelPictureCheck();
+    }
   }
 
   function recoverPicture(check) {
     var video = check.video;
     var frames = '-';
     try { frames = String(video.getVideoPlaybackQuality().totalVideoFrames); } catch (e) {}
-    var detail = ' audio=' + check.source + ' frames=' + frames + ' ' + stateText();
+    var detail = ' audio=' + check.source + ' frames=' + frames + ' seen=' + check.frames + ' ' + stateText();
     if (isNativeFullscreen(video)) {
       // Frame callbacks may not be reliable in native fullscreen: record it, touch nothing.
       log('warn', 'picture stuck in fullscreen; not recovering' + detail);

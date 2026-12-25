@@ -412,18 +412,18 @@ Previous / next are Onlyu's once the app is in the background. In Picture-in-Pic
 
 ## 22. Picture stuck after returning from another app (build 46, ✅ confirmed by the user 2026-12-24)
 
-`background.js` v0.9.0 (USERSCRIPTS.md §2.1 item 7). The decisions have harness cases; the iOS behaviour they assume has no automated test. The user reported that build 46 worked on the phone; no Diagnostics log was reviewed, so which recovery step (if any) ran is not recorded.
+`background.js` v0.9.1 (USERSCRIPTS.md §2.1 item 7). Build 47 passes the check only when the picture keeps moving (two or more frames over 1 s of playback), because build 46 accepted a single frame; build 47 is not yet confirmed on the phone. The decisions have harness cases; the iOS behaviour they assume has no automated test. The user reported that build 46 worked on the phone; no Diagnostics log was reviewed, so which recovery step (if any) ran is not recorded.
 
 Play a video, use another app and return, about 10 times.
 
 | # | Steps | Expected |
 | --- | --- | --- |
-| 22.1 | Away for 5 s, 30 s and over 2 minutes | Picture moves within about 1–2 s; a normal return has no audio hiccup |
+| 22.1 | Away for 5 s, 30 s and over 2 minutes | Picture moves within about 3 s; a normal return has no audio hiccup |
 | 22.2 | Repeat inline, in the miniplayer and in fullscreen | Same |
 | 22.3 | Use an app that plays sound while away | Same |
 | 22.4 | Pause before leaving, or from the lock screen, then return | Stays paused |
 
-After any freeze, read the `background` lines in Diagnostics:
+After any freeze, wait 8 s and use **Copy diagnostics before closing the app** (logs are lost on restart). Then read the `background` lines:
 
 - `picture stuck`, then `picture ok after return (recovered by …)`: cause confirmed and fixed.
 - `picture ok` while the picture is visibly frozen: frame callbacks can't detect it. Refresh on every web-fallback return instead, at the cost of a brief audio hiccup.
