@@ -269,7 +269,9 @@ playing hides both after ~1.2 s, and since v0.3.3 each tap on the video or on em
 space (including the wrappers around the buttons) toggles both at once. Buttons, the scrubber
 and menus never hide them. Only one toggle happens per tap: the mouse and click events iOS
 sends after the touch are ignored. Pausing or ending brings both up until tapped. Native fullscreen (`video.webkitEnterFullscreen()`)
-is untouched. The PiP button and portal appear only on video pages (`/watch`, `/shorts`; v0.3.4). Details: USERSCRIPTS §3.9.
+is untouched. The PiP button and portal appear only on video pages (`/watch`, `/shorts`; v0.3.4). Details: USERSCRIPTS §3.9. YouTube tracks
+fullscreen separately from the video element; since v0.3.5 that state is reset when the video is
+really inline (USERSCRIPTS §3.11).
 
 ### YouTube mobile watch player: what we learned
 

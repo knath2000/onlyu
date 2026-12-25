@@ -560,3 +560,17 @@ Diagnostics logs `miniplayer moved to <corner>` after each drag.
 | 30.10 | Listen in the background for a while | Battery use and heat are normal |
 
 Copy Diagnostics before closing the app. Expect `pause guard: installed`, then `armed` and `skipped WebKit's background pause` on each leave. The `audio gap` / `no gap` lines decide whether the audio session needs work: a gap that lines up with `audio interruption began` or `remote-control: installed` points there.
+
+## 31. No fullscreen panel over the inline page (build 56, ✅ confirmed by the user 2026-12-25)
+
+`fullscreen.js` v0.3.5 (USERSCRIPTS.md §3.11).
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 31.1 | Fullscreen → PiP → back to the app, then tap the video | Normal controls only |
+| 31.2 | Fullscreen → swipe home → return, then tap | Normal controls only |
+| 31.3 | Fullscreen, exit normally, open another video, tap | Normal controls only |
+| 31.4 | After each of the above, press the fullscreen button once | Fullscreen opens |
+| 31.5 | Stay in fullscreen, then in PiP, for a while | Both stay open; no unexpected pause |
+
+Copy Diagnostics after a pass. A `YouTube still thought it was fullscreen` line, with the lines before it, identifies what left the state stuck.

@@ -78,10 +78,13 @@
 //         video is playing both are hidden by default; a tap anywhere on the video shows both
 //         and hides them together after ~1.2 s. Paused / ended keeps both visible. Pressing a
 //         control or opening a menu suspends the timer until the interaction ends.
+// v0.3.5: YouTube could be left believing it was fullscreen (it never heard the end of native
+//         fullscreen) and drew its fullscreen panel over the title and comments. That state is
+//         now reset when the video is really inline, and the panel is hidden by CSS.
 (function () {
   'use strict';
 
-  var VERSION = '0.3.4';
+  var VERSION = '0.3.5';
 
   function post(payload) {
     try {
@@ -206,6 +209,10 @@
   var FULLSCREEN_GRACE_MS = 1000;
   var lastFullscreenVideo = null;
   var lastFullscreenEndAt = 0;
+  // Native fullscreen takes a moment to open; until then the video still reads as inline.
+  var FULLSCREEN_OPENING_MS = 1500;
+  var lastFullscreenStartAt = 0;
+  var RECONCILE_DELAY_MS = 300;
 
   function fromFullscreen(video) {
     return !!video && (fullscreenVideo === video || video.webkitDisplayingFullscreen === true ||
@@ -226,6 +233,7 @@
       if (typeof video.webkitEnterFullscreen === 'function') {
         video.webkitEnterFullscreen();
         fullscreenVideo = video;
+        lastFullscreenStartAt = Date.now();
         log('info', 'fullscreen: webkitEnterFullscreen requested; ' + describeVideo(video));
         return true;
       }
@@ -307,6 +315,7 @@
     var video = event && event.target;
     if (!isVideo(video)) { return; }
     fullscreenVideo = video;
+    lastFullscreenStartAt = Date.now();
     allowPiP(video);
     log('debug', 'fullscreen: entered native fullscreen; ' + describeVideo(video));
   }
@@ -327,6 +336,35 @@
       try { event.stopImmediatePropagation(); } catch (e) {}
       log('debug', 'fullscreen: swallowed webkitendfullscreen during PiP switch; ' + describeVideo(video));
     }
+    scheduleReconcile('fullscreen-ended');
+  }
+
+  // YouTube leaves its fullscreen state only when it hears the video's end event, which is
+  // swallowed above on a PiP switch and which WebKit does not always send. While it stays set,
+  // YouTube draws its fullscreen panel below the player, over the title and comments.
+  function reconcileFullscreenState(reason) {
+    if (!onWatchPage() || pipWanted || pipDeciding || pipDropping) { return; }
+    if (Date.now() - lastFullscreenStartAt < FULLSCREEN_OPENING_MS) { return; }
+    try {
+      var player = document.querySelector('#movie_player');
+      if (!player || typeof player.isFullscreen !== 'function' ||
+          typeof player.setFauxFullscreen !== 'function') { return; }
+      if (player.isFullscreen() !== true) { return; }
+      var video = mainVideo();
+      if (!video || isInPiP(video)) { return; }
+      var mode = presentationMode(video);
+      if (mode ? mode !== 'inline' : video.webkitDisplayingFullscreen !== false) { return; }
+      // Cleared first: YouTube can pause the video if document.fullscreenElement is still set.
+      fullscreenVideo = null;
+      player.setFauxFullscreen(false);
+      log('info', 'fullscreen: YouTube still thought it was fullscreen; reset (' + reason + ')');
+    } catch (e) {
+      log('warn', 'fullscreen state reset failed (' + e + ')');
+    }
+  }
+
+  function scheduleReconcile(reason) {
+    setTimeout(function () { reconcileFullscreenState(reason); }, RECONCILE_DELAY_MS);
   }
 
   // ===========================================================================
@@ -388,6 +426,7 @@
     disallowPiP(video);
     updateButtonState();
     log('info', 'PiP ended (' + how + '); ' + describeVideo(video));
+    scheduleReconcile('pip-ended');
   }
 
   // PiP started from the fullscreen player is either its PiP button, or iOS moving the video
@@ -769,6 +808,9 @@
         '  display: inline-flex !important; width: 40px !important; min-width: 40px !important;',
         '  height: 40px !important; flex: 0 0 auto !important;',
         '}',
+        // YouTube's fullscreen panel (like / share row, related strip). Onlyu's fullscreen is
+        // always the iOS player, so it only ever shows up over the inline page.
+        'html.onlyu-controls player-fullscreen-controls { display: none !important; }',
         // Off a video page the whole layer is hidden (see syncWatchPage). Keep this last.
         'html[data-onlyu-watch-page="0"] [data-onlyu-top-controls="1"] { display: none !important; }'
       ].join('\n');
@@ -1499,9 +1541,11 @@
   }
 
   function showPlaybackControls(reason) {
+    var videoTap = reason === 'video-tap' || reason === 'video-click';
+    if (videoTap) { reconcileFullscreenState(reason); }
     cancelPlaybackHide();
     applyPlaybackControlsHidden(false, reason);
-    if (reason === 'video-tap' || reason === 'video-click') {
+    if (videoTap) {
       try {
         var layer = findTopLayer();
         if (portalMissingTopControls(layer)) {
@@ -2263,6 +2307,7 @@
         }
       }
     } catch (e) {}
+    reconcileFullscreenState('sweep');
   }
 
   try { document.addEventListener('DOMContentLoaded', sweep); } catch (e) {}

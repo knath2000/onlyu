@@ -395,6 +395,15 @@ Follow-up to §3.9 in `fullscreen.js`:
 - **Initial-load visibility:** `portalMissingTopControls()` checks whether `autoplay`, `CC`, and `settings` have all been moved into the portal. While any are missing, `placeTopControls()` schedules a fast retry (`200 ms`, capped at `ROW_RETRY_MAX = 10` per navigation) and `showPlaybackControls('video-tap'|'video-click')` / `onPlaybackPlay()` force a rescan instead of waiting for the 2 s sweep, so all top-row buttons appear together from the start rather than showing only PiP until a second tap.
 - **Late-created overlay (v0.3.1):** YouTube doesn't build `#player-control-overlay` at load; it appears about 220 ms after the first tap on the video (seen on m.youtube.com with mobile emulation). By then the load-time retries were spent and the tap had just scanned, so the next scan was up to `ROW_SCAN_MS` away and only the chevron and PiP showed. Now `ensureTopLayer()` resets `scanned` and `retryCount` whenever it appends a new portal, so the overlay's arrival is scanned at once; a video tap with controls missing gets a fresh retry budget (an overlay that exists before its buttons); and a scan that moves in new YouTube controls while a hide is pending restarts the 1.2 s timer (`controls-arrived`).
 
+### 3.11 Stuck YouTube fullscreen state (v0.3.5)
+
+YouTube draws its own fullscreen panel (`player-fullscreen-controls`: like / share row, thumbnail stack, related strip) while its player reports `isFullscreen()`. It leaves that state when it hears `webkitendfullscreen`, which Onlyu swallows on a fullscreen → PiP switch and which WebKit does not always send. Inline, the panel then covers the title and comments and the fullscreen button reads "Exit full screen". Which of the two paths caused the reported case is not yet known.
+
+- `reconcileFullscreenState(reason)` calls `#movie_player.setFauxFullscreen(false)` only on a video page, when YouTube reports fullscreen, the video is inline, no PiP is wanted / being decided / being dropped, and 1.5 s have passed since the last fullscreen request or `webkitbeginfullscreen`. `fullscreenVideo` is cleared first, because YouTube can pause the video while `document.fullscreenElement` is set. No fake `webkitendfullscreen` is sent.
+- It runs on a video tap (before the controls appear), 300 ms after PiP or fullscreen ends, and on the 2 s sweep. It logs `fullscreen: YouTube still thought it was fullscreen; reset (<reason>)`.
+- CSS also hides `player-fullscreen-controls`, which covers the time before a reset and an open PiP.
+- Confirmed by the user on the phone (build 56, 2026-12-25); no Diagnostics log was reviewed.
+
 ### 3.8 v0.2.4 performance pass (app v0.7.0)
 
 Reduced main-thread work during playback while keeping the PiP button and spacing intact:

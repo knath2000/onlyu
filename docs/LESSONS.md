@@ -1,6 +1,6 @@
 # What has been achieved and learned
 
-A summary as of 2026-12-24 (build 48). Task detail is in [PLAN.md](PLAN.md), manual checks in [TESTING.md](TESTING.md), script specs in [USERSCRIPTS.md](USERSCRIPTS.md). Update this file when a stage lands or something surprising turns up.
+A summary as of 2026-12-25 (build 56; the table does not list every build between 48 and 56). Task detail is in [PLAN.md](PLAN.md), manual checks in [TESTING.md](TESTING.md), script specs in [USERSCRIPTS.md](USERSCRIPTS.md). Update this file when a stage lands or something surprising turns up.
 
 ## Achieved
 
@@ -18,6 +18,7 @@ A summary as of 2026-12-24 (build 48). Task detail is in [PLAN.md](PLAN.md), man
 | Full top row of player buttons on the first tap (build 45) | Confirmed by the user |
 | Picture no longer stuck under running audio after returning from another app (build 46) | Confirmed by the user; cause not checked against a log |
 | Opening the player's settings menu no longer leaves the video paused (build 48) | Confirmed by the user; no log reviewed |
+| YouTube's fullscreen panel no longer drawn over the inline watch page (build 56) | Confirmed by the user; no log reviewed |
 
 Still to build: Phase 6 (hardening, diagnostics, polish). The native video player was tried and dropped (below). The sleep timer and Shorts hiding were removed from the plan.
 
@@ -43,6 +44,8 @@ Still to build: Phase 6 (hardening, diagnostics, polish). The native video playe
 - The up-next video comes from `player.getWatchNextResponse()`, which can still describe the previous video just after a change.
 - A direct video stream for a native player is not available: adaptive formats are SABR-only, the one direct URL returned 403, and other client identities were refused. Details in PLAN.md, "Phase 0 results". Do not restart this without new evidence.
 
+- **YouTube keeps its own fullscreen state,** apart from the video element's. While `#movie_player.isFullscreen()` is true it draws `player-fullscreen-controls` (like / share row, related strip), which lands on the title and comments when the video is really inline, and the button reads "Exit full screen". `setFauxFullscreen(false)` resets it. Clear `document.fullscreenElement` first, or YouTube can pause the video. Hiding the panel with CSS alone leaves the button wrong.
+- **Don't count on the end-fullscreen event.** YouTube leaves fullscreen only on `webkitendfullscreen`, which Onlyu swallows on a PiP switch and WebKit does not always send. Correct the state from the video's actual mode, and don't send a fake event: `background.js` and YouTube's resume logic listen to it.
 - **Menus change the URL.** YouTube adds `#bottom-sheet` a few ms after the settings cog is clicked. Compare pages by origin, path and query, never `location.href`. The settings recovery cancelled itself this way, and its harness passed because it never changed the URL.
 
 ## Lessons: tools and testing
@@ -52,6 +55,8 @@ Still to build: Phase 6 (hardening, diagnostics, polish). The native video playe
 - **Harnesses assert script versions**, so a version bump needs the matching test edit.
 - **Harness stubs must match the real lookups.** For example `queue-bridge.js` finds the player with `querySelectorAll`, not `getElementById`.
 - **The desktop browser with mobile emulation** is enough to check what `m.youtube.com` exposes, but not how iOS behaves.
+- **Set the mobile viewport, then load the page again.** A first load at desktop size moves to the desktop site.
+- **A stuck YouTube state can be forced to reproduce a layout bug:** `movie_player.setFauxFullscreen(true)`, then tap the video so the controls are created.
 
 ## How stages have gone well
 
@@ -59,6 +64,7 @@ Plan a stage, add logging where the cause is unknown, build with harness cases, 
 
 ## Known limits and open checks
 
+- Which path left YouTube stuck in fullscreen (before build 56) is not known. A `YouTube still thought it was fullscreen` line in Diagnostics, with the lines before it, would show it.
 - A call may still be contested on videos using native audio (500 ms audio-session reclaim loops).
 - Adding to an empty queue after a video has finished but is still open doesn't start the new video.
 - A system pause in fullscreen landing just before iOS says the app is leaving looks like pressing Pause and then swiping. It stays paused; one press of Play resumes.

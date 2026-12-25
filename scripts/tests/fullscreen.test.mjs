@@ -213,6 +213,14 @@ const mainVideo = new FakeVideo();
 //         ... portal appended here as the LAST child
 const playerNode = new FakeNode('div');
 playerNode.id = 'movie_player';
+// YouTube's own fullscreen state, separate from the video element's (§31).
+let ytFullscreen = false;
+const fauxCalls = [];
+playerNode.isFullscreen = () => ytFullscreen;
+playerNode.setFauxFullscreen = (value) => {
+  fauxCalls.push({ value, fullscreenElement: document.fullscreenElement });
+  ytFullscreen = value;
+};
 playerNode.rect = { left: 0, top: 0, width: 393, height: 300 };
 const container = new FakeNode('div');
 container.className = 'player-controls-top';
@@ -448,7 +456,7 @@ const logs = () => messages.filter((m) => m.type === 'log').map((m) => m.message
 
 // --- install -------------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.3.4'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.3.5'),
   'scriptInstalled posted'
 );
 
@@ -1133,6 +1141,104 @@ await new Promise((resolve) => setTimeout(resolve, 1150));
   assert.equal(pageFlag(), '1');
   assert.equal(allButtons().length, 1, 'returning restores exactly one button');
   assert.equal(allButtons()[0].parentNode, portalNode(), 'button is back in the layer');
+}
+
+// --- YouTube left believing it is fullscreen (§31) --------------------------------------
+{
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const sweepPage = () => fire(docListeners, 'yt-page-data-updated', mainVideo);
+  const resetCalls = () => fauxCalls.filter((c) => c.value === false);
+  const clear = () => { fauxCalls.length = 0; };
+  delete window.__onlyuBg;
+  mainVideo.paused = false;
+  const enterThenPiP = async () => {
+    mainVideo._mode = 'fullscreen';
+    ytFullscreen = true;
+    fire(winListeners, 'webkitbeginfullscreen', mainVideo);
+    mainVideo._mode = 'picture-in-picture';
+  };
+  const closePiP = () => {
+    mainVideo._mode = 'inline';
+    fire(winListeners, 'webkitpresentationmodechanged', mainVideo);
+  };
+  const assertReset = (label) => {
+    assert.equal(ytFullscreen, false, label + ': YouTube state reset');
+    assert.equal(resetCalls().length, 1, label + ': reset once');
+    assert.equal(resetCalls()[0].fullscreenElement, null, label + ': fullscreenElement cleared before the call');
+    assert.equal(document.fullscreenElement, null, label);
+  };
+
+  // Fullscreen -> PiP with the end event swallowed -> inline.
+  await enterThenPiP();
+  const swallowed = fire(winListeners, 'webkitendfullscreen', mainVideo);
+  assert.equal(swallowed.stopped, true, 'precondition: end event swallowed');
+  fire(winListeners, 'webkitpresentationmodechanged', mainVideo);
+  clear();
+  await wait(1600);
+  sweepPage();
+  assert.equal(resetCalls().length, 0, 'no reset while in PiP');
+  closePiP();
+  await wait(400);
+  assertReset('swallowed end event');
+  assert.ok(logs().some((m) => /YouTube still thought it was fullscreen; reset \(/.test(m)), 'reset logged');
+
+  // Fullscreen -> PiP with no end event at all.
+  clear();
+  await enterThenPiP();
+  fire(winListeners, 'webkitpresentationmodechanged', mainVideo);
+  await wait(1600);
+  assert.equal(document.fullscreenElement, mainVideo, 'precondition: still recorded as fullscreen');
+  closePiP();
+  await wait(400);
+  assertReset('no end event');
+
+  // A tap on the video resets at once.
+  clear();
+  ytFullscreen = true;
+  fire(docListeners, 'pointerdown', mainVideo, { clientX: 100, clientY: 150 });
+  window.__onlyuTopControls.hide();
+  fire(docListeners, 'pointerdown', mainVideo, { clientX: 100, clientY: 150 });
+  fire(docListeners, 'pointerup', mainVideo, { clientX: 100, clientY: 150 });
+  assertReset('video tap');
+
+  // Real fullscreen is left alone.
+  clear();
+  mainVideo._mode = 'fullscreen';
+  ytFullscreen = true;
+  fire(winListeners, 'webkitbeginfullscreen', mainVideo);
+  await wait(1600);
+  sweepPage();
+  assert.equal(fauxCalls.length, 0, 'no reset in real fullscreen');
+  mainVideo._mode = 'inline';
+  fire(winListeners, 'webkitendfullscreen', mainVideo);
+  ytFullscreen = false;
+
+  // A fullscreen that is still opening is not cancelled.
+  await wait(1600);
+  clear();
+  window.__onlyuFs.enterFullscreen();
+  ytFullscreen = true;
+  sweepPage();
+  assert.equal(fauxCalls.length, 0, 'no reset within 1.5 s of a fullscreen request');
+  await wait(1600);
+  sweepPage();
+  assertReset('after the opening window');
+
+  // Nothing to do when the state is correct, or the player lacks the methods.
+  clear();
+  sweepPage();
+  assert.equal(fauxCalls.length, 0, 'no call when YouTube is already right');
+  const { isFullscreen, setFauxFullscreen } = playerNode;
+  delete playerNode.isFullscreen;
+  delete playerNode.setFauxFullscreen;
+  sweepPage();
+  playerNode.isFullscreen = () => true;
+  sweepPage();
+  assert.equal(fauxCalls.length, 0, 'no call without the player methods');
+  assert.ok(!logs().some((m) => /fullscreen state reset failed/.test(m)), 'missing methods are not an error');
+  Object.assign(playerNode, { isFullscreen, setFauxFullscreen });
+
+  assert.ok(styleNodes['onlyu-pip-style'].textContent.includes('html.onlyu-controls player-fullscreen-controls { display: none !important; }'), "YouTube's fullscreen panel is hidden");
 }
 
 console.log('fullscreen.js harness: all checks passed');
