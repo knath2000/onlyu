@@ -16,7 +16,8 @@
 //      Dynamic Island tap pauses media as the app activates) is undone if the video was
 //      playing in the background; a pause made earlier is respected.
 //      In fullscreen the controls send no tap, so a pause there is only assumed to be the
-//      user's: a later play() clears it. A pause within 1 s of the app going inactive is
+//      user's: a later play() clears it. A play() there that the script did not start also
+//      clears a known one, outside a background cycle. A pause within 1 s of the app going inactive is
 //      the system's, and playback resumes on return.
 //   5. Native API on window.__onlyuBg: leaveForeground(), enterForeground(), resume(),
 //      isPlaying(), resumeAfterInterruption(), remotePause(), remotePlay(), remoteToggle(),
@@ -27,7 +28,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.9.3';
+  var VERSION = '0.9.4';
 
   function post(payload) {
     try {
@@ -268,6 +269,17 @@
     if (!fullscreenPauseAssumed || inBackgroundCycle || handoffActive()) { return false; }
     clearPauseIntent();
     log('debug', 'playing again cleared the assumed fullscreen pause');
+    return true;
+  }
+
+  // Fullscreen's Play sends no tap either, so there a `play` the script did not start also ends
+  // a strict pause. The two windows refuse our own play() and one racing a lock-screen pause.
+  function clearPauseForFullscreenPlay(video) {
+    if (!isNativeFullscreen(video) || inBackgroundCycle || handoffActive()) { return false; }
+    var now = Date.now();
+    if (now - lastAutoPlayAt <= 1500 || now - lastRemotePauseAt <= 1000) { return false; }
+    clearPauseIntent();
+    log('debug', 'fullscreen play cleared the recorded pause');
     return true;
   }
 
@@ -1109,6 +1121,7 @@
   }, true);
   document.addEventListener('play', function (event) {
     if (event.target !== currentVideo() || !explicitlyPaused() || clearAssumedPause()) { return; }
+    if (clearPauseForFullscreenPlay(event.target)) { return; }
     if (!inBackgroundCycle && !handoffActive() && isUserInitiatedPlay(Date.now())) {
       clearPauseIntent();
       log('debug', 'user-initiated play cleared pause intent');

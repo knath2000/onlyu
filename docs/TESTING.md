@@ -508,3 +508,18 @@ In Diagnostics, a tap hide logs `playback controls hidden (video-tap)` and the t
 | 27.3 | Open a video | PiP, chevron, autoplay, CC and settings appear and work |
 | 27.4 | Shrink to the miniplayer and expand again | The icon is still on the video |
 | 27.5 | Start PiP, then browse | The PiP window stays open |
+
+## 28. Fullscreen Play after a pause made elsewhere (build 53, ✅ confirmed by the user 2026-12-24)
+
+`background.js` v0.9.4 (USERSCRIPTS.md §2.1 item 8).
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 28.1 | Pause inline, then enter fullscreen | Stays paused; Play works the first time |
+| 28.2 | Pause and play repeatedly in fullscreen | Every press works |
+| 28.3 | Pause from the lock screen, return to fullscreen | Stays paused; Play works |
+| 28.4 | Pause in fullscreen, then lock | Stays silent |
+| 28.5 | Play in fullscreen, then lock | Audio continues |
+| 28.6 | Leave fullscreen after each | No endless spinner |
+
+Copy Diagnostics before closing the app. Expect `fullscreen play cleared the recorded pause`, and no `unexpected playing while user-paused` after pressing Play. If Play still fails without that second line, there is another cause and the log is the next lead.

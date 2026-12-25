@@ -419,6 +419,48 @@ const cases = {
     await sleep(20);
     assert.equal(video.paused, true);
   },
+  // A pause known to be the user's still gives way to fullscreen's Play, which sends no tap.
+  async 'fullscreen Play works after an inline Pause tap'() {
+    const page = makePage();
+    const { bg, video, fire, tap, element, systemPause } = page;
+    tap(element({ label: 'Pause' }));
+    systemPause();
+    assert.equal(bg.isExplicitlyPaused(), true);
+    await sleep(1300);
+    video.webkitDisplayingFullscreen = true;
+    fire('webkitbeginfullscreen', { target: video });
+    video.play();
+    await sleep(20);
+    assert.equal(video.paused, false, 'first Play');
+    assert.equal(bg.isExplicitlyPaused(), false);
+    systemPause();
+    video.play();
+    await sleep(20);
+    assert.equal(video.paused, false, 'pause and Play again');
+  },
+  async 'fullscreen Play works after a lock-screen pause and return'() {
+    const { bg, video } = fullscreenPage();
+    bg.prepareDeparture();
+    bg.leaveForeground();
+    bg.remotePause();
+    await sleep(20);
+    bg.enterForeground();
+    await sleep(1100);
+    assert.equal(video.paused, true);
+    video.play();
+    await sleep(20);
+    assert.equal(video.paused, false);
+  },
+  async 'fullscreen: a stray play in the background is still refused'() {
+    const { bg, video } = fullscreenPage();
+    bg.prepareDeparture();
+    bg.leaveForeground();
+    bg.remotePause();
+    await sleep(1100);
+    video.play();
+    await sleep(20);
+    assert.equal(video.paused, true);
+  },
 };
 
 const results = await Promise.allSettled(Object.values(cases).map((run) => run()));
