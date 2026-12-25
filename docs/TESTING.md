@@ -428,3 +428,18 @@ After any freeze, wait 8 s and use **Copy diagnostics before closing the app** (
 - `picture stuck`, then `picture ok after return (recovered by …)`: cause confirmed and fixed.
 - `picture ok` while the picture is visibly frozen: frame callbacks can't detect it. Refresh on every web-fallback return instead, at the cost of a brief audio hiccup.
 - `picture stuck` that never recovers: the two recovery steps aren't enough; revisit with the log.
+
+## 23. Pause on opening the settings menu (build 48, ✅ confirmed by the user 2026-12-24)
+
+`fullscreen.js` v0.3.2, `background.js` v0.9.2 (USERSCRIPTS.md, "Watch audio gate and settings playback").
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 23.1 | Open the cog about 10 times while playing, including just after load and after switching videos | Playback continues |
+| 23.2 | Change quality and speed; close by tapping outside | Playback continues |
+| 23.3 | Pause, then open the cog | Stays paused |
+| 23.4 | With the sheet open: pause from Control Center, disconnect headphones, take a call | Does not restart by itself while the sheet is open |
+
+The user reported that build 48 worked on the phone; no Diagnostics log was reviewed, and which rows were run is not recorded.
+
+Check Diagnostics for `settings pause -> resuming`. If a pause sticks, the `skipped (…)` line says why.

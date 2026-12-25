@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.9.1';
+  var VERSION = '0.9.2';
 
   function post(payload) {
     try {
@@ -664,6 +664,7 @@
     var target = event && event.target;
     var settings = target && target.closest && target.closest(
       '[data-onlyu-top-kind="settings"], .ytp-settings-button, [class*="settings-button"], ytm-settings-button, [aria-label="Settings"], ' +
+      '.player-settings-icon, [aria-label="Playback Settings"], bottom-sheet-container, ' +
       '.ytp-settings-menu, .ytp-popup, ytm-menu-popup-renderer, .ytSpecBottomSheetLayoutContentWrapper, [role="menu"], ytm-sheet'
     );
     // Settings interactions may cause WebKit to pause the video. They do not
@@ -852,7 +853,17 @@
    * On screen it only pauses: the fullscreen controls can resume without a tap the page sees,
    * and a recorded pause would then stop the audio on the next lock.
    */
+  // Neither headphone loss nor a call records a pause on screen, so the settings recovery
+  // in fullscreen.js has to be told not to restart playback.
+  function cancelSettingsRecovery() {
+    try {
+      var fs = window.__onlyuFs;
+      if (fs && typeof fs.cancelSettingsRecovery === 'function') { fs.cancelSettingsRecovery(); }
+    } catch (e) {}
+  }
+
   bg.routeLost = function (away) {
+    cancelSettingsRecovery();
     var video = currentVideo();
     if (!video || video.ended) { return false; }
     if (away || inBackgroundCycle) { return bg.remotePause(); }
@@ -973,6 +984,7 @@
    * so a very recent pause the user did not make still counts as playing.
    */
   bg.interruptionBegan = function () {
+    cancelSettingsRecovery();
     try {
       logAfterAssumedPause('an audio interruption arrived');
       var now = Date.now();

@@ -447,7 +447,7 @@ const logs = () => messages.filter((m) => m.type === 'log').map((m) => m.message
 
 // --- install -------------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.3.1'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.3.2'),
   'scriptInstalled posted'
 );
 
@@ -841,8 +841,11 @@ assert.equal(hiddenCC.getAttribute('data-onlyu-top-kind'), null, 'hidden duplica
   let settingsResumes = 0;
   mainVideo.play = () => { settingsResumes++; mainVideo.paused = false; return Promise.resolve(); };
   mainVideo.paused = false;
+  const watchUrl = 'https://m.youtube.com/watch?v=VIDEO000001';
+  Object.assign(location, { origin: 'https://m.youtube.com', pathname: '/watch', search: '?v=VIDEO000001', href: watchUrl });
   fire(docListeners, 'pointerdown', settingsButton);
   autohideMenu.visible = true;
+  location.href = watchUrl + '#bottom-sheet'; // YouTube adds this right after the click
   mainVideo.paused = true;
   fire(docListeners, 'pause', mainVideo);
   await wait(150);
@@ -857,6 +860,42 @@ assert.equal(hiddenCC.getAttribute('data-onlyu-top-kind'), null, 'hidden duplica
   await wait(150);
   assert.equal(settingsResumes, 1, 'opening settings while paused stays paused');
   autohideMenu.visible = false;
+
+  // Real markup before our tagging, the dimmed area, and the cases that must not resume.
+  const cog = new FakeNode('button');
+  cog.className = 'icon-button player-settings-icon';
+  cog.attrs['aria-label'] = 'Playback Settings';
+  const scrim = new FakeNode('ytw-scrim');
+  const sheet = new FakeNode('bottom-sheet-container');
+  const matching = (node, pattern) => { node.closest = (selector) => (selector.includes(pattern) ? node : null); };
+  matching(cog, '.player-settings-icon');
+  matching(scrim, 'bottom-sheet-container');
+  const pauseAfter = async (interfere) => {
+    location.href = watchUrl;
+    location.search = '?v=VIDEO000001';
+    mainVideo.paused = false;
+    fire(docListeners, 'pointerdown', cog);
+    autohideMenu.visible = true;
+    const before = settingsResumes;
+    interfere();
+    mainVideo.paused = true;
+    fire(docListeners, 'pause', mainVideo);
+    await wait(150);
+    autohideMenu.visible = false;
+    return settingsResumes - before;
+  };
+  assert.equal(await pauseAfter(() => {}), 1, 'untagged cog is recognised');
+  assert.equal(await pauseAfter(() => fire(docListeners, 'pointerdown', scrim)), 1, 'tap on the dimmed area keeps the recovery');
+  assert.equal(await pauseAfter(() => { location.search = '?v=VIDEO000002'; }), 0, 'another video is not resumed');
+  assert.ok(logs().some((m) => /settings pause -> skipped \(page changed\)/.test(m)), 'skip reason is logged');
+  assert.equal(await pauseAfter(() => window.__onlyuFs.cancelSettingsRecovery()), 0, 'cancel stops the recovery');
+  window.__onlyuBg = { isLeaving: () => true };
+  assert.equal(await pauseAfter(() => {}), 0, 'leaving the app is not resumed');
+  delete window.__onlyuBg;
+  window.__onlyuHandoff = { active: () => true };
+  assert.equal(await pauseAfter(() => {}), 0, 'an active handoff is not resumed');
+  delete window.__onlyuHandoff;
+  assert.ok(logs().some((m) => /settings pause -> resuming/.test(m)), 'recovery is logged');
 
   // The controller logs the transitions for device diagnostics.
   assert.ok(logs().some((m) => /playback controls auto-hidden/.test(m)), 'auto-hide is logged');

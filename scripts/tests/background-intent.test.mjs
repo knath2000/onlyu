@@ -293,6 +293,23 @@ const cases = {
     bg.enterForeground();
     assert.equal(bg.isLeaving(), false);
   },
+  async 'untagged cog and dimmed area are not a pause'() {
+    for (const cls of ['.player-settings-icon', 'bottom-sheet-container']) {
+      const { bg, tap, element, systemPause } = makePage();
+      tap(element({ cls }));
+      systemPause();
+      assert.equal(bg.leaveForeground(), true, cls);
+    }
+  },
+  async 'headphone loss and interruptions cancel the settings recovery'() {
+    const { bg, window } = makePage();
+    let cancels = 0;
+    window.__onlyuFs = { cancelSettingsRecovery: () => { cancels += 1; } };
+    bg.routeLost(false);
+    assert.equal(cancels, 1);
+    bg.interruptionBegan();
+    assert.equal(cancels, 2);
+  },
   async 'interruption never revives a user pause'() {
     const { bg } = makePage();
     bg.leaveForeground();

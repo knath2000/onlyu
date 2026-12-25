@@ -1,6 +1,6 @@
 # What has been achieved and learned
 
-A summary as of 2026-12-24 (build 46). Task detail is in [PLAN.md](PLAN.md), manual checks in [TESTING.md](TESTING.md), script specs in [USERSCRIPTS.md](USERSCRIPTS.md). Update this file when a stage lands or something surprising turns up.
+A summary as of 2026-12-24 (build 48). Task detail is in [PLAN.md](PLAN.md), manual checks in [TESTING.md](TESTING.md), script specs in [USERSCRIPTS.md](USERSCRIPTS.md). Update this file when a stage lands or something surprising turns up.
 
 ## Achieved
 
@@ -17,6 +17,7 @@ A summary as of 2026-12-24 (build 46). Task detail is in [PLAN.md](PLAN.md), man
 | Stage 4: PiP from fullscreen, tab changes during loading | Confirmed by the user |
 | Full top row of player buttons on the first tap (build 45) | Confirmed by the user |
 | Picture no longer stuck under running audio after returning from another app (build 46) | Confirmed by the user; cause not checked against a log |
+| Opening the player's settings menu no longer leaves the video paused (build 48) | Confirmed by the user; no log reviewed |
 
 Still to build: Phase 6 (hardening, diagnostics, polish). The native video player was tried and dropped (below). The sleep timer and Shorts hiding were removed from the plan.
 
@@ -38,6 +39,8 @@ Still to build: Phase 6 (hardening, diagnostics, polish). The native video playe
 - A single-page navigation can start playing without firing `yt-navigate-finish`, so readiness also has to be polled.
 - The up-next video comes from `player.getWatchNextResponse()`, which can still describe the previous video just after a change.
 - A direct video stream for a native player is not available: adaptive formats are SABR-only, the one direct URL returned 403, and other client identities were refused. Details in PLAN.md, "Phase 0 results". Do not restart this without new evidence.
+
+- **Menus change the URL.** YouTube adds `#bottom-sheet` a few ms after the settings cog is clicked. Compare pages by origin, path and query, never `location.href`. The settings recovery cancelled itself this way, and its harness passed because it never changed the URL.
 
 ## Lessons: tools and testing
 

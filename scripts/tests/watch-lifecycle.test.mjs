@@ -231,7 +231,10 @@ function makePage({ role = 'watch', pathname = '/', search = '', hostname = 'm.y
   page.state.dataId = 'HIDDENVID12';
   page.video.paused = false;
   const beforePause = page.playerCalls.pauseVideo;
+  let cancels = 0;
+  page.win.__onlyuFs = { cancelSettingsRecovery: () => { cancels += 1; } };
   assert.equal(page.win.__onlyuWatch.suspend(), true);
+  assert.equal(cancels, 1, 'suspend cancels the settings recovery');
   assert.ok(page.playerCalls.pauseVideo > beforePause, 'suspend pauses the player');
   assert.equal(page.video.pauseCount > 0, true, 'suspend pauses the video');
   page.video.paused = false;

@@ -436,6 +436,7 @@
   function suspend() {
     hidden = true;
     try { if (window.__onlyuAudioGate) { window.__onlyuAudioGate.begin('suspended'); } } catch (e) {}
+    try { if (window.__onlyuFs && window.__onlyuFs.cancelSettingsRecovery) { window.__onlyuFs.cancelSettingsRecovery(); } } catch (e) {}
     clearPending();
     if (hiddenPauseTimer) { clearTimeout(hiddenPauseTimer); hiddenPauseTimer = null; }
     var pauseNow = function () {

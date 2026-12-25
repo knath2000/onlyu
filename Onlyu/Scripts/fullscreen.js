@@ -81,7 +81,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3.1';
+  var VERSION = '0.3.2';
 
   function post(payload) {
     try {
@@ -2019,19 +2019,26 @@
   // Opening a player settings sheet can make WebKit pause the media element.
   // Remember a playing session only for a settings interaction on this video.
   var settingsPlayback = null;
+  var SETTINGS_GEAR_SELECTOR = '[data-onlyu-top-kind="settings"], .ytp-settings-button, [class*="settings-button"], ytm-settings-button, [aria-label="Settings"], .player-settings-icon, [aria-label="Playback Settings"]';
+  // Ignores the hash: YouTube appends #bottom-sheet while the sheet is open.
+  function settingsPageKey() {
+    try { return String(location.origin || '') + String(location.pathname || '') + String(location.search || ''); } catch (e) { return ''; }
+  }
+  fs.cancelSettingsRecovery = function () { settingsPlayback = null; };
   function settingsAncestor(target, selector) {
     try { return target && target.closest ? target.closest(selector) : null; } catch (e) { return null; }
   }
   function settingsInteraction(event) {
     var target = event && (event.target || event.srcElement);
-    var gear = settingsAncestor(target, '[data-onlyu-top-kind="settings"], .ytp-settings-button, [class*="settings-button"], ytm-settings-button, [aria-label="Settings"]');
-    var menu = settingsAncestor(target, AUTOHIDE_MENU_SELECTOR);
+    var gear = settingsAncestor(target, SETTINGS_GEAR_SELECTOR);
+    // The dimmed area around the sheet belongs to the menu too.
+    var menu = settingsAncestor(target, AUTOHIDE_MENU_SELECTOR + ', bottom-sheet-container');
     var pauseControl = settingsAncestor(target, '.ytp-play-button, .ytp-large-play-button, .onlyu-mini-pause');
     if (pauseControl && !menu) { settingsPlayback = null; return; }
     if (gear) {
       var video = mainVideo();
       if (video && !video.paused && !video.ended) {
-        settingsPlayback = { video: video, href: String(location.href), at: Date.now(), attempts: 0 };
+        settingsPlayback = { video: video, page: settingsPageKey(), at: Date.now(), attempts: 0 };
       } else if (event.type === 'pointerdown') { settingsPlayback = null; }
     } else if (!menu) {
       settingsPlayback = null;
@@ -2040,20 +2047,39 @@
     }
   }
 
+  // Why a settings pause must be left alone, or null to resume.
+  function settingsSkipReason(session) {
+    var video = session.video;
+    if (mainVideo() !== video) { return 'video replaced'; }
+    if (settingsPageKey() !== session.page) { return 'page changed'; }
+    if (video.ended) { return 'ended'; }
+    if (!hasOpenPlaybackMenu() && Date.now() - session.at > 900) { return 'menu closed'; }
+    var bg = window.__onlyuBg;
+    if (bg && bg.isExplicitlyPaused && bg.isExplicitlyPaused()) { return 'user paused'; }
+    if (appLeaving()) { return 'app leaving'; }
+    try {
+      var handoff = window.__onlyuHandoff;
+      if (handoff && typeof handoff.active === 'function' && handoff.active()) { return 'handoff active'; }
+    } catch (e) {}
+    if (video.webkitDisplayingFullscreen || video.webkitPresentationMode === 'fullscreen') { return 'fullscreen'; }
+    return null;
+  }
+
   function recoverSettingsPause(event) {
     var session = settingsPlayback;
-    if (!session || event.target !== session.video || session.attempts >= 3) { return; }
+    if (!session || event.target !== session.video) { return; }
+    if (session.attempts >= 3) { log('info', 'settings pause -> skipped (attempt limit)'); return; }
     setTimeout(function () {
-      if (settingsPlayback !== session || mainVideo() !== session.video ||
-          String(location.href) !== session.href || session.video.ended || !session.video.paused ||
-          (!hasOpenPlaybackMenu() && Date.now() - session.at > 900) ||
-          (window.__onlyuBg && window.__onlyuBg.isExplicitlyPaused && window.__onlyuBg.isExplicitlyPaused())) { return; }
-      if (session.video.webkitDisplayingFullscreen || session.video.webkitPresentationMode === 'fullscreen') { return; }
+      if (settingsPlayback !== session || !session.video.paused) { return; }
+      var reason = settingsSkipReason(session);
+      if (reason) { log('info', 'settings pause -> skipped (' + reason + ')'); return; }
       session.attempts++;
+      log('info', 'settings pause -> resuming (attempt ' + session.attempts + ')');
+      function failed(error) { log('warn', 'settings pause: play() failed (' + ((error && error.name) || error) + ')'); }
       try {
         var result = session.video.play();
-        if (result && result.catch) { result.catch(function () {}); }
-      } catch (e) {}
+        if (result && result.catch) { result.catch(failed); }
+      } catch (e) { failed(e); }
     }, 100);
   }
 
