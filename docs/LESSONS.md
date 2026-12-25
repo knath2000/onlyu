@@ -25,6 +25,8 @@ Still to build: Phase 6 (hardening, diagnostics, polish). The native video playe
 
 - **A playing clock doesn't mean a moving picture.** After a return, audio can run while the picture is frozen; `paused` and `currentTime` both look healthy. Check that new frames keep coming (`requestVideoFrameCallback`): one frame can be drawn by a seek on a picture that then stays frozen.
 - **The page can't tell who paused.** Fullscreen and PiP controls send no DOM click, and the system pauses with the same event. A pause counts as the user's from a recognised control or tap, or in PiP or fullscreen by assumption. The assumed ones are logged (`pause taken as the user's`).
+- **A guess must be reversible.** Fullscreen's Play sends no tap either, so a recorded guess made the script pause every Play, and playback stayed blocked after leaving fullscreen. A guessed pause now gives way to the next `play`; only a pause known to be the user's is enforced.
+- **Test stubs must fire media events.** The harness's `play()` didn't fire `play`/`playing`, which hid that bug.
 - **Only native knows the app is leaving.** WebKit fires `blur` and `visibilitychange` in the foreground too. Only `willResignActive` starts a background cycle and only `didBecomeActive` ends it.
 - **PiP from fullscreen is ambiguous at first.** The system PiP button and iOS moving the video into PiP on the way out look the same. Wait 300 ms, then keep it if the app is still active, or close it if it is leaving.
 - **Entering PiP ends fullscreen quietly.** `fullscreen.js` swallows `webkitendfullscreen`, so other scripts must read the video's current mode rather than remember that fullscreen began.
@@ -58,5 +60,5 @@ Plan a stage, add logging where the cause is unknown, build with harness cases, 
 
 - A call may still be contested on videos using native audio (500 ms audio-session reclaim loops).
 - Adding to an empty queue after a video has finished but is still open doesn't start the new video.
-- A system pause in fullscreen just before leaving can stay paused.
+- A system pause in fullscreen landing just before iOS says the app is leaving looks like pressing Pause and then swiping. It stays paused; one press of Play resumes.
 - Some older device checks in PLAN.md and TESTING.md (for example §12) are still unticked. Later testing may cover them, but they haven't been matched up.

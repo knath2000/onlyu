@@ -443,3 +443,20 @@ After any freeze, wait 8 s and use **Copy diagnostics before closing the app** (
 The user reported that build 48 worked on the phone; no Diagnostics log was reviewed, and which rows were run is not recorded.
 
 Check Diagnostics for `settings pause -> resuming`. If a pause sticks, the `skipped (…)` line says why.
+
+## 24. Fullscreen stays paused after swiping down and back (build 49, ✅ confirmed by the user 2026-12-24)
+
+`background.js` v0.9.3 (USERSCRIPTS.md §2.1). Play a video in fullscreen.
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 24.1 | Pull down from the top and swipe back about 10 times, quickly and after 5 s | Keeps playing or resumes |
+| 24.2 | Pause and play with the fullscreen buttons | Both work every time |
+| 24.3 | Pause from Control Center, then return | Stays paused; Play works |
+| 24.4 | Pause, then lock | Stays silent |
+| 24.5 | Play, then lock | Audio continues |
+| 24.6 | Leave fullscreen after each | No endless spinner |
+
+Before closing the app, use **Copy diagnostics**. Expect `ms after going inactive -> the system's` and no `unexpected playing while user-paused` after pressing Play.
+
+The user reported that build 49 worked great on the phone; no Diagnostics log was reviewed, and which rows were run is not recorded.

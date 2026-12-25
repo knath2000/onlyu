@@ -15,6 +15,9 @@
 //   4. Returning to the app: a pause landing just before enterForeground() (the Now Playing /
 //      Dynamic Island tap pauses media as the app activates) is undone if the video was
 //      playing in the background; a pause made earlier is respected.
+//      In fullscreen the controls send no tap, so a pause there is only assumed to be the
+//      user's: a later play() clears it. A pause within 1 s of the app going inactive is
+//      the system's, and playback resumes on return.
 //   5. Native API on window.__onlyuBg: leaveForeground(), enterForeground(), resume(),
 //      isPlaying(), resumeAfterInterruption(), remotePause(), remotePlay(), remoteToggle(),
 //      remoteSeek(t).
@@ -24,7 +27,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.9.2';
+  var VERSION = '0.9.3';
 
   function post(payload) {
     try {
@@ -150,6 +153,7 @@
   var lastAutoPlayAt = 0;
   var explicitPauseVideo = null;
   var explicitPauseKey = '';
+  var fullscreenPauseAssumed = false;       // the recorded pause is a fullscreen guess: Play may clear it
   var fullscreenVideo = null;
   var nativeAudioInCycle = false;           // the handoff owned the audio at some point this cycle
   var pictureCheck = null;                  // the running picture check after a return, if any
@@ -233,6 +237,7 @@
   }
 
   function markPauseIntent() {
+    fullscreenPauseAssumed = false;
     userPausedInCycle = true;
     pipPauseIntentAt = 0;
     returnGraceUntil = 0;
@@ -242,11 +247,28 @@
   }
 
   function clearPauseIntent() {
+    fullscreenPauseAssumed = false;
     userPausedInCycle = false;
     pipPauseIntentAt = 0;
     explicitPauseVideo = null;
     explicitPauseKey = '';
     lastRemotePauseAt = 0;
+  }
+
+  // Fullscreen controls send no tap, so the pause is only assumed to be the user's. A pause
+  // already known to be theirs (lock screen, a recognised control or tap) stays strict.
+  function markFullscreenPause(pauseAt) {
+    var strict = (explicitlyPaused() && !fullscreenPauseAssumed) || isUserInitiatedPause(pauseAt);
+    markPauseIntent();
+    fullscreenPauseAssumed = !strict;
+  }
+
+  // Such a guess gives way to playback the app itself did not ask for while paused.
+  function clearAssumedPause() {
+    if (!fullscreenPauseAssumed || inBackgroundCycle || handoffActive()) { return false; }
+    clearPauseIntent();
+    log('debug', 'playing again cleared the assumed fullscreen pause');
+    return true;
   }
 
   function currentVideo() {
@@ -546,8 +568,8 @@
     // Fullscreen's native controls can pause without a DOM interaction or even a
     // delivered pause event yet. Prefer the observed paused state at departure.
     if (!inBackgroundCycle && !isDroppingPiP() && isNativeFullscreen(startVideo) && startVideo.paused &&
-        !startVideo.ended && !handoffActive()) {
-      markPauseIntent();
+        !startVideo.ended && !handoffActive() && !(departureMatches(startVideo) && departure.systemPause)) {
+      markFullscreenPause(lastPauseAt >= now - TRANSITION_PAUSE_TOLERANCE_MS ? lastPauseAt : 0);
       log('debug', 'fullscreen paused at departure -> preserving pause');
     }
     var savedPlaying = departureMatches(startVideo) && departure.playing &&
@@ -592,6 +614,9 @@
     var resumeTransient = departureMatches(transientVideo) && departure.playing &&
       !explicitlyPaused() && transientVideo && transientVideo.paused && !transientVideo.ended &&
       !(lastPauseAt >= departure.at && isUserInitiatedPause(lastPauseAt));
+    // The system's pause can also land just after an inactive-only return in fullscreen.
+    var fullscreenReturn = departureMatches(transientVideo) && departure.playing &&
+      isNativeFullscreen(transientVideo);
     departure = null;
     var wasPlayingInCycle = wasCycle && wasPlaying;
     var video = wasPlayingInCycle ? currentVideo() : null;
@@ -601,7 +626,7 @@
       lastPauseAt && now - lastPauseAt <= FOREGROUND_PAUSE_TOLERANCE_MS
     );
     stopHealTimer();
-    returnGraceUntil = wasPlayingInCycle && !explicitlyPaused() ? now + RETURN_GRACE_MS : 0;
+    returnGraceUntil = (wasPlayingInCycle || fullscreenReturn) && !explicitlyPaused() ? now + RETURN_GRACE_MS : 0;
     inBackgroundCycle = false;
     hiddenAt = 0;
     stallWatchFrom = 0;
@@ -779,7 +804,24 @@
       // control press. There is no reliable DOM indication of its origin.
       if (!inBackgroundCycle && isNativeFullscreen(target) && !handoffActive() && !target.ended &&
           !isDroppingPiP()) {
-        markPauseIntent();
+        if (!explicitlyPaused() && !isUserInitiatedPause(lastPauseAt)) {
+          if (returnGraceUntil && lastPauseAt <= returnGraceUntil) {
+            returnGraceUntil = 0;
+            log('debug', 'fullscreen pause just after returning to the app -> resuming');
+            tryPlay(target, 'return-grace');
+            return;
+          }
+          // Pulling down from the top makes the app inactive and iOS pauses the video.
+          if (departureMatches(target) && departure.playing &&
+              lastPauseAt - departure.at <= TRANSITION_PAUSE_TOLERANCE_MS) {
+            departure.systemPause = true;
+            log('info', 'fullscreen pause ' + String(lastPauseAt - departure.at) +
+              ' ms after going inactive -> the system\'s ' + stateText());
+            return;
+          }
+        }
+        if (departure) { departure.systemPause = false; }
+        markFullscreenPause(lastPauseAt);
         logAssumedPause('fullscreen', target);
         return;
       }
@@ -864,6 +906,8 @@
 
   bg.routeLost = function (away) {
     cancelSettingsRecovery();
+    // Returning from an inactive moment must not restart playback on the speaker.
+    if (departure) { departure.playing = false; departure.systemPause = false; }
     var video = currentVideo();
     if (!video || video.ended) { return false; }
     if (away || inBackgroundCycle) { return bg.remotePause(); }
@@ -1064,7 +1108,7 @@
     log('debug', 'next video started in the background ' + stateText());
   }, true);
   document.addEventListener('play', function (event) {
-    if (event.target !== currentVideo() || !explicitlyPaused()) { return; }
+    if (event.target !== currentVideo() || !explicitlyPaused() || clearAssumedPause()) { return; }
     if (!inBackgroundCycle && !handoffActive() && isUserInitiatedPlay(Date.now())) {
       clearPauseIntent();
       log('debug', 'user-initiated play cleared pause intent');
@@ -1072,6 +1116,7 @@
   }, true);
   document.addEventListener('playing', function (event) {
     if (event.target !== currentVideo() || event.target.paused || !explicitlyPaused()) { return; }
+    if (clearAssumedPause()) { return; }
     if (isInPiP(event.target)) {
       clearPauseIntent();
       log('debug', 'playing while in PiP cleared pause intent');

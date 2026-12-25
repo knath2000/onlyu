@@ -15,7 +15,14 @@ function makePage() {
   };
   const video = {
     tagName: 'VIDEO', paused: false, ended: false, currentTime: 0, frozen: false, playCalls: 0,
-    play() { this.playCalls += 1; this.paused = false; return Promise.resolve(); },
+    // As on the real page, resuming fires `play` and `playing`.
+    play() {
+      this.playCalls += 1;
+      const resumed = this.paused;
+      this.paused = false;
+      if (resumed) setTimeout(() => { fire('play', { target: video }); fire('playing', { target: video }); }, 0);
+      return Promise.resolve();
+    },
     pause() { this.paused = true; setTimeout(() => fire('pause', { target: video }), 0); },
   };
   const clock = setInterval(() => {
@@ -55,6 +62,18 @@ function makePage() {
   const systemPause = () => { video.paused = true; fire('pause', { target: video }); };
   win.__onlyuBg.testLocation = win.location;
   return { window: win, bg: win.__onlyuBg, video, fire, tap, element, systemPause };
+}
+
+function fullscreenPage() {
+  const page = makePage();
+  page.video.webkitDisplayingFullscreen = true;
+  page.fire('webkitbeginfullscreen', { target: page.video });
+  return page;
+}
+
+function leaveFullscreen({ video, fire }) {
+  video.webkitDisplayingFullscreen = false;
+  fire('webkitendfullscreen', { target: video });
 }
 
 const cases = {
@@ -323,6 +342,82 @@ const cases = {
     pip.systemPause();
     await sleep(1600);
     assert.equal(pip.bg.interruptionBegan(), false, 'older PiP pause is the user\'s');
+  },
+  // Fullscreen controls send no tap, so a pause there is only assumed to be the user's.
+  async 'fullscreen Play works after a fullscreen pause'() {
+    const page = fullscreenPage();
+    const { bg, video, systemPause } = page;
+    systemPause();
+    video.play();
+    await sleep(20);
+    assert.equal(video.paused, false, 'in fullscreen');
+    assert.equal(bg.isExplicitlyPaused(), false);
+    systemPause();
+    leaveFullscreen(page);
+    video.play();
+    await sleep(20);
+    assert.equal(video.paused, false, 'after leaving fullscreen');
+  },
+  async 'fullscreen: a system pause while inactive resumes on return'() {
+    const { bg, video, systemPause } = fullscreenPage();
+    bg.prepareDeparture();
+    systemPause();
+    assert.equal(bg.isExplicitlyPaused(), false);
+    bg.enterForeground();
+    await sleep(20);
+    assert.equal(video.paused, false);
+  },
+  async 'fullscreen: a system pause while inactive keeps audio going in the background'() {
+    const { bg, video, systemPause } = fullscreenPage();
+    bg.prepareDeparture();
+    systemPause();
+    assert.equal(bg.leaveForeground(), true);
+    await sleep(20);
+    assert.equal(video.paused, false);
+  },
+  async 'fullscreen: a system pause just after return is undone once'() {
+    const { bg, video, systemPause } = fullscreenPage();
+    bg.prepareDeparture();
+    bg.enterForeground();
+    await sleep(100);
+    systemPause();
+    await sleep(20);
+    assert.equal(video.paused, false, 'first late pause undone');
+    systemPause();
+    await sleep(20);
+    assert.equal(video.paused, true, 'only once');
+  },
+  async 'fullscreen: a pause long after going inactive sticks, and Play works'() {
+    const { bg, video, systemPause } = fullscreenPage();
+    bg.prepareDeparture();
+    await sleep(1100);
+    systemPause();
+    bg.enterForeground();
+    await sleep(20);
+    assert.equal(video.paused, true);
+    video.play();
+    await sleep(20);
+    assert.equal(video.paused, false);
+  },
+  async 'fullscreen: headphones lost while inactive stay paused on return'() {
+    for (const systemFirst of [true, false]) {
+      const { bg, video, systemPause } = fullscreenPage();
+      bg.prepareDeparture();
+      if (systemFirst) systemPause();
+      bg.routeLost(false);
+      await sleep(20);
+      bg.enterForeground();
+      await sleep(20);
+      assert.equal(video.paused, true, `system pause first: ${systemFirst}`);
+    }
+  },
+  async 'fullscreen: a lock-screen pause still refuses a stray playing'() {
+    const { bg, video } = fullscreenPage();
+    bg.remotePause();
+    await sleep(20);
+    video.play();
+    await sleep(20);
+    assert.equal(video.paused, true);
   },
 };
 
