@@ -6,7 +6,8 @@ import WebKit
 ///
 /// WebKit pauses or suspends web content when the app leaves the foreground. This keeper:
 ///  - on `willResignActive` (app still on screen) tells `background.js` to snapshot whether
-///    the video was playing — the system pause that follows must not erase that fact;
+///    the video was playing — the system pause that follows must not erase that fact — and
+///    arms `BackgroundPauseGuard` so WebKit does not pause an inline video;
 ///  - on `didEnterBackground` activates the `.playback` audio session, takes a background
 ///    task and calls `window.__onlyuBg.resume()` immediately and then every 150 ms for about
 ///    1 s (background.js also runs its own page-side self-heal interval in that window); the
@@ -18,6 +19,7 @@ import WebKit
 @MainActor
 final class BackgroundPlaybackKeeper {
     private static let prepareDepartureJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.prepareDeparture && window.__onlyuBg.prepareDeparture());}catch(e){return false;}})()"
+    private static let canSkipPauseJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.canSkipBackgroundPause && window.__onlyuBg.canSkipBackgroundPause());}catch(e){return false;}})()"
     private static let leaveForegroundJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.leaveForeground && window.__onlyuBg.leaveForeground());}catch(e){return false;}})()"
     private static let enterForegroundJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.enterForeground && window.__onlyuBg.enterForeground());}catch(e){return false;}})()"
     private static let resumeJS = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.resume && window.__onlyuBg.resume());}catch(e){return false;}})()"
@@ -49,6 +51,7 @@ final class BackgroundPlaybackKeeper {
     private let webViewProvider: () -> WKWebView?
     private let diagnostics: DiagnosticsStore
     private let nativeHandoff: NativeAudioHandoff
+    private let pauseGuard: BackgroundPauseGuard
     /// Lock-screen remote commands while the web `<video>` (not the native handoff) is audible.
     private let webFallbackRemote: WebFallbackRemoteControl
 
@@ -67,17 +70,20 @@ final class BackgroundPlaybackKeeper {
         webViewProvider: @escaping () -> WKWebView?,
         diagnostics: DiagnosticsStore,
         nativeHandoff: NativeAudioHandoff,
-        nowPlaying: NowPlayingCenter
+        nowPlaying: NowPlayingCenter,
+        pauseGuard: BackgroundPauseGuard
     ) {
         self.webViewProvider = webViewProvider
         self.diagnostics = diagnostics
         self.nativeHandoff = nativeHandoff
+        self.pauseGuard = pauseGuard
         self.webFallbackRemote = WebFallbackRemoteControl(
             webViewProvider: webViewProvider,
             diagnostics: diagnostics,
             nativeHandoff: nativeHandoff,
             nowPlaying: nowPlaying
         )
+        webFallbackRemote.onPaused = { pauseGuard.deliverSkipped(reason: "remote pause") }
 
         let center = NotificationCenter.default
         observers.append(center.addObserver(
@@ -151,10 +157,16 @@ final class BackgroundPlaybackKeeper {
         lifecycleGeneration += 1
         let generation = lifecycleGeneration
         enteredBackground = false
+        pauseGuard.disarm()
         Task { [weak self] in
             guard let self, !self.enteredBackground, self.lifecycleGeneration == generation else { return }
             let playing = await self.evaluateBool(Self.prepareDepartureJS)
             guard self.lifecycleGeneration == generation else { return }
+            if playing, let webView = self.webViewProvider() {
+                let canSkip = await self.evaluateBool(Self.canSkipPauseJS)
+                guard self.lifecycleGeneration == generation else { return }
+                if canSkip { self.pauseGuard.arm(webView) }
+            }
             self.diagnostics.appendLog(
                 script: "background",
                 level: "debug",
@@ -167,6 +179,7 @@ final class BackgroundPlaybackKeeper {
     private func handleDidBecomeActive() {
         lifecycleGeneration += 1
         let generation = lifecycleGeneration
+        pauseGuard.disarm()
         resumeTask?.cancel()
         endBackgroundTask()
         endNextVideoTask()
@@ -307,12 +320,16 @@ final class BackgroundPlaybackKeeper {
         let owner: String
         if nativeHandoff.pauseForRouteLoss() {
             owner = "native"
+            pauseGuard.deliverSkipped(reason: "route lost")
         } else if webFallbackRemote.pauseForRouteLoss() {
             owner = "web-remote"
         } else {
             owner = "web"
             let js = "(function(){try{return !!(window.__onlyuBg && window.__onlyuBg.routeLost && window.__onlyuBg.routeLost(\(away)));}catch(e){return false;}})()"
-            Task { [weak self] in _ = await self?.evaluateBool(js) }
+            Task { [weak self] in
+                _ = await self?.evaluateBool(js)
+                if away { self?.pauseGuard.deliverSkipped(reason: "route lost") }
+            }
         }
         diagnostics.appendLog(
             script: "background",

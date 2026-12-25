@@ -32,6 +32,7 @@ Still to build: Phase 6 (hardening, diagnostics, polish). The native video playe
 - **Entering PiP ends fullscreen quietly.** `fullscreen.js` swallows `webkitendfullscreen`, so other scripts must read the video's current mode rather than remember that fullscreen began.
 - **Keep PiP disabled except when wanted** (in-player button or fullscreen), or iOS enters it on swipe-up from places we don't want.
 - **Order matters when changing video off screen.** Native must tell the page to expect a new video before navigating, so send it directly, not from an async task. Hold a background task until the next video is playing, or iOS may suspend the app in the silence.
+- **WebKit itself pauses video on background entry.** `WKContentView _applicationDidEnterBackground` interrupts media with video (seen in WebKit's source), so resuming afterwards always leaves a gap. Build 55 skips that call while an inline video plays; the user confirmed on the phone that it worked (no Diagnostics log reviewed).
 - **One owner for the lock screen.** Two classes installing remote commands conflicted; `NowPlayingCenter` is now the only one. In PiP, and with Control Center pulled over the open app, the controls are still WebKit's.
 - **Hardware VP9 works.** iOS 26.2+ decodes it in WebKit's GPU process even though the app-process check says otherwise. Hiding VP9 capped quality at 1080p; only AV1 is hidden.
 

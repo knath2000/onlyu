@@ -228,6 +228,15 @@ Owned by `BrowserController`; created after the web view. Listens on `Notificati
 
 The page-side counterpart is `background.js` (docs/USERSCRIPTS.md §2): visibility spoof, swallowed lifecycle events that never overwrite the `leaveForeground()` snapshot, a **3 s** transition window (v0.4.8; system pre-pause accepted up to 3.5 s before `willResignActive` when not user-initiated) with a pause event net and a 250 ms page-side self-heal interval that since v0.4.9 is also a stall watchdog (ghost playing: `paused=false` but `currentTime` frozen → pause+play kick for up to 8 s, then pause so Now Playing matches; confirmed working on device build 33, 2026-12-20), and the JS entry points `leaveForeground()`, `enterForeground()`, `resume()`, `isPlaying()`, `resumeAfterInterruption()`, plus (v0.5.2) `remotePause()`, `remotePlay()`, `remoteToggle()`, `remoteSeek(t)`.
 
+### `BackgroundPauseGuard` (build 55, `Web/BackgroundPauseGuard.swift`)
+
+On background entry WebKit's `WKContentView _applicationDidEnterBackground` interrupts every media element with video (PiP and external playback are exempt), which is an audible gap. The guard replaces that private method at launch, after checking that the class and method exist (otherwise it logs `pause guard: unavailable` and nothing changes).
+
+- The original is skipped only for the web view that owns playback, and only while armed. The keeper arms it on `willResignActive` when `canSkipBackgroundPause()` is true (USERSCRIPTS.md §2.1 item 9) and disarms on `didBecomeActive`.
+- A lock-screen pause or headphone disconnect while away delivers the skipped call, so the page can go idle.
+- `_applicationWillEnterForeground` is untouched. All recovery paths above remain as the fallback. If the answer from the page arrives after WebKit's call, the call goes through as before.
+- Risk: the page is not told it is in the background and may keep drawing; watch battery and heat. If it misbehaves, remove the guard and keep the gap log.
+
 ### `NowPlayingCenter` (`App/NowPlayingCenter.swift`)
 
 The only code that touches `MPRemoteCommandCenter` and `MPNowPlayingInfoCenter`. `NativeAudioHandoff` and `WebFallbackRemoteControl` attach as `.native` / `.web` and publish a `NowPlayingEntry`; native outranks web for both commands and publishing. Previous / next go to `BrowserController`. Artwork is the video's 16:9 thumbnail. Before a skip or queue advance off screen, `BackgroundPlaybackKeeper.willSwitchVideo()` holds a background task, releases the native player, clears the web pause latch and calls `__onlyuBg.expectNextVideo()`.
@@ -449,6 +458,7 @@ Onlyu/
     BackgroundPlaybackKeeper.swift    Background task, resume retries, interruption handling (Phase 3)
   Web/
     WebViewContainer.swift            UIViewRepresentable bridge to SwiftUI
+    BackgroundPauseGuard.swift        Skips WebKit's pause on background entry (§7)
     BrowserController.swift           Owns WKWebView; navigation/UI/gesture/script-message delegates; hidden gesture
     WebViewConfigurationBuilder.swift WKWebViewConfiguration factory (see §3)
     ScriptLoader.swift                Loads Scripts/*.js → [WKUserScript] in fixed order

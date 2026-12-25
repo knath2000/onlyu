@@ -182,6 +182,9 @@ Target video: `document.querySelector("video.html5-main-video") || document.quer
    - After an inactive-only return with a playing video in fullscreen, one pause within 700 ms is undone.
    - `routeLost()` cancels a pending inactive-return resume, so audio doesn't restart on the speaker.
 
+9. **Skipping WebKit's background pause (v0.9.5, app build 55).** `canSkipBackgroundPause()` is asked right after `prepareDeparture()`. True only when the departure snapshot says the current video is playing inline or in the miniplayer; false in PiP, in fullscreen, after a user pause, after the video ended and during an audio handoff. `BackgroundPlaybackKeeper` then arms `BackgroundPauseGuard` (ARCHITECTURE.md §7).
+10. **Gap log (v0.9.5).** When the departure snapshot is playing, the media clock is compared with the wall clock over 3 s. It logs `audio gap N ms (pause at +X, playing at +Y, clock moved Z s)` or `no gap (clock moved Z s)` (with `, paused briefly` if a `pause` fired). Offsets are from `prepareDeparture()`; a negative one is a pause that arrived first; `-` means no event, so the silence was a stopped clock. Buffering counts as a gap too. Cancelled by returning to the app; not measured after a user pause, a video change or an audio handoff.
+
 ### 2.2 Native side (implemented in `App/BackgroundPlaybackKeeper.swift`)
 
 ```

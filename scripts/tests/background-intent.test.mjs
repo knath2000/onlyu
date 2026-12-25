@@ -25,15 +25,21 @@ function makePage() {
     },
     pause() { this.paused = true; setTimeout(() => fire('pause', { target: video }), 0); },
   };
+  let tickedAt = Date.now();
   const clock = setInterval(() => {
-    if (!video.paused && !video.frozen) video.currentTime += 0.025;
+    const now = Date.now();
+    if (!video.paused && !video.frozen) video.currentTime += (now - tickedAt) / 1000;
+    tickedAt = now;
   }, 25);
   clock.unref();
   class Document {
     addEventListener(type, fn) { (listeners[type] ||= []).push(fn); }
     querySelector() { return video; }
   }
+  const messages = [];
+  const logs = () => messages.filter((m) => m.type === 'log').map((m) => m.message);
   const win = {
+    webkit: { messageHandlers: { onlyu: { postMessage: (m) => messages.push(m) } } },
     Document, document: new Document(), URLSearchParams,
     location: { hostname: 'm.youtube.com', pathname: '/watch', search: '?v=VIDEO000001' },
     setTimeout, clearTimeout, setInterval, clearInterval,
@@ -61,7 +67,7 @@ function makePage() {
   };
   const systemPause = () => { video.paused = true; fire('pause', { target: video }); };
   win.__onlyuBg.testLocation = win.location;
-  return { window: win, bg: win.__onlyuBg, video, fire, tap, element, systemPause };
+  return { window: win, bg: win.__onlyuBg, video, fire, tap, element, systemPause, logs };
 }
 
 function fullscreenPage() {
@@ -460,6 +466,68 @@ const cases = {
     video.play();
     await sleep(20);
     assert.equal(video.paused, true);
+  },
+  // Which departures may skip WebKit's background pause (BackgroundPauseGuard).
+  async 'skip the background pause while playing inline'() {
+    const { bg } = makePage();
+    assert.equal(bg.canSkipBackgroundPause(), false, 'not before departure');
+    bg.prepareDeparture();
+    assert.equal(bg.canSkipBackgroundPause(), true);
+    bg.enterForeground();
+    assert.equal(bg.canSkipBackgroundPause(), false, 'not after return');
+  },
+  async 'keep the background pause when the user paused'() {
+    const { bg, tap, element, systemPause } = makePage();
+    tap(element({ label: 'Pause' }));
+    systemPause();
+    bg.prepareDeparture();
+    assert.equal(bg.canSkipBackgroundPause(), false);
+  },
+  async 'keep the background pause in PiP, fullscreen and native audio'() {
+    const pip = makePage();
+    pip.video.webkitPresentationMode = 'picture-in-picture';
+    pip.bg.prepareDeparture();
+    assert.equal(pip.bg.canSkipBackgroundPause(), false, 'PiP');
+    const full = fullscreenPage();
+    full.bg.prepareDeparture();
+    assert.equal(full.bg.canSkipBackgroundPause(), false, 'fullscreen');
+    const native = makePage();
+    native.window.__onlyuHandoff = { active: () => true, isPlaying: () => true };
+    native.bg.prepareDeparture();
+    assert.equal(native.bg.canSkipBackgroundPause(), false, 'native audio');
+  },
+  async 'no gap is logged when the clock keeps moving'() {
+    const { bg, logs } = makePage();
+    bg.prepareDeparture();
+    bg.leaveForeground();
+    await sleep(3300);
+    assert.ok(logs().some((m) => m.startsWith('no gap (clock moved')), logs().join('|'));
+  },
+  async 'a pause while leaving is logged as a gap'() {
+    const { bg, video, logs, systemPause } = makePage();
+    bg.prepareDeparture();
+    bg.leaveForeground();
+    await sleep(200);
+    video.frozen = true;
+    systemPause();
+    await sleep(600);
+    video.frozen = false;
+    await sleep(2500);
+    assert.ok(logs().some((m) => /^audio gap \d+ ms \(pause at \+\d+, playing at \+\d+, clock moved /.test(m)), logs().join('|'));
+  },
+  async 'a silent clock while not paused is logged as a gap'() {
+    const { bg, video, logs } = makePage();
+    bg.prepareDeparture();
+    video.frozen = true;
+    await sleep(3300);
+    assert.ok(logs().some((m) => m.startsWith('audio gap ') && m.includes('pause at -')), logs().join('|'));
+  },
+  async 'an early return logs no gap result'() {
+    const { bg, logs } = makePage();
+    bg.prepareDeparture();
+    bg.enterForeground();
+    await sleep(3300);
+    assert.ok(!logs().some((m) => m.startsWith('no gap') || m.startsWith('audio gap')));
   },
 };
 

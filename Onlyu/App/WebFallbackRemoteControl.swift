@@ -49,6 +49,8 @@ final class WebFallbackRemoteControl: RemotePlaybackHandling {
     private var commandGeneration = 0
     private var commandTask: Task<Void, Never>?
     private var remotePaused = false
+    /// The page has carried out a pause from the lock screen or a headphone disconnect.
+    var onPaused: (() -> Void)?
     private var lastPublishedPlaying = true
     private var lastVideoKey = ""
     private var pausedVideoKey = ""
@@ -321,7 +323,11 @@ final class WebFallbackRemoteControl: RemotePlaybackHandling {
                 let value = try await webView.evaluateJavaScript(script)
                 let handled = (value as? NSNumber)?.boolValue ?? (value as? Bool ?? false)
                 log("remote-control: \(label) JS attempt=\(attempt) handled=\(handled)")
-                if handled { await publishNowPlayingNow(); return }
+                if handled {
+                    if script == Self.pauseJS { onPaused?() }
+                    await publishNowPlayingNow()
+                    return
+                }
             } catch {
                 log("remote-control: \(label) JS failed: \(error.localizedDescription)", level: "warn")
             }

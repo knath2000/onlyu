@@ -25,10 +25,13 @@
 //   6. Picture check on return: iOS can leave the web video's picture stuck while its audio
 //      plays. enterForeground() checks that new frames keep arriving and, if not, tries one
 //      pause+play and then one seek to the current position.
+//   7. Gap measure: for 3 s from going inactive, logs how much audio was lost (media clock
+//      against wall clock). canSkipBackgroundPause() tells BackgroundPauseGuard whether
+//      WebKit's own background pause may be skipped.
 (function () {
   'use strict';
 
-  var VERSION = '0.9.4';
+  var VERSION = '0.9.5';
 
   function post(payload) {
     try {
@@ -163,6 +166,60 @@
   var PICTURE_STUCK_CLOCK_S = 0.8;          // clock advanced this far with no new frame = stuck
   var PICTURE_OK_CLOCK_S = 1;               // frames still coming after this much playback = moving
   var PICTURE_OK_FRAMES = 2;                // one frame can come from a seek on a frozen picture
+
+  // How much audio leaving the app cost. The media clock is compared with the wall clock,
+  // because `paused=false` can hide silence.
+  var gapWatch = null;
+  var GAP_WINDOW_MS = 3000;
+  var GAP_MIN_MS = 150;                     // less than this is timer and clock jitter
+
+  function cancelGapWatch() {
+    if (!gapWatch) { return; }
+    clearTimeout(gapWatch.timer);
+    gapWatch = null;
+  }
+
+  function startGapWatch(video) {
+    cancelGapWatch();
+    var now = Date.now();
+    // A pause can reach the page before the app says it is going inactive.
+    var early = video.paused && lastPauseAt && now - lastPauseAt <= SLOW_TRANSITION_TOLERANCE_MS;
+    var watch = {
+      video: video, key: videoKey(), at: now,
+      from: early ? lastPauseAt : now,
+      clock: Number(video.currentTime) || 0,
+      pauseAt: early ? lastPauseAt : 0,
+      playingAt: 0
+    };
+    watch.timer = setTimeout(function () { finishGapWatch(watch); }, GAP_WINDOW_MS);
+    gapWatch = watch;
+  }
+
+  function finishGapWatch(watch) {
+    if (watch !== gapWatch) { return; }
+    gapWatch = null;
+    var video = watch.video;
+    if (handoffActive() || explicitlyPaused() || currentVideo() !== video || videoKey() !== watch.key || video.ended) {
+      log('debug', 'audio gap not measured (audio moved, user pause or another video)');
+      return;
+    }
+    var moved = (Number(video.currentTime) || 0) - watch.clock;
+    var lost = Math.round(Date.now() - watch.from - moved * 1000 / (video.playbackRate || 1));
+    var clock = 'clock moved ' + moved.toFixed(2) + ' s';
+    if (lost < GAP_MIN_MS && !video.paused) { log('info', 'no gap (' + clock + (watch.pauseAt ? ', paused briefly' : '') + ')'); return; }
+    function offset(at) { return at ? (at >= watch.at ? '+' : '') + String(at - watch.at) : '-'; }
+    log('info', 'audio gap ' + String(Math.max(0, lost)) + ' ms (pause at ' + offset(watch.pauseAt) +
+      ', playing at ' + offset(watch.playingAt) + ', ' + clock + ')');
+  }
+
+  document.addEventListener('pause', function (event) {
+    if (gapWatch && event.target === gapWatch.video && !gapWatch.pauseAt) { gapWatch.pauseAt = Date.now(); }
+  }, true);
+  document.addEventListener('playing', function (event) {
+    if (gapWatch && event.target === gapWatch.video && gapWatch.pauseAt && !gapWatch.playingAt) {
+      gapWatch.playingAt = Date.now();
+    }
+  }, true);
 
   function isInPiP(video) {
     if (!video) { return false; }
@@ -622,6 +679,7 @@
     var now = Date.now();
     var wasCycle = inBackgroundCycle;
     var returnAudio = nativeAudioInCycle || handoffActive() ? 'native' : 'web';
+    cancelGapWatch();
     var transientVideo = !wasCycle ? currentVideo() : null;
     var resumeTransient = departureMatches(transientVideo) && departure.playing &&
       !explicitlyPaused() && transientVideo && transientVideo.paused && !transientVideo.ended &&
@@ -754,7 +812,20 @@
     var playing = !explicitlyPaused() && (isPlaying(video) ||
       (!!video && !video.ended && !isNativeFullscreen(video) && isTransitionPause(now)));
     departure = { video: video, key: videoKey(), playing: playing, at: now };
+    if (playing && video) { startGapWatch(video); } else { cancelGapWatch(); }
     return playing;
+  };
+
+  /**
+   * Asked by Swift right after prepareDeparture(): may WebKit's own background pause be
+   * skipped? Only for a video playing inline or in the miniplayer. PiP is exempt in WebKit
+   * already, and fullscreen still goes through the recovery paths.
+   */
+  bg.canSkipBackgroundPause = function () {
+    var video = currentVideo();
+    return !!(video && departureMatches(video) && departure.playing && !video.ended &&
+      !explicitlyPaused() && !handoffActive() && !isInPiP(video) && !isDroppingPiP() &&
+      !isNativeFullscreen(video));
   };
 
   function departureMatches(video) {

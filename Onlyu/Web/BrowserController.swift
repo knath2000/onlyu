@@ -383,7 +383,11 @@ final class BrowserController: NSObject {
             webViewProvider: { [weak self] in self?.activePlaybackWebView },
             diagnostics: diagnostics,
             nativeHandoff: nativeAudioHandoff,
-            nowPlaying: nowPlaying
+            nowPlaying: nowPlaying,
+            pauseGuard: BackgroundPauseGuard(
+                webViewProvider: { [weak self] in self?.activePlaybackWebView },
+                diagnostics: diagnostics
+            )
         )
         nativeVideoSpike = NativeVideoSpike(
             webViewProvider: { [weak self] in self?.watchWebView },

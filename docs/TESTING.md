@@ -541,3 +541,22 @@ Copy Diagnostics before closing the app. Expect `fullscreen play cleared the rec
 | 29.9 | Close the app completely and reopen, then open a video and shrink it | The corner is kept |
 
 Diagnostics logs `miniplayer moved to <corner>` after each drag.
+
+## 30. No audio pause when leaving the app (build 55, ✅ confirmed by the user 2026-12-24)
+
+`background.js` v0.9.5; `BackgroundPauseGuard` (ARCHITECTURE.md §7).
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 30.1 | Swipe home; switch apps by the switcher and by the bottom-edge swipe | No audible gap |
+| 30.2 | The same from the miniplayer | No audible gap |
+| 30.3 | Lock the screen for 2+ minutes | Audio continues |
+| 30.4 | Lock-screen pause, play, seek, next | All work; pause sticks |
+| 30.5 | Pause, then leave | Stays silent |
+| 30.6 | Return after 10 s and after 5 min | Picture moves, in sync |
+| 30.7 | Unplug headphones while away; take a call | Pauses; resumes after the call only |
+| 30.8 | Let the queue move to the next video while away | It plays |
+| 30.9 | Leave from fullscreen and from PiP | Same as before |
+| 30.10 | Listen in the background for a while | Battery use and heat are normal |
+
+Copy Diagnostics before closing the app. Expect `pause guard: installed`, then `armed` and `skipped WebKit's background pause` on each leave. The `audio gap` / `no gap` lines decide whether the audio session needs work: a gap that lines up with `audio interruption began` or `remote-control: installed` points there.
