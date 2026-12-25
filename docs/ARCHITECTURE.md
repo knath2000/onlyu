@@ -32,7 +32,7 @@ Onlyu is a **web-native wrapper**: YouTube's mobile website is the entire produc
 │     default Safari-like user agent (no applicationNameForUserAgent)            │
 │                                                                               │
 │ Injected (page world, all frames)                                              │
-│   documentStart: codec-guard.js → adblock.js → background.js → watch-audio-gate.js → native-audio.js → fullscreen.js │
+│   documentStart: page-idle.js → codec-guard.js → adblock.js → background.js → watch-audio-gate.js → native-audio.js → fullscreen.js │
 │   documentEnd:   ui-cleanup.js → queue-bridge.js → watch-lifecycle.js → miniplayer.js → watch-router.js → tab-bar.js │
 │                                                                               │
 │ Native services (added in later phases)                                        │
@@ -89,6 +89,7 @@ Scripts are plain `.js` files in `Onlyu/Scripts/`, copied into the bundle as res
 
 | Order | File | Injection time | Frames | Purpose |
 | --- | --- | --- | --- | --- |
+| 0 | `page-idle.js` | document start | top frame | Holds the repeating timers of other modules and rests them while this web view is covered (`window.__onlyuPage`) |
 | 1 | `codec-guard.js` | document start | all | Leave VP9/AV1 to WebKit; hide only software 10-bit VP9 when WebKit reports it and the native policy is inactive (YouTube hosts only) |
 | 2 | `adblock.js` | document start | all | Hook network/JSON, prune ad fields, dismissal helpers |
 | 3 | `background.js` | document start | all | Fake page visibility, swallow lifecycle events, expose `window.__onlyuBg.resume()` |
@@ -250,7 +251,8 @@ Small `@MainActor` controller owned by `BackgroundPlaybackKeeper`, created along
 - **Install** (after `leaveForeground` reports playing): `beginReceivingRemoteControlEvents()`, add `MPRemoteCommandCenter` targets for `play`/`pause`/`togglePlayPause`/`changePlaybackPosition`, upgrade `PlaybackAudioSession.activateExclusive()` (log `remote-control: installed (web fallback) exclusive=… session=…`), publish `MPNowPlayingInfoCenter` from the page (`now playing: published …`).
 - **Install is cancellable**: `install()` waits for the page's PiP state, so `uninstall()` always bumps the generation, even before the controller is active. A late install is dropped if it was superseded or the app is active again; taking the exclusive session on screen would pause WebKit.
 - **Headphones**: `BackgroundPlaybackKeeper` handles `.oldDeviceUnavailable` when the previous route was external. It pauses the native player, the web fallback, or the page (`__onlyuBg.routeLost`), whichever owns playback, and cancels a handoff still in progress.
-- **500 ms refresh tick**: remove only our stored tokens and re-add them (WKWebView can wipe targets), re-assert the exclusive session (`remote-control: exclusive session re-asserted …`), and query the page (`document.title`/`navigator.mediaSession.metadata` + `<video>` duration/currentTime/rate/playing) to refresh Now Playing elapsed/rate/state. While `NativeAudioHandoff.isHandoffActive` is true the tick skips session/Now Playing publication and every handler logs `… ignored (native handoff active)` / declines, so the two owners never fight.
+- **Refresh tick** (build 61): every 500 ms for 30 s after install and for 30 s after any remote command, play/pause or video change (seen by a tick, or `videoWillChange()`), audio interruption or route change other than a category change; otherwise every 2 s. Each change of pace logs `remote-control: refresh every … s`. A change made in the page while slow can take up to 2 s to show. `NativeAudioHandoff`'s own 500 ms loop is unchanged.
+- **What a tick does**: remove only our stored tokens and re-add them (WKWebView can wipe targets), re-assert the exclusive session (`remote-control: exclusive session re-asserted …`), and query the page (`document.title`/`navigator.mediaSession.metadata` + `<video>` duration/currentTime/rate/playing) to refresh Now Playing elapsed/rate/state. While `NativeAudioHandoff.isHandoffActive` is true the tick skips session/Now Playing publication and every handler logs `… ignored (native handoff active)` / declines, so the two owners never fight.
 - **Remote commands**: `NowPlayingCenter` routes them here; handlers log `remote-control: pause received (web fallback)` / `-> handled`, evaluate `__onlyuBg.remotePause()` / `remotePlay()` / `remoteToggle()` / `remoteSeek(t)`, then republish Now Playing immediately. `background.js` sets `userPausedInCycle`, stops the heal timer and pauses the video; the pause-net logs `pause after remote user pause -> respected`, `resume()` reports `skip:user-paused`, the stall watchdog leaves it alone, and `enterForeground` does not undo it (even inside the 3 s window / 500 ms return tolerance). `remotePlay()` clears the flag, plays, and restarts the watchdog.
 - **Uninstall** (`didBecomeActive`): remove our targets, clear Now Playing (`now playing: cleared (web fallback)`), log `remote-control: removed`; `PlaybackAudioSession.restoreForeground()` then restores the inactive mixable baseline.
 
@@ -480,7 +482,8 @@ Onlyu/
     Log.swift                         os_log categories and script→category mapping
     AppInfo.swift                     Marketing version + build string
   Scripts/
-    codec-guard.js  adblock.js  background.js  fullscreen.js  ui-cleanup.js  queue-bridge.js  miniplayer.js
+    page-idle.js  codec-guard.js  adblock.js  background.js  fullscreen.js  ui-cleanup.js  queue-bridge.js
+    miniplayer.js
   Resources/
     adblock-rules.json
   Assets.xcassets/
@@ -493,6 +496,17 @@ scripts/
 ```
 
 ## 10. Threading & lifecycle notes
+
+**Covered web views rest (build 60).** `BrowserController.updatePageIdle()` tells each page whether anyone can see it, from the `watchPresentation` `didSet`, `didFinish` and the end of prewarm (a new document always starts awake):
+
+| Screen | Home page | Video page |
+| --- | --- | --- |
+| Home, video closed or prewarmed | awake | idle |
+| Video full screen in the app | idle | awake |
+| Miniplayer | awake | awake |
+
+Only repeating timers rest; taps, media events, observers, ad-block dialogs and the preview-video guard stay live. The video page is woken before `navigate()` runs. While the app is away, player button and chevron placement is skipped and runs once when `enterForeground` finishes.
+
 
 - `BrowserController` and all WebKit delegate callbacks run on the main actor.
 - `ContentRuleStore.compileIfNeeded` may call back on a background queue; hop back to `@MainActor` before touching the web view configuration (the skeleton already does this).

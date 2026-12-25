@@ -68,6 +68,12 @@ xcrun devicectl device process launch --device 00008120-000A75340AC0201E com.kna
 
 Environment overrides: `ONLYU_DEVICE_ID`, `ONLYU_BUNDLE_ID`, `ONLYU_CONFIGURATION=Release`.
 
+For everyday use, install the optimized Release build. It turns Web Inspector off, so use the default Debug build when debugging:
+
+```bash
+ONLYU_CONFIGURATION=Release scripts/run-device.sh
+```
+
 Output: the built app is at `build/Build/Products/<Configuration>-iphoneos/Onlyu.app` (the `build/` directory at the project root is the derived-data path and is git-ignored).
 
 ## Free Personal Team: what to expect

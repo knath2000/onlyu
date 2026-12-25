@@ -116,6 +116,10 @@ Use a `MutationObserver` on `document.documentElement` (childList + subtree, thr
 
 ---
 
+### 1.7 v0.2.1 (build 59): one pass per object
+
+`pruneInPlace` walks each object's own keys once and looks each up in a table of ad keys, instead of testing every ad key on every object. Output and counts are unchanged, including the upsell and SSAI checks, the node cap and frozen objects (compared against the old walk in `adblock.test.mjs`). The iPhone gain has not been measured.
+
 ## 2. `background.js` — injected at document start, all frames
 
 Remote pause follow-up (2026-12-23): the web fallback keeps remote command targets installed for the background session. A remote pause latches user intent in the page, and late `playing` events cannot clear it. Explicit play or a different video clears the latch. The Swift controller rejects stale Now Playing snapshots across command generations and logs command receipt and JavaScript delivery. The native handoff watchdog also respects paused intent. The user confirmed Dynamic Island / Control Center pause works on the iPhone 14 Pro after installation.
@@ -420,6 +424,10 @@ Reduced main-thread work during playback while keeping the PiP button and spacin
 
 ---
 
+### 3.12 Unchanged top row is left alone (v0.3.6, build 59)
+
+`placeTopControls` returns early while the portal, its parent, its children, their inline styles and the player size are the same as after the last pass, the autoplay, CC and settings buttons are all in it, and no element has been added to or removed from the page. Text-only mutations (the time display) do not count. Forced scans, navigation and resize always do the full pass, and a press in the player marks the row changed. The changed mark is cleared only by a pass that rescans (at most every 2 s), so a re-rendered button is not forgotten. The hit test now runs only after a pass that found or moved a control, or through `__onlyuTopControls.hitTest()`, so a logged `hit test` line can date from when the row was hidden.
+
 ## 4. `ui-cleanup.js` — injected at document end, all frames
 
 Goal: remove web-only clutter that breaks the "native app" feel. None of this is playback-critical.
@@ -435,6 +443,8 @@ v0.6.0 (app v0.4.6) fix: the first implementation missed the home-feed scroll pr
 v0.6.1 (app v0.4.7) fix: the preview-container exclusion matched the watch-page `#movie_player` on mobile (device log 15:21:21), so the real video was paused/muted and marked as a preview. `isMainPlayerVideo` is now a pure whitelist of `#movie_player` and the Shorts player containers; excluded preview containers are documented only.
 
 v0.6.2 (app v0.7.0) performance pass: the "Open App" pill scan is scoped to the header (falling back to `document`), mutation sweeps are debounced to 750 ms with at most one header scan per second, the document-wide `<img>` `currentSrc` scan is throttled to every 5 s (still immediate on navigation/apply), and the observer only watches `<html dark>` attributes plus child-list changes (no longer waking on every `img src`/`srcset` rewrite in the feed).
+
+v0.6.3 (build 59): a mutation sweep searches only the newly added elements for preview videos and animated thumbnails. The whole page (videos, animated sources and every `<img>` `currentSrc`) is checked at most every 5 s, on navigation, and when more than 200 elements piled up. A capture-phase `load` listener freezes a reused `<img>` that turns animated.
 
 ### 4.1 Stylesheet
 
@@ -615,6 +625,12 @@ Harness: `miniplayer.test.mjs` §13–13e cover body tap via pointerup → expan
 stop/prevent, no overlay div, negative tests for autoplay/CC/gear portal children, Onlyu
 pause button and its glyph, YouTube play button (event untouched), open-menu guard, drag,
 outside-card tap, inactive tap, click fallback and touch fallback with click dedupe.
+
+### 6.0b Changes in v0.7.8 (build 59) — less repeated work
+
+- The chevron asks `fullscreen.js` to place the row only when it was just created, moved, or has not been placed.
+- With the card up, a mutation applies the card at once, then at most every 100 ms with a trailing run. A lost player still closes the card at once.
+- The browse-page `scroll` listener is gone; the browse position is recorded on navigation only.
 
 ### 6.0a Changes in v0.7.7 (build 54) — card drag guard
 
@@ -1062,3 +1078,13 @@ Run `bash scripts/test-scripts.sh` for the JavaScript harnesses. Check watch loa
 - `native-audio.js` v0.2.7-spike: when native audio reaches the end, `handoffReturn({ finish: true })` plays the web video's last 0.3 s, so the page's own `ended` drives the queue or YouTube autoplay. If it hasn't ended after 2.5 s, the script reports `ended` itself.
 - `watch-lifecycle.js` v0.2.0 and `watch-audio-gate.js`: `navigate`/`attach` take `audible`, which opens the gate at once for a video that starts without a loading cover.
 - `miniplayer.js` v0.7.6: closes with action `lost` when YouTube removes the player container, so native can restore the card during a queue advance.
+
+---
+
+## 10. `page-idle.js` — injected at document start, top frame only
+
+v0.1.0 (build 60). `window.__onlyuPage.every(fn, ms)` registers a repeating timer. `setIdle(true)` clears them all; `setIdle(false)` runs each once at once and restarts it. A timer registered while idle waits for waking. Native decides when (ARCHITECTURE.md §10), and each change logs `page-idle: idle (N timers)` or `awake (N timers)`.
+
+Registered: `native-audio.js` sync tick (250 ms), `miniplayer.js` sweep (700 ms), `queue-bridge.js` sweep (1 s), `fullscreen.js` sweep and arm (2 s), `tab-bar.js` reconcile (500 ms). Each falls back to `setInterval` when the helper is missing, as in subframes.
+
+**Away from the app** (`__onlyuBg.isLeaving()`): `fullscreen.js` v0.3.7 skips PiP-button and top-row placement and `miniplayer.js` v0.7.9 skips chevron work. `background.js` v0.9.8 runs both once at the end of `enterForeground`. PiP permission, fullscreen reconciliation, the card, queue tracking and audio sync keep running.

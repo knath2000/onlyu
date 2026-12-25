@@ -606,3 +606,48 @@ Copy Diagnostics after 32.2, before closing the app. Expect `PiP pause N ms afte
 The user reported that build 58 seemed to work. Which rows of §32 and §33 were run is not recorded and no Diagnostics log was reviewed.
 
 Copy Diagnostics before closing the app. Expect `pause guard: armed`, `skipped WebKit's background pause`, `web video keeps playing`, and `no gap leaving` / `no gap returning`; no `handoff yield` or `handoffReturn`. A gap next to `remote-control: installed` or `audio session restored` points to the audio session. Watch battery and heat.
+
+## 34. Less repeated script work (build 59, ✅ passed on the phone 2026-12-25)
+
+`adblock.js` v0.2.1, `fullscreen.js` v0.3.6, `miniplayer.js` v0.7.8, `ui-cleanup.js` v0.6.3. Nothing should look or behave differently.
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 34.1 | Home: scroll far, pull to refresh, three-dot menu, switch tabs | As before; no ads; no thumbnail animates |
+| 34.2 | Open a video (first one after launch, then another) | Both start with sound; full top row |
+| 34.3 | Tap each top-row button on the first tap: chevron, autoplay, CC, settings, PiP | Each responds; the video's overlay does not appear instead |
+| 34.4 | Rotate, open and close the settings menu, fullscreen and back, PiP and back | The top row stays complete and in place |
+| 34.5 | Let the queue advance, or tap a related video, then use the top row | Buttons present and working |
+| 34.6 | Miniplayer: drag, pause, scroll Home, switch tabs, expand, close; open another video | Card stays visible and in place; next video plays with sound |
+
+## 35. Covered pages rest (build 60, ✅ passed on the phone 2026-12-25)
+
+`page-idle.js` v0.1.0 (USERSCRIPTS.md §10). Nothing should look or behave differently.
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 35.1 | Watch full screen, then switch to Home / Subscriptions from the tab bar | Card appears; the tab bar shows the right tab; scrolling and the three-dot menu work |
+| 35.2 | Close a video, then open another; repeat a few times, including the first open after launch | Plays with sound; full top row on the first tap |
+| 35.3 | Edge-swipe back from a video, wait a minute, open a video | As 35.2 |
+| 35.4 | Miniplayer: drag, pause, expand, close; open another video | Plays with sound |
+| 35.5 | Let the queue advance with the app open, locked, and from the miniplayer | Next video plays; buttons present after unlocking |
+| 35.6 | Lock and unlock inline, from full screen and in PiP | No break; top row and chevron present after returning |
+| 35.7 | Pull Control Center or Notification Center over a playing video and close it | Buttons still work |
+| 35.8 | Lock-screen next, previous, pause and seek | All work |
+
+Diagnostics shows `page-idle: idle` / `awake` as screens change, and `no gap leaving` / `no gap returning` still appear.
+
+## 36. Lock-screen refresh slows when nothing happens (build 61, ✅ passed on the phone 2026-12-25)
+
+`WebFallbackRemoteControl` (ARCHITECTURE.md, `WebFallbackRemoteControl`). If lock-screen controls, artwork or progress misbehave, revert this build alone.
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 36.1 | Play, lock, leave it 20+ minutes | Audio, title, artwork and progress stay right |
+| 36.2 | Then pause, play, seek, next, previous from the lock screen | Each works on the first press; the display updates at once |
+| 36.3 | Leave it paused for several minutes, then press Play | Resumes |
+| 36.4 | Let the queue or autoplay advance while locked | Next video plays; title and artwork follow within about 2 s |
+| 36.5 | After several quiet minutes, disconnect headphones | Pauses and stays paused |
+| 36.6 | Take a phone call, then end it | Playback and controls come back |
+
+Copy Diagnostics before closing the app. Expect `remote-control: refresh every 2 s` after 30 quiet seconds and `every 0.5 s` after a command or interruption. A line that never appears, or `0.5 s` repeating with nothing happening, means the slowdown is not working.

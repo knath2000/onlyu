@@ -295,7 +295,11 @@ Known limits: the 500 ms loops that reclaim the audio session also run during ca
 - [ ] Diagnostics sheet: app/build, script versions installed, content-rule compile status + rule count, prune/dismiss counters, SSAI seen, current URL, video present, last log lines, "Reload page", "Copy diagnostics"
 - [ ] `os_log` category per subsystem (`web`, `bridge`, `ads`, `bg`, `pip`, `queue`) so Console.app / `devicectl` logs are usable without a debugger
 - [ ] Selector/key cleanup pass using Web Inspector on the device; remove dead selectors; keep tables at the top of each script
-- [ ] Performance pass: launch time, scroll smoothness, memory after 20 minutes of playback, battery drain in background audio
+- [ ] Performance pass: launch time, scroll smoothness, memory after 20 minutes of playback, battery drain in background audio. One stage per build, each confirmed on the phone before the next:
+  - [ ] Stage 0: baseline on build 58 (Web Inspector timelines for both web views; battery over 20 minutes inline and locked; `candidate posted` count over about 10 videos)
+  - [x] Stage 1 (build 59): same result, less work in `adblock.js`, `fullscreen.js`, `miniplayer.js`, `ui-cleanup.js` (TESTING.md §34). Passed on the phone 2026-12-25
+  - [x] Stage 2 (build 60): `page-idle.js` rests timers in the covered web view; skip button placement in the background (TESTING.md §35). Passed on the phone 2026-12-25
+  - [x] Stage 3 (build 61): lock-screen loop slows to 2 s after 30 s without activity (TESTING.md §36). Passed on the phone 2026-12-25
 - [ ] Rotation, Dynamic Island/notch layout, and status-bar/background colour checks
 - [ ] Watch-page "Sponsored" row: add `inFeedAdLayoutRenderer` / `adSlotAndLayoutMetadata` to `adblock.js`'s `FEED_AD_RENDERER_KEYS` (documented in USERSCRIPTS §1.3) and verify it disappears from the related list on a video with promoted rows
 - [ ] Write the 7-day re-sign reminder/workflow (see `SETUP.md`) and do one full re-sign cycle to prove it

@@ -64,6 +64,10 @@ Still to build: Phase 6 (hardening, diagnostics, polish). The native video playe
 
 Plan a stage, add logging where the cause is unknown, build with harness cases, install, and have the user check on the phone before the next stage. Bump the script version and build number so diagnostics show what is running.
 
+## Skipping repeated work
+
+- A "nothing changed" flag must only be cleared by the pass that would have noticed the change. The top row rescans at most every 2 s, so a quicker pass leaves the flag set.
+
 ## Known limits and open checks
 
 - Fullscreen and PiP are outside the pause guard: locking there still switches players or resumes after a pause, so a short dip is possible.
