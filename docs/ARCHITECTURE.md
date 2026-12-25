@@ -372,9 +372,9 @@ page should scroll like a document.
   body:not(.page-shorts)` scope. Details and version history: USERSCRIPTS §6 (v0.7.3–v0.7.5);
   manual rows: TESTING §8.9b.
 
-### Miniplayer (v0.9.4: chevron only)
+### Miniplayer (chevron to enter, drag to move)
 
-There is **no native gesture**. The swipe path (`MiniplayerGestureCoordinator`,
+There is **no native gesture to enter the card**. The swipe path (`MiniplayerGestureCoordinator`,
 `MiniplayerSwipeRecognizer.swift`) was removed in v0.9.2; the only user-facing entry point is
 the chevron button injected at the top-left of the player by `miniplayer.js`
 (`[data-onlyu-miniplayer-chevron]`). The card, its fades and its behaviour are documented in
@@ -382,6 +382,15 @@ USERSCRIPTS §6. The chevron sits in the player's top control row (any overlappi
 control is shifted right with `translate`); it z-tops YouTube's overlays and the PiP button,
 swallows `pointerdown`/`touchstart`/`mousedown`/`click` in capture so a tap is never read as a
 video tap, and is hidden while the card is active.
+
+**Moving the card (build 54).** A one-finger pan on the watch web view, enabled only in
+`.miniplayer`, drags the card; on release it springs to the corner its projected centre falls in
+(`BrowserController.miniplayerCorner`, saved in `UserDefaults`, default bottom-right). Bottom
+corners sit just above the tab bar; top corners leave 48 pt for YouTube's header. Only the native
+frame moves, so nothing navigates or reloads. The watch scroll view's pan waits for this one to
+fail, and it runs alongside no other gesture except the three-finger diagnostics tap. Because the
+card moves with the finger, native calls `window.__onlyuMini.setDragging` so the page does not
+read the release as a tap. A root size change (rotation) cancels a drag.
 
 **Rule: Onlyu's own controls are invisible to every other script's layout passes.** Both
 `fullscreen.js` (`layoutPipButton` / `shiftControlLeft`, and CC detection) and

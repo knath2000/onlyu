@@ -523,3 +523,21 @@ In Diagnostics, a tap hide logs `playback controls hidden (video-tap)` and the t
 | 28.6 | Leave fullscreen after each | No endless spinner |
 
 Copy Diagnostics before closing the app. Expect `fullscreen play cleared the recorded pause`, and no `unexpected playing while user-paused` after pressing Play. If Play still fails without that second line, there is another cause and the log is the next lead.
+
+## 29. Drag the miniplayer to any corner (build 54)
+
+`BrowserController` card drag; `miniplayer.js` v0.7.7 (USERSCRIPTS.md §6.0a).
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 29.1 | While playing, drag and flick the card to all four corners | It springs into each; audio and picture continue |
+| 29.2 | Flick very quickly, several times | The card never expands |
+| 29.3 | Start a drag on Pause, then on Close | Neither is pressed |
+| 29.4 | Tap, Pause/Play and Close in every corner | All work as before |
+| 29.5 | Move the card to each top corner | It clears YouTube's header |
+| 29.6 | Scroll the feed outside the card; scroll in fullscreen; edge-back | All work as before |
+| 29.7 | Expand and collapse, let the next queued video start, switch tabs | The corner is kept |
+| 29.8 | Rotate, including in the middle of a drag | The card sits in the chosen corner |
+| 29.9 | Close the app completely and reopen, then open a video and shrink it | The corner is kept |
+
+Diagnostics logs `miniplayer moved to <corner>` after each drag.

@@ -598,6 +598,19 @@ stop/prevent, no overlay div, negative tests for autoplay/CC/gear portal childre
 pause button and its glyph, YouTube play button (event untouched), open-menu guard, drag,
 outside-card tap, inactive tap, click fallback and touch fallback with click dedupe.
 
+### 6.0a Changes in v0.7.7 (build 54) — card drag guard
+
+The native shell drags the card between corners (ARCHITECTURE.md, Miniplayer). The card moves
+with the finger, so the page may see almost no movement and take a quick flick for a tap; native
+cancellation may not reach WebKit's own touch handling either.
+
+- `window.__onlyuMini.setDragging(true)` drops the press in progress. While dragging, and for
+  400 ms after `setDragging(false)`, `handleCardTap` does nothing and the window-capture click
+  listener swallows clicks, including Pause and Close.
+- `exit()` clears the state, and a 10 s timeout covers a missed `false`.
+- Harness: `miniplayer.test.mjs` §23. WebKit's touch handling can only be checked on the phone
+  (TESTING.md §29).
+
 ### 6.0 Changes in v0.6.0 (build 32) — Stage 2 dual-webview miniplayer ✅ confirmed on device
 
 **Confirmed on device (build 32, 2026-12-20):** the user reported the full flow works perfectly — home stays intact behind the video, chevron shrinks the watch web view into the card, tapping the card expands the same player in place, close/back returns to home unchanged. Observed log path: `browse tap → openWatch <id>`, `open <id> (browse-tap)`, `card active`, `miniplayer card frame WxH`, `card closed (expand)`, `expanded watch view (miniplayer-expand)`.

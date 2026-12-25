@@ -197,7 +197,26 @@ final class BrowserController: NSObject {
     private(set) var watchWebView: WKWebView?
 
     enum WatchPresentation { case hidden, fullscreen, miniplayer }
-    private(set) var watchPresentation: WatchPresentation = .hidden
+    private(set) var watchPresentation: WatchPresentation = .hidden {
+        didSet {
+            guard watchPresentation != oldValue else { return }
+            if watchPresentation != .miniplayer { endCardDrag() }
+            cardPan?.isEnabled = watchPresentation == .miniplayer
+        }
+    }
+
+    /// The corner the miniplayer card rests in, kept across app restarts.
+    enum MiniplayerCorner: String { case topLeft, topRight, bottomLeft, bottomRight }
+    private static let miniplayerCornerKey = "onlyu.miniplayerCorner"
+    private(set) var miniplayerCorner = UserDefaults.standard.string(forKey: BrowserController.miniplayerCornerKey)
+        .flatMap(MiniplayerCorner.init(rawValue:)) ?? .bottomRight {
+        didSet { UserDefaults.standard.set(miniplayerCorner.rawValue, forKey: Self.miniplayerCornerKey) }
+    }
+    /// Drags the card between corners; enabled only in `.miniplayer`.
+    private var cardPan: UIPanGestureRecognizer?
+    private var isDraggingCard = false
+    private var cardDragStartFrame = CGRect.zero
+    private var cardDragRootSize = CGSize.zero
     private var currentWatchVideoId: String?
     /// Bumped to drop an earlier "shrink for this tab" wait.
     private var cardRequestSerial = 0
@@ -574,6 +593,84 @@ final class BrowserController: NSObject {
         edge.cancelsTouchesInView = false
         edge.delegate = self
         wv.addGestureRecognizer(edge)
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleCardPan(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = true
+        pan.delegate = self
+        pan.isEnabled = watchPresentation == .miniplayer
+        wv.addGestureRecognizer(pan)
+        // The page must not scroll under a card drag.
+        wv.scrollView.panGestureRecognizer.require(toFail: pan)
+        cardPan = pan
+    }
+
+    @objc private func handleCardPan(_ recognizer: UIPanGestureRecognizer) {
+        guard let wv = watchWebView, watchPresentation == .miniplayer else { return }
+        switch recognizer.state {
+        case .began:
+            // Grabbed mid-animation: start from what is on screen.
+            let frame = wv.layer.presentation()?.frame ?? wv.frame
+            wv.layer.removeAllAnimations()
+            wv.frame = frame
+            wv.layer.cornerRadius = Self.miniplayerCornerRadius
+            cardDragStartFrame = frame
+            cardDragRootSize = rootView.bounds.size
+            isDraggingCard = true
+            setPageDragging(true)
+        case .changed:
+            guard isDraggingCard else { return }
+            let translation = recognizer.translation(in: rootView)
+            let bounds = rootView.bounds
+            var frame = cardDragStartFrame.offsetBy(dx: translation.x, dy: translation.y)
+            frame.origin.x = min(max(frame.origin.x, bounds.minX), bounds.maxX - frame.width)
+            frame.origin.y = min(max(frame.origin.y, bounds.minY), bounds.maxY - frame.height)
+            wv.frame = frame
+        case .ended:
+            guard isDraggingCard else { return }
+            // Where a flick would carry the centre, as with scroll deceleration.
+            let velocity = recognizer.velocity(in: rootView)
+            let carry: CGFloat = 0.099
+            let x = wv.frame.midX + velocity.x * carry
+            let y = wv.frame.midY + velocity.y * carry
+            if y < rootView.bounds.midY {
+                miniplayerCorner = x < rootView.bounds.midX ? .topLeft : .topRight
+            } else {
+                miniplayerCorner = x < rootView.bounds.midX ? .bottomLeft : .bottomRight
+            }
+            endCardDrag()
+            springCardToCorner(wv)
+            diagnostics.appendLog(script: "watch", level: "info", message: "miniplayer moved to \(miniplayerCorner.rawValue)")
+        case .cancelled, .failed:
+            guard isDraggingCard else { return }
+            endCardDrag()
+            springCardToCorner(wv)
+        default:
+            break
+        }
+    }
+
+    private func endCardDrag() {
+        guard isDraggingCard else { return }
+        isDraggingCard = false
+        setPageDragging(false)
+    }
+
+    /// The card moves with the finger, so the page needs telling that this is not a tap.
+    private func setPageDragging(_ dragging: Bool) {
+        watchWebView?.evaluateJavaScript("(function(){try{var m=window.__onlyuMini;if(m&&m.setDragging)m.setDragging(\(dragging));}catch(e){}})()", completionHandler: nil)
+    }
+
+    private func springCardToCorner(_ wv: WKWebView) {
+        let target = miniplayerCardFrame()
+        UIView.animate(
+            withDuration: 0.35,
+            delay: 0,
+            usingSpringWithDamping: 0.82,
+            initialSpringVelocity: 0,
+            options: [.allowUserInteraction, .beginFromCurrentState],
+            animations: { wv.frame = target }
+        )
     }
 
     @objc private func handleWatchEdgePan(_ recognizer: UIScreenEdgePanGestureRecognizer) {
@@ -1241,17 +1338,26 @@ final class BrowserController: NSObject {
     /// Rounded 16:9 card corners matching the YouTube app miniplayer.
     static let miniplayerCornerRadius: CGFloat = 18
 
-    /// Frame of the miniplayer card in root-view coordinates (bottom-right, just above the
-    /// native tab bar — the root view itself already sits above the bar).
+    /// Room for YouTube's header above a card in a top corner.
+    private static let miniplayerHeaderClearance: CGFloat = 48
+
+    /// Frame of the miniplayer card in root-view coordinates, in the chosen corner: just above
+    /// the native tab bar (the root view itself already sits above the bar) or below the header.
     func miniplayerCardFrame() -> CGRect {
         let bounds = rootView.bounds
         let insets = rootView.safeAreaInsets
         let landscape = bounds.width > bounds.height
         let width = landscape ? min(bounds.width * 0.34, 280) : min(bounds.width * 0.58, 300)
         let height = width * 9 / 16
+        let left = max(12, insets.left)
         let right = max(12, insets.right)
+        let top = 12 + max(0, insets.top) + Self.miniplayerHeaderClearance
         let bottom = 12 + max(0, insets.bottom)
-        return CGRect(x: bounds.width - right - width, y: bounds.height - bottom - height, width: width, height: height)
+        let isLeft = miniplayerCorner == .topLeft || miniplayerCorner == .bottomLeft
+        let isTop = miniplayerCorner == .topLeft || miniplayerCorner == .topRight
+        return CGRect(x: isLeft ? left : bounds.width - right - width,
+                      y: isTop ? top : bounds.height - bottom - height,
+                      width: width, height: height)
     }
 
     /// Miniplayer activated (chevron in the watch web view): shrink the watch web view to the
@@ -1395,6 +1501,13 @@ final class BrowserController: NSObject {
             wv.frame = rootView.bounds
             wv.layer.cornerRadius = 0
         case .miniplayer:
+            // A drag owns the frame, unless the root size changed (rotation).
+            if isDraggingCard {
+                guard cardDragRootSize != rootView.bounds.size else { break }
+                endCardDrag()
+                cardPan?.isEnabled = false
+                cardPan?.isEnabled = true
+            }
             wv.frame = miniplayerCardFrame()
             wv.layer.cornerRadius = Self.miniplayerCornerRadius
         case .hidden:
@@ -1918,9 +2031,13 @@ extension BrowserController {
 
 extension BrowserController: UIGestureRecognizerDelegate {
     /// The hidden three-finger double tap and the watch edge-back gesture must not block
-    /// YouTube's own taps and scroll gestures.
+    /// YouTube's own taps and scroll gestures. A card drag runs alone, apart from that tap.
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        true
+        if let cardPan, gestureRecognizer === cardPan || otherGestureRecognizer === cardPan {
+            let other = gestureRecognizer === cardPan ? otherGestureRecognizer : gestureRecognizer
+            return (other as? UITapGestureRecognizer)?.numberOfTouchesRequired == 3
+        }
+        return true
     }
 }

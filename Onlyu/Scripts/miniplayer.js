@@ -151,10 +151,15 @@
 //     overlays, so a press on any of them is a control tap and never reaches the video.
 //   - Chevron activation: click (normal), plus touchend when WebKit withholds the
 //     synthetic click after a swallowed press. A drag past 16 px is not a tap.
+// v0.7.7:
+//   - The native shell lets the card be dragged between corners. The card moves with the
+//     finger, so the page sees little movement and could read a flick as a tap: native calls
+//     setDragging(true/false), and taps and clicks are ignored during a drag and for 400 ms
+//     after it (a 10 s timeout covers a missed "ended").
 (function () {
   'use strict';
 
-  var VERSION = '0.7.6';
+  var VERSION = '0.7.7';
   var SCRIPT = 'miniplayer';
 
   function post(payload) {
@@ -1114,8 +1119,37 @@
     return w > 0 && h > 0 && x >= -2 && x <= w + 2 && y >= -2 && y <= h + 2;
   }
 
+  // Native card drag. The end is followed by a short grace for late touch events.
+  var CARD_DRAG_GRACE_MS = 400;
+  var CARD_DRAG_TIMEOUT_MS = 10000;
+  var cardDragging = false;
+  var cardDragGraceUntil = 0;
+  var cardDragTimer = null;
+
+  function clearCardDrag() {
+    if (cardDragTimer) { clearTimeout(cardDragTimer); cardDragTimer = null; }
+    cardDragging = false;
+    cardDragGraceUntil = 0;
+  }
+
+  function setDragging(on) {
+    var wasDragging = cardDragging;
+    clearCardDrag();
+    if (on) {
+      cardTap = null;
+      cardDragging = true;
+      cardDragTimer = setTimeout(clearCardDrag, CARD_DRAG_TIMEOUT_MS);
+    } else if (wasDragging) {
+      cardDragGraceUntil = Date.now() + CARD_DRAG_GRACE_MS;
+    }
+  }
+
+  function isCardDragBlocked() {
+    return cardDragging || Date.now() < cardDragGraceUntil;
+  }
+
   function handleCardTap(event, x, y, how) {
-    if (!state.active) { return false; }
+    if (!state.active || isCardDragBlocked()) { return false; }
     var target = event && (event.target || event.srcElement);
     var now = Date.now();
     if (isCardControl(target) || hasOpenCardMenu()) {
@@ -1187,6 +1221,12 @@
   // Mouse/accessibility/synthetic-click path when no pointer/touch sequence preceded it.
   function onCardClick(event) {
     if (!state.active) { return; }
+    if (isCardDragBlocked()) {
+      // Window capture runs first, so this also stops the card's Pause and Close.
+      try { event.stopPropagation(); } catch (e) {}
+      try { event.preventDefault(); } catch (e) {}
+      return;
+    }
     if (Date.now() - lastCardTapGestureAt < CARD_TAP_CLICK_GRACE_MS) { return; }
     lastCardTapGestureAt = Date.now();
     handleCardTap(event, event.clientX, event.clientY, 'click');
@@ -1687,6 +1727,7 @@
     state.active = false;
     state.expanding = false;
     cardTap = null;
+    clearCardDrag();
     state.returnTo = null;
     clearCardPendingReload();
     state.enterTimer = null;
@@ -2035,6 +2076,7 @@
     exit: exit,
     expand: expand,
     isActive: isActive,
+    setDragging: setDragging,
     // Diagnostics helpers.
     state: function () {
       return {

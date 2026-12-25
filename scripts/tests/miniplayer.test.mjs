@@ -315,7 +315,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
 {
   const page = makePage({ scrollY: 480 });
   const mini = page.run();
-  assert.equal(mini.version, '0.7.6');
+  assert.equal(mini.version, '0.7.7');
   assert.equal(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'miniplayer'), true);
 
   const committed = mini.enter();
@@ -963,6 +963,55 @@ function recordAnchors(page) {
   assert.equal(page.messages.some((m) => m.type === 'miniplayer' && m.state === 'active'), true);
   assert.deepEqual(links, [], 'no navigation from chevron');
   assert.equal(page.historyBackLog.length, 0);
+}
+
+// --- 23. A native card drag never counts as a tap or a control press -------------------
+function dragPage() {
+  const page = makePage({ manualLong: true });
+  let now = 1000000;
+  page.win.Date = class extends Date { static now() { return now; } };
+  const mini = page.run();
+  mini.enter();
+  const click = (target) => {
+    const event = { type: 'click', target, clientX: 100, clientY: 150, stopped: false,
+      stopPropagation() { this.stopped = true; }, preventDefault() {} };
+    page.fireWindow('click', event);
+    return event;
+  };
+  return { page, mini, click, advance: (ms) => { now += ms; } };
+}
+
+{
+  const { page, mini, click, advance } = dragPage();
+  const wrap = find(page.document.documentElement, (el) => String(el.className || '').split(/\s+/).includes('onlyu-miniplayer-controls'));
+  const pause = find(wrap, (el) => String(el.className).includes('onlyu-mini-pause'));
+  const close = find(wrap, (el) => String(el.className).includes('onlyu-mini-close'));
+
+  mini.setDragging(true);
+  fireTap(page, page.video); // released with no apparent movement
+  assert.equal(mini.isActive(), true, 'release during a drag does not expand');
+  assert.equal(click(pause).stopped, true, 'pause click swallowed during a drag');
+  assert.equal(click(close).stopped, true, 'close click swallowed during a drag');
+
+  mini.setDragging(false);
+  advance(100);
+  fireTap(page, page.video);
+  assert.equal(mini.isActive(), true, 'late release inside the grace period does not expand');
+  assert.equal(click(close).stopped, true, 'late click swallowed');
+
+  advance(1000);
+  assert.equal(click(close).stopped, false, 'control clicks pass after the grace period');
+  fireTap(page, page.video);
+  assert.equal(mini.isActive(), false, 'tap expands after the grace period');
+}
+
+{
+  const { page, mini, advance } = dragPage();
+  mini.setDragging(true); // "ended" never arrives
+  advance(11000);
+  page.flushLongTimers();
+  fireTap(page, page.video);
+  assert.equal(mini.isActive(), false, 'tap expands after the safety timeout');
 }
 
 console.log('miniplayer.js harness: all checks passed');
