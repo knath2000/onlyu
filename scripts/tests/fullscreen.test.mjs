@@ -69,6 +69,7 @@ class FakeNode {
   closest(selector) {
     const parts = selector.split(',').map((x) => x.trim()).filter(Boolean);
     const matchAtom = (node, atom) => {
+      if (atom.startsWith('#')) return node.id === atom.slice(1);
       if (atom.startsWith('.')) return classHas(node, atom.slice(1));
       if (atom.includes('.') && !atom.startsWith('.')) {
         // tag.cls
@@ -447,7 +448,7 @@ const logs = () => messages.filter((m) => m.type === 'log').map((m) => m.message
 
 // --- install -------------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.3.2'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.3.3'),
   'scriptInstalled posted'
 );
 
@@ -960,6 +961,105 @@ assert.equal(hiddenCC.getAttribute('data-onlyu-top-kind'), null, 'hidden duplica
   assertRowComplete('late buttons');
   await wait(800);
   assert.equal(shown(), 'hidden', 'late buttons: the row then hides');
+}
+
+// --- Each tap on the video toggles the controls (§26) ------------------------------------
+{
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const root = document.documentElement;
+  const state = () => root.getAttribute('data-onlyu-playback-controls');
+  const expect = (value, label) => {
+    assert.equal(state(), value, label);
+    assert.equal(portalNode().getAttribute('data-onlyu-top-shown'), value === 'shown' ? '1' : '0', label + ' (top row)');
+  };
+  const at = { clientX: 100, clientY: 150 };
+  const touchAt = { touches: [{ clientX: 100, clientY: 150 }] };
+  const send = (type, target, extra = at) => fire(docListeners, type, target, extra);
+  const tap = (target) => { send('pointerdown', target); send('pointerup', target); };
+  // The order iOS sends for one tap. The late mouse events may land on another element.
+  const iosTap = (target, late = target) => {
+    send('pointerdown', target);
+    send('touchstart', target, touchAt);
+    send('pointerup', target);
+    send('touchend', target, {});
+    send('mousedown', late);
+    send('mouseup', late);
+    send('click', late);
+  };
+  const child = (parent, className, tag = 'div') => {
+    const node = new FakeNode(tag);
+    node.className = className;
+    node.parentNode = parent;
+    parent.children.push(node);
+    return node;
+  };
+  mainVideo.paused = false;
+  autohideMenu.visible = false;
+
+  window.__onlyuTopControls.hide();
+  tap(mainVideo); expect('shown', 'first tap shows');
+  tap(mainVideo); expect('hidden', 'second tap hides');
+  tap(mainVideo); expect('shown', 'third tap shows');
+  assert.ok(logs().some((m) => /playback controls hidden \(video-tap\)/.test(m)), 'tap hide is logged apart from auto-hide');
+
+  await wait(750);
+  window.__onlyuTopControls.hide();
+  iosTap(mainVideo); expect('shown', 'iOS sequence from hidden toggles once');
+  await wait(750);
+  window.__onlyuTopControls.show();
+  iosTap(backgroundNode, mainVideo); expect('hidden', 'iOS sequence from shown toggles once, late events on the video');
+  await wait(750);
+  window.__onlyuTopControls.show();
+  iosTap(mainVideo, playButton); expect('hidden', 'late mouse events on a control do not bring the row back');
+
+  await wait(750);
+  window.__onlyuTopControls.hide();
+  iosTap(mainVideo);
+  await wait(200);
+  iosTap(mainVideo); expect('hidden', 'two taps 200 ms apart toggle twice');
+
+  const content = curContent();
+  const middle = child(content, 'player-controls-middle');
+  const strip = child(content, 'player-controls-bottom');
+  for (const [label, node] of [['middle gap', middle], ['bottom strip', strip], ['overlay', overlayNode]]) {
+    window.__onlyuTopControls.show();
+    tap(node); expect('hidden', label + ' tap hides');
+    tap(node); expect('shown', label + ' tap shows');
+  }
+
+  const scrubber = child(strip, 'bar', 'yt-progress-bar');
+  const slider = child(strip, 'slider');
+  slider.attrs.role = 'slider';
+  for (const [label, node] of [['play button', playButton], ['scrubber', scrubber], ['slider', slider], ['CC', ccButton], ['settings', settingsButton]]) {
+    window.__onlyuTopControls.show();
+    tap(node); expect('shown', label + ' does not hide');
+  }
+
+  window.__onlyuTopControls.show();
+  send('pointerdown', mainVideo);
+  send('pointermove', mainVideo, { clientX: 130, clientY: 170 });
+  send('pointerup', mainVideo, { clientX: 130, clientY: 170 });
+  expect('shown', 'swipe while shown does not hide at release');
+  send('pointerdown', mainVideo);
+  await wait(850);
+  send('pointerup', mainVideo);
+  expect('shown', 'long press while shown does not hide at release');
+
+  await wait(750);
+  window.__onlyuTopControls.hide();
+  send('click', mainVideo);
+  expect('shown', 'a click with no press shows');
+
+  mainVideo.paused = true;
+  fire(docListeners, 'pause', mainVideo);
+  tap(mainVideo); expect('hidden', 'paused: tap hides');
+  await wait(1350);
+  expect('hidden', 'paused: stays hidden');
+  tap(mainVideo); expect('shown', 'paused: tap shows');
+  tap(mainVideo);
+  fire(docListeners, 'pause', mainVideo);
+  expect('shown', 'a new pause shows');
+  mainVideo.paused = false;
 }
 
 // End the PiP left from above, then run the fullscreen -> PiP decisions. Last in the file

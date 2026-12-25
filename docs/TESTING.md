@@ -123,8 +123,8 @@ Use a normal long-form video (not a Short, not made-for-kids). The build 27 top-
 
 | # | Step | Expected |
 | --- | --- | --- |
-| 8.0 | With a video playing (embedded player, not the Safari fullscreen player), leave it untouched | Pause / play / skip / scrub and the top row (chevron, autoplay, CC, settings, PiP) are hidden; a short tap anywhere on the video brings both groups up together and both disappear again after about a second; tapping again while they are up restarts the delay; a swipe that starts on the video scrolls without flashing the controls |
-| 8.0b | Pause the video, then wait without touching it; resume playback | While paused both groups stay visible (no auto-hide); pressing play resumes playback and both groups hide about a second later |
+| 8.0 | With a video playing (embedded player, not the Safari fullscreen player), leave it untouched | Pause / play / skip / scrub and the top row (chevron, autoplay, CC, settings, PiP) are hidden; a short tap anywhere on the video brings both groups up together and both disappear again after about a second; tapping again while they are up hides both at once; a swipe that starts on the video scrolls without toggling the controls |
+| 8.0b | Pause the video, wait, tap twice; resume playback | Pausing brings both groups up and they stay until tapped; a tap hides them and another shows them, the video staying paused; after pressing play both hide about a second later |
 | 8.0c | Tap the top row, then tap CC, settings gear, autoplay toggle and the PiP button while playing | Each runs its own action (captions toggle, quality menu, autoplay toggle, PiP) with the top row still up; an open settings menu keeps both groups visible until it is dismissed, then they auto-hide; a press-hold on the scrubber keeps them up until release |
 | 8.1 | While the controls are shown, look at the top row of the player | The chevron (round, translucent) sits at the top-left; autoplay, CC, settings and the PiP button are visible next to it, none covered or shifted (`PiP spacing: shifted control … chevron` must not appear); Diagnostics `hit test (placed)` shows `hit=self` for each |
 | 8.2 | Open a video from the home feed | The video opens full-screen in the **watch web view** over the home feed; diagnostics logs `browse tap → openWatch <id>` (queue-bridge), `open <id> (browse-tap)`, and the watch web view loads `/watch?v=<id>`; the home page is not navigated or reloaded |
@@ -479,3 +479,20 @@ In Diagnostics, each `home refresh started` line has a matching `home refresh en
 The user reported that build 50 works great on the phone; no Diagnostics log was reviewed, and which rows were run is not recorded.
 
 The feed reloads fully, so it may go blank briefly and the topic chip resets to "All". A bottom-tab tap in the first moments of a reload may be ignored.
+
+## 26. Tap shows or hides the controls (build 51, ✅ confirmed by the user 2026-12-24)
+
+`fullscreen.js` v0.3.3 (USERSCRIPTS.md §3.9). The iOS event order can only be checked on the phone.
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 26.1 | Tap slowly, then quickly, about 10 times | Every tap switches; no flicker or bounce back |
+| 26.2 | Tap between play and skip, and beside the time | Hides |
+| 26.3 | Tap while paused | Hides and shows; video stays paused |
+| 26.4 | Tap the centre while hidden | Shows; video does not pause |
+| 26.5 | Play, skip, CC, cog, PiP, chevron, scrubber | All work; controls stay up |
+| 26.6 | Double-tap left / right | Any YouTube seek still works |
+| 26.7 | Swipe down from the video; scroll the page | No toggle |
+| 26.8 | Leave it alone while playing | Hides after about 1.2 s |
+
+In Diagnostics, a tap hide logs `playback controls hidden (video-tap)` and the timer logs `auto-hidden`.

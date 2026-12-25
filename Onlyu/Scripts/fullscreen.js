@@ -81,7 +81,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3.2';
+  var VERSION = '0.3.3';
 
   function post(payload) {
     try {
@@ -1310,8 +1310,8 @@
     return false;
   }
 
-  // True when the press target is the video surface itself (not a control, not a YouTube
-  // overlay chrome element). A tap there keeps YouTube's default: scrub bar / play / skip.
+  // True when the press target is the video surface itself (not a button, scrubber or menu).
+  // Empty space and plain wrappers inside YouTube's overlay count as video surface.
   function isVideoSurface(target) {
     if (!target) { return false; }
     try {
@@ -1319,9 +1319,10 @@
       if (t.tagName && t.tagName.toUpperCase() === 'VIDEO') { return true; }
       if (t.closest) {
         if (t.closest('button, a, [role="button"], .ytp-chrome-top, .ytp-chrome-bottom, .ytp-chrome-controls, player-top-controls, [class*="player-top-controls"], .player-controls-top, .ytp-overlay, [data-onlyu-pip-button="1"], [data-onlyu-miniplayer-chevron="1"], .onlyu-miniplayer-controls, [data-onlyu-top-controls="1"]')) { return false; }
+        if (t.closest('yt-progress-bar, [role="slider"], input, label') || t.closest(AUTOHIDE_MENU_SELECTOR)) { return false; }
         // YouTube's own full-width player-tap surface inside the overlay is "video", not "control".
         if (t.closest('.player-controls-background, .player-controls-background-container')) { return true; }
-        return !!t.closest('#movie_player .html5-video-container, #movie_player video, ytm-player video, video.html5-main-video');
+        return !!t.closest('#movie_player .html5-video-container, #movie_player video, ytm-player video, video.html5-main-video, #player-control-overlay');
       }
     } catch (e) {}
     return false;
@@ -1380,17 +1381,19 @@
   //     content layer that hosts the portal;
   //   the top-controls portal (chevron / autoplay / CC / settings / PiP) — hidden by its own
   //     data-onlyu-top-shown attribute.
-  // Playing videos hide both by default. A tap anywhere on the playing video shows both and
-  // re-arms a short timer. Paused / ended keeps both up. Pressing any control, dragging the
+  // Playing videos hide both by default. A tap on the video toggles both; showing them
+  // re-arms a short timer. Pausing brings both up, and they stay until tapped. Pressing any control, dragging the
   // scrubber or leaving a menu open blocks the hide until the interaction ends.
   var PLAYBACK_CONTROLS_ATTR = 'data-onlyu-playback-controls';
   var AUTOHIDE_DELAY_MS = 1200;
   var AUTOHIDE_RETRY_MS = 250;
   var AUTOHIDE_TAP_SLOP = 12;
   var AUTOHIDE_TAP_MAX_MS = 800;
+  // iOS sends delayed mouse and click events after a tap's pointer/touch events.
+  var AUTOHIDE_EMULATED_MOUSE_MS = 700;
   var AUTOHIDE_MENU_SELECTOR = '.ytp-popup, .ytp-settings-menu, .ytSpecBottomSheetLayoutContentWrapper, ytm-menu-popup-renderer, tp-yt-paper-dialog, tp-yt-paper-menu, [role="menu"], ytm-menu, ytm-sheet, .player-controls-menu';
   var playbackCtl = {
-    hidden: false, timer: null, pressing: false, press: null, lastLogAt: 0, lastLogMessage: ''
+    hidden: false, timer: null, pressing: false, press: null, lastTouchReleaseAt: 0, lastLogAt: 0, lastLogMessage: ''
   };
 
   function isMiniplayerActive() {
@@ -1442,7 +1445,8 @@
     }
     topCtl.shown = !next;
     if (changed) {
-      logPlaybackControls('playback controls ' + (next ? 'auto-hidden' : 'shown') + ' (' + (reason || 'state') + ')');
+      var word = next ? (reason === 'video-tap' ? 'hidden' : 'auto-hidden') : 'shown';
+      logPlaybackControls('playback controls ' + word + ' (' + (reason || 'state') + ')');
     }
   }
 
@@ -1957,14 +1961,22 @@
     return null;
   }
 
+  function followsTouchRelease() {
+    return Date.now() - playbackCtl.lastTouchReleaseAt < AUTOHIDE_EMULATED_MOUSE_MS;
+  }
+
   function onPlaybackPress(event) {
+    // One press per tap: touch and mouse events repeat the pointerdown.
+    var type = (event && event.type) || '';
+    if (type !== 'pointerdown' && playbackCtl.pressing) { return; }
+    if (type === 'mousedown' && followsTouchRelease()) { return; }
     var target = event && (event.target || event.srcElement);
     if (!isInPlayer(target)) { return; }
     playbackCtl.pressing = true;
     var videoTap = isVideoSurface(target);
     var point = pressPoint(event);
     playbackCtl.press = {
-      videoTap: videoTap, moved: false, at: Date.now(), x: point ? point.x : 0, y: point ? point.y : 0
+      videoTap: videoTap, wasHidden: playbackCtl.hidden, moved: false, at: Date.now(), x: point ? point.x : 0, y: point ? point.y : 0
     };
     // A control press shows the group immediately (control handlers still receive the press:
     // nothing is prevented here) and holds the timer. A video/background press waits for
@@ -1984,15 +1996,21 @@
   }
 
   function onPlaybackRelease(event) {
+    var type = (event && event.type) || '';
+    if (/^(pointer|touch)/.test(type)) { playbackCtl.lastTouchReleaseAt = Date.now(); }
     var press = playbackCtl.press;
     if (!playbackCtl.pressing) { return; }
     playbackCtl.press = null;
     playbackCtl.pressing = false;
-    var type = (event && event.type) || '';
     var cancelled = /cancel$/.test(type);
     if (press && press.videoTap && !press.moved && !cancelled && Date.now() - press.at <= AUTOHIDE_TAP_MAX_MS) {
-      showPlaybackControls('video-tap');
-      armPlaybackHide('video-tap');
+      if (press.wasHidden || isMiniplayerActive()) {
+        showPlaybackControls('video-tap');
+        armPlaybackHide('video-tap');
+      } else {
+        cancelPlaybackHide();
+        applyPlaybackControlsHidden(true, 'video-tap');
+      }
       return;
     }
     armPlaybackHide('interaction-ended');
@@ -2002,8 +2020,9 @@
     var target = event && (event.target || event.srcElement);
     if (!isInPlayer(target)) { return; }
     // Keyboard / synthetic clicks do not always produce a pointerdown. A click on the video
-    // shows both groups; a click on a control keeps them up and re-arms the timer.
-    if (isVideoSurface(target)) { showPlaybackControls('video-click'); }
+    // shows both groups; a click on a control keeps them up and re-arms the timer. The click
+    // that follows a tap is skipped, so it cannot undo the tap's hide.
+    if (isVideoSurface(target) && !followsTouchRelease()) { showPlaybackControls('video-click'); }
     armPlaybackHide('click');
   }
 

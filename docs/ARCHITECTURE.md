@@ -256,8 +256,10 @@ context as YouTube's `div.player-controls-background` tap surface, painted above
 real YouTube buttons are moved into the portal with capture-phase press isolators; Onlyu's
 PiP and chevron are portal children. Since `fullscreen.js` v0.2.7 a single auto-hide state on
 `<html>` (`data-onlyu-playback-controls`) owns both the portal and YouTube's playback chrome:
-playing hides both, a tap anywhere on the video shows both, and both hide together after
-~1.2 s. Paused / ended keeps both visible. Native fullscreen (`video.webkitEnterFullscreen()`)
+playing hides both after ~1.2 s, and since v0.3.3 each tap on the video or on empty overlay
+space (including the wrappers around the buttons) toggles both at once. Buttons, the scrubber
+and menus never hide them. Only one toggle happens per tap: the mouse and click events iOS
+sends after the touch are ignored. Pausing or ending brings both up until tapped. Native fullscreen (`video.webkitEnterFullscreen()`)
 is untouched. Details: USERSCRIPTS §3.9.
 
 ### YouTube mobile watch player: what we learned
