@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.0';
+  var VERSION = '0.3.0';
   var SCRIPT = 'native-player';
   var BUTTON_ATTR = 'data-onlyu-native-button';
   var LAYER_SELECTOR = '[data-onlyu-top-controls="1"]';
@@ -398,14 +398,85 @@
     return { id: id, title: title };
   }
 
+  var LIKE_SELECTOR = 'like-button-view-model button';
+  var DISLIKE_SELECTOR = 'dislike-button-view-model button';
+  var COMMENTS_SELECTOR = 'yt-video-metadata-carousel-view-model[role="button"], [aria-label="Comments"]';
+  var MORE_SELECTOR = 'yt-compactify-video-action-bar-view-model yt-overflow-menu-button-view-model button';
+  // Rows of the overflow menu.
+  var MENU_ROW_SELECTOR = 'yt-list-item-view-model button, ytm-menu-item button';
+
   function likeState() {
     function pressed(selector) {
       var button = document.querySelector(selector);
       return !!button && button.getAttribute('aria-pressed') === 'true';
     }
-    if (pressed('like-button-view-model button')) { return 'like'; }
-    if (pressed('dislike-button-view-model button')) { return 'dislike'; }
+    if (pressed(LIKE_SELECTOR)) { return 'like'; }
+    if (pressed(DISLIKE_SELECTOR)) { return 'dislike'; }
     return 'none';
+  }
+
+  function compact(number) {
+    function short(value, suffix) {
+      return (value < 10 ? Math.floor(value * 10) / 10 : Math.floor(value)) + suffix;
+    }
+    if (number >= 1e9) { return short(number / 1e9, 'B'); }
+    if (number >= 1e6) { return short(number / 1e6, 'M'); }
+    if (number >= 1e3) { return short(number / 1e3, 'K'); }
+    return String(number);
+  }
+
+  // The counts YouTube's own buttons show; empty when it shows none.
+  function counts() {
+    var like = document.querySelector(LIKE_SELECTOR);
+    var label = (like && like.getAttribute('aria-label')) || '';
+    var number = label.match(/\d[\d,]*/);
+    var comments = document.querySelector(COMMENTS_SELECTOR);
+    var text = String((comments && comments.textContent) || '').match(/^\s*Comments\s*([\d.,]+[KMB]?)/);
+    return {
+      likes: number ? compact(Number(number[0].replace(/,/g, ''))) : '',
+      comments: text ? text[1] : ''
+    };
+  }
+
+  function currentLike(videoId) {
+    return videoIdNow() === videoId ? likeState() : null;
+  }
+
+  // Presses the page's own button, so it is the signed-in account that likes. Returns the state
+  // before the press; native asks again until the page shows the change.
+  function rate(videoId, kind) {
+    if (videoIdNow() !== videoId) { return null; }
+    var button = document.querySelector(kind === 'dislike' ? DISLIKE_SELECTOR : LIKE_SELECTOR);
+    if (!button) { return null; }
+    var before = likeState();
+    button.click();
+    return before;
+  }
+
+  // "Save" is a row of the overflow menu, which takes a moment to open.
+  function pressSave(videoId, attempts) {
+    if (videoIdNow() !== videoId) { return; }
+    var rows = document.querySelectorAll(MENU_ROW_SELECTOR);
+    for (var i = 0; i < rows.length; i++) {
+      if (/^\s*save\b(?!.*watch later)/i.test(String(rows[i].textContent || ''))) {
+        rows[i].click();
+        return;
+      }
+    }
+    if (attempts > 1) { setTimeout(function () { pressSave(videoId, attempts - 1); }, 200); }
+    else { log('warn', 'no Save row in the menu'); }
+  }
+
+  // Opens the page's own comments, save or overflow panel. False if its button isn't there.
+  function openPanel(videoId, kind) {
+    if (videoIdNow() !== videoId) { return false; }
+    var button = document.querySelector(kind === 'comments' ? COMMENTS_SELECTOR : MORE_SELECTOR);
+    if (!button) { return false; }
+    // The panels open below the player, which has to be on screen.
+    try { window.scrollTo(0, 0); } catch (e) {}
+    button.click();
+    if (kind === 'save') { pressSave(videoId, 12); }
+    return true;
   }
 
   // JSON for native, or null if the page is not on this video.
@@ -423,7 +494,8 @@
         chapters: next ? chaptersOf(next) : [],
         storyboard: storyboardOf(data),
         upNext: next ? upNextOf(next, videoId) : null,
-        likeState: likeState()
+        likeState: likeState(),
+        counts: counts()
       });
     } catch (e) {
       log('warn', 'details threw (' + e + ')');
@@ -434,6 +506,9 @@
   window.__onlyuNativePlayer = {
     version: VERSION,
     details: details,
+    currentLike: currentLike,
+    rate: rate,
+    openPanel: openPanel,
     setState: setState,
     handover: handover,
     restore: restore,

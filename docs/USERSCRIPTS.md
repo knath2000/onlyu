@@ -1114,3 +1114,10 @@ rows,count,interval,url}, upNext:{id,title}, likeState}` from `getWatchNextRespo
 `getPlayerResponse()` (or the page's first `ytInitialData` / `ytInitialPlayerResponse`), or null when
 the page is not on that video. `url` holds `$M` for the sheet number. Data about another video is
 ignored. See ARCHITECTURE.md, "Optional native player".
+
+v0.3.0 adds, for full screen's action row (each only for the open video): `details().counts` (the
+like and comment counts as the page's buttons show them), `rate(id, 'like'|'dislike')` (presses the
+page's button and returns the state before it), `currentLike(id)` and
+`openPanel(id, 'comments'|'save'|'more')`. These depend on `like-button-view-model`,
+`dislike-button-view-model`, `yt-video-metadata-carousel-view-model` and the action bar's
+`yt-overflow-menu-button-view-model`.

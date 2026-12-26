@@ -37,6 +37,9 @@ final class BrowserModel: ObservableObject {
         browser.onQueueNext = { [weak self] in
             self?.queueCoordinator.next() ?? false
         }
+        browser.onQueuePeek = { [weak self] in
+            self?.queue.nextPreview
+        }
         browser.onQueuePrevious = { [weak self] position in
             self?.queueCoordinator.previous(position: position) ?? false
         }

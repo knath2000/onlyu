@@ -22,8 +22,9 @@ struct NativePlayerOverlay: View {
                 centre
                 VStack(spacing: 0) {
                     topRow
+                    if model.isFullscreen { titleBlock }
                     Spacer(minLength: 0)
-                    bottomRow
+                    if !model.isFullscreen { bottomRow.padding(.bottom, 20) }
                 }
                 .padding(edges)
             }
@@ -31,10 +32,18 @@ struct NativePlayerOverlay: View {
             VStack(spacing: 4) {
                 Spacer(minLength: 0)
                 if model.scrubTime != nil { previewBubble }
+                // In full screen the rows around the scrubber keep their place while it is
+                // dragged, so it doesn't move under the finger.
+                if model.isFullscreen, shown {
+                    bottomRow.opacity(model.scrubTime == nil ? 1 : 0)
+                }
                 if !model.isFullscreen || model.controlsVisible {
                     NativeScrubber(model: model, controls: controls)
                         .frame(height: 22)
                         .padding(.horizontal, model.isFullscreen ? 8 : 0)
+                }
+                if model.isFullscreen, shown {
+                    actionRow.opacity(model.scrubTime == nil ? 1 : 0)
                 }
             }
             .padding(edges)
@@ -115,7 +124,71 @@ struct NativePlayerOverlay: View {
         }
         .padding(.leading, 10)
         .padding(.trailing, 6)
-        .padding(.bottom, 20)
+    }
+
+    // MARK: Full screen
+
+    private var titleBlock: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(model.title).font(.system(size: 16, weight: .semibold)).lineLimit(2)
+            Text(model.channel).font(.system(size: 13)).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .allowsHitTesting(false)
+    }
+
+    private var actionRow: some View {
+        HStack(spacing: 4) {
+            action(model.likeState == "like" ? "hand.thumbsup.fill" : "hand.thumbsup", model.counts.likes,
+                   model.likeState == "like" ? "Remove like" : "Like") { controls?.rate(true) }
+            action(model.likeState == "dislike" ? "hand.thumbsdown.fill" : "hand.thumbsdown", "",
+                   model.likeState == "dislike" ? "Remove dislike" : "Dislike") { controls?.rate(false) }
+            action("text.bubble", model.counts.comments, "Comments") { controls?.openPanel(.comments) }
+            action("bookmark", "", "Save") { controls?.openPanel(.save) }
+            action("ellipsis", "", "More") { controls?.openPanel(.more) }
+            Spacer(minLength: 0)
+            nextThumbnail
+        }
+        .padding(.horizontal, 8)
+        .padding(.bottom, 4)
+    }
+
+    private func action(_ symbol: String, _ count: String, _ label: String,
+                        action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol).font(.system(size: 19, weight: .medium))
+                if !count.isEmpty { Text(count).font(.system(size: 12, weight: .medium)).fixedSize() }
+            }
+            .padding(.horizontal, 8)
+            .frame(minWidth: 40, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    /// What "next" plays: the queue's video, otherwise the page's suggestion.
+    @ViewBuilder private var nextThumbnail: some View {
+        if let id = model.queuedNext ?? model.upNext?.id {
+            Button { controls?.nextVideo() } label: {
+                AsyncImage(url: id.isEmpty ? nil : URL(string: "https://i.ytimg.com/vi/\(id)/mqdefault.jpg")) { image in
+                    image.resizable().aspectRatio(contentMode: .fill)
+                } placeholder: {
+                    Image(systemName: "list.and.film").frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .frame(width: 64, height: 36)
+                .background(.white.opacity(0.15))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.white.opacity(0.6), lineWidth: 1))
+                .frame(height: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Play next video")
+        }
     }
 
     private var timeText: String {
@@ -281,6 +354,8 @@ private struct PlayerGestures: UIViewRepresentable {
         let swipe = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.swiped))
         swipe.delegate = coordinator
         view.addGestureRecognizer(swipe)
+        view.isMultipleTouchEnabled = true
+        view.addGestureRecognizer(UIPinchGestureRecognizer(target: coordinator, action: #selector(Coordinator.pinched)))
         return view
     }
 
@@ -329,6 +404,13 @@ private struct PlayerGestures: UIViewRepresentable {
             case .ended, .cancelled, .failed: controls?.holdFast(false)
             default: break
             }
+        }
+
+        /// Spreading fills a landscape screen with the picture; pinching fits it again.
+        @objc func pinched(_ gesture: UIPinchGestureRecognizer) {
+            guard !model.isLocked, gesture.state == .changed else { return }
+            if gesture.scale > 1.1 { controls?.setZoomed(true) }
+            if gesture.scale < 0.9 { controls?.setZoomed(false) }
         }
 
         /// Up enters full screen, down leaves it. Anything else scrolls the page.

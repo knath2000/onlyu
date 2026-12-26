@@ -3,7 +3,7 @@ import UIKit
 /// The full screen view. The player's own view moves in here, so playback doesn't restart.
 /// Upright by default; turning the phone gives landscape.
 final class NativeFullscreenController: UIViewController {
-    var onLayout: ((UIEdgeInsets) -> Void)?
+    var onLayout: ((UIEdgeInsets, _ landscape: Bool) -> Void)?
 
     init() {
         super.init(nibName: nil, bundle: nil)
@@ -27,6 +27,6 @@ final class NativeFullscreenController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         for child in view.subviews { child.frame = view.bounds }
-        onLayout?(view.safeAreaInsets)
+        onLayout?(view.safeAreaInsets, view.bounds.width > view.bounds.height)
     }
 }

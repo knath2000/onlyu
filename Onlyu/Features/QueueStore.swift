@@ -332,6 +332,13 @@ final class QueueStore: ObservableObject {
         return repeatEnabled || index + 1 < items.count
     }
 
+    /// The video `advance()` would move to: "" when it is only picked then (shuffle, or a new
+    /// round), nil after the last one.
+    var nextPreview: String? {
+        guard hasNext, let index = currentIndex else { return nil }
+        return !shuffleEnabled && index + 1 < items.count ? items[index + 1].videoId : ""
+    }
+
     /// Moves to the next item and returns it, or nil after the last one. Shuffle picks among
     /// the items that haven't played; repeat starts another round once they all have.
     func advance() -> QueueItem? {

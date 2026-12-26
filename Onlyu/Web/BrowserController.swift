@@ -366,6 +366,8 @@ final class BrowserController: NSObject {
     /// Set by `BrowserModel`: lock screen next / previous for the queue. False means the
     /// queue has nothing to move to.
     var onQueueNext: (() -> Bool)?
+    /// Set by `BrowserModel`: what `onQueueNext` would play, for full screen's thumbnail.
+    var onQueuePeek: (() -> String?)?
     var onQueuePrevious: ((Double) -> Bool)?
     private var nativeVideoSpike: NativeVideoSpike!
     private var nativePlayer: NativePlayer!
@@ -411,6 +413,7 @@ final class BrowserController: NSObject {
         nativePlayer.onMinimise = { [weak self] in self?.enterMiniplayer() }
         nativePlayer.onNext = { [weak self] in self?.remoteNext() }
         nativePlayer.onPrevious = { [weak self] position in self?.remotePrevious(position: position) }
+        nativePlayer.queuedNext = { [weak self] in self?.onQueuePeek?() }
         nativePlayer.onRestoreFromPiP = { [weak self] in self?.expandWatch(source: "pip-restore") }
         backgroundKeeper.isNativeVideoActive = { [weak self] in self?.nativePlayer.isActive == true }
         nativeVideoSpike = NativeVideoSpike(

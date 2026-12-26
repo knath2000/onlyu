@@ -47,6 +47,8 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
   let top = 0;
   const pressed = new Set();
   const responses = {};
+  const nodes = {};
+  const rows = [];
 
   const document = {
     head,
@@ -70,12 +72,14 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
       if (selector === '[data-onlyu-native-button="1"]') {
         return layer.children.find((c) => c.getAttribute('data-onlyu-native-button') === '1') || null;
       }
-      if (/button-view-model button$/.test(selector)) {
+      if (nodes[selector]) return nodes[selector];
+      if (/^(like|dislike)-button-view-model button$/.test(selector)) {
         return pressed.has(selector.split('-')[0]) ? { getAttribute: () => 'true' } : null;
       }
-      if (/video/.test(selector)) return video;
+      if (/(^|\s)video(\b(?!-)|$)/.test(selector)) return video;
       return null;
     },
+    querySelectorAll: () => rows,
     addEventListener() {},
   };
   const window = {
@@ -93,19 +97,21 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
     scrollY: 0,
     ytcfg: { get: (key) => ({ HL: 'en', GL: 'US' })[key] },
     addEventListener() {},
+    scrollTo: () => calls.push(['top']),
   };
   window.window = window;
   window.top = window;
   const context = {
     window, document, location: window.location,
     setInterval: (fn) => { timers.push(fn); return timers.length; },
+    setTimeout: (fn) => { fn(); return 0; }, Number,
     clearInterval: (id) => { timers[id - 1] = null; },
     Date, Math, JSON, String, Object, Infinity, isFinite,
   };
   vm.runInNewContext(code, context, { filename: 'native-player.js' });
   return {
     api: window.__onlyuNativePlayer,
-    window, messages, calls, layer, video, data, rect, classes, pressed, responses,
+    window, messages, calls, layer, video, data, rect, classes, pressed, responses, nodes, rows,
     placed: () => top,
     button: () => document.querySelector('[data-onlyu-native-button="1"]'),
     tick: () => timers.filter(Boolean).forEach((fn) => fn()),
@@ -238,6 +244,43 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
   assert.equal(JSON.parse(page.api.details('abcdefghijk')).chapters.length, 2);
 
   assert.equal(page.api.details('another-id'), null, 'the page is not on that video');
+}
+
+// --- like, counts and the page's own panels ----------------------------------------
+{
+  const page = makePage();
+  const node = (name, label = '', text = '') => ({
+    textContent: text,
+    getAttribute: (key) => (key === 'aria-label' ? label : key === 'aria-pressed' ? String(page.pressed.has(name)) : null),
+    click: () => page.calls.push(['click', name]),
+  });
+  const like = 'like-button-view-model button';
+  const comments = 'yt-video-metadata-carousel-view-model[role="button"], [aria-label="Comments"]';
+  const more = 'yt-compactify-video-action-bar-view-model yt-overflow-menu-button-view-model button';
+
+  assert.equal(page.api.rate('abcdefghijk', 'like'), null, 'no button, nothing pressed');
+  assert.equal(page.api.openPanel('abcdefghijk', 'comments'), false);
+  page.nodes[like] = node('like', 'like this video along with 576,094 other people');
+  page.nodes[comments] = node('comments', 'Comments', 'Comments9.8KFirst!');
+  page.nodes[more] = node('more');
+
+  assert.equal(page.api.rate('another-id', 'like'), null, 'another video is left alone');
+  assert.equal(page.api.rate('abcdefghijk', 'like'), 'none');
+  assert.deepEqual(page.calls, [['click', 'like']]);
+  page.pressed.add('like');
+  assert.equal(page.api.currentLike('abcdefghijk'), 'like');
+  assert.equal(page.api.currentLike('another-id'), null);
+  assert.deepEqual(JSON.parse(page.api.details('abcdefghijk')).counts, { likes: '576K', comments: '9.8K' });
+
+  page.calls.length = 0;
+  assert.equal(page.api.openPanel('abcdefghijk', 'comments'), true);
+  assert.deepEqual(page.calls, [['top'], ['click', 'comments']]);
+
+  page.calls.length = 0;
+  page.rows.push({ textContent: 'Save to Watch later', click: () => page.calls.push(['click', 'later']) },
+    { textContent: 'Save', click: () => page.calls.push(['click', 'save']) });
+  assert.equal(page.api.openPanel('abcdefghijk', 'save'), true);
+  assert.deepEqual(page.calls, [['top'], ['click', 'more'], ['click', 'save']]);
 }
 
 console.log('native-player.js harness: all checks passed');

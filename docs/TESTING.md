@@ -756,3 +756,24 @@ double tap, hold and preview thumbnails were not tried there.
 
 **Phone result (build 66, 2026-12-25):** reported as looking great. Which rows were run was not
 reported and no Diagnostics log was reviewed, so 40.a–40.h are still open.
+
+## 41. Native full screen: title, actions and zoom (build 67)
+
+Stage 2 of the native-player plan (PLAN.md). Start the native player, then swipe up.
+
+**Seen in the iOS 27.3 simulator:** the upright layout with title, counts and next thumbnail;
+Comments and More leaving full screen and opening the page's panel; the landscape layout; a pinch
+filling the screen; upright again afterwards. Like, dislike and Save were **not** pressed, since
+they change the signed-in account.
+
+| # | Check | Pass |
+| --- | --- | --- |
+| 41.a | Like, then unlike; dislike | Icon fills and clears; the page and the YouTube app agree |
+| 41.b | Comments, More | Full screen closes and the panel opens; video keeps playing |
+| 41.c | Save | The page saves the video or shows its playlist choices; check where it went |
+| 41.d | Next thumbnail, with and without a queue | Shows and plays what comes next |
+| 41.e | Turn the phone; spread and pinch; turn back | Fills and fits; upright is never cropped |
+| 41.f | Chevron, collapse button, swipe down | Each leaves full screen without restarting |
+
+**Phone result (build 67, 2026-12-25):** reported as "everything looks good". Which rows were run was
+not reported and no Diagnostics log was reviewed, so 41.a–41.f are still open.

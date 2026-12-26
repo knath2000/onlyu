@@ -544,6 +544,12 @@ Only repeating timers rest; taps, media events, observers, ad-block dialogs and 
 - **While active:** `BackgroundPlaybackKeeper` skips the pause guard, audio handoff, web resume,
   web lock screen controls, interruption and route handling; `NativePlayer` handles the last two.
   `nativeAudio` messages are ignored. The audio session is exclusive, and restored on exit.
+- **Full screen (build 67):** title and channel on top; under the scrubber like, dislike, comments,
+  save, more and the next video (the queue's if there is one, else the page's suggestion). Like and
+  dislike press the page's own buttons and the icon changes only once the page shows it; if it never
+  does, full screen is left so the page's prompt can be seen. Comments, save and more leave full
+  screen and open the page's panel (Save is a row of its overflow menu). In landscape a pinch fills
+  the screen or fits the picture again.
 - **Picture in Picture:** starts by button, or by itself on leaving the app; returning to the app ends it.
 - **Lock:** the player is detached from its layer except in Picture in Picture or AirPlay. If native mode ends
   off screen, `takeOverFromNative()` gives the page its background cycle and lock screen controls.

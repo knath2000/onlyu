@@ -44,6 +44,13 @@ struct VideoDetails: Decodable, Equatable {
     var storyboard: VideoStoryboard?
     var upNext: VideoSuggestion?
     var likeState: String?
+    var counts: VideoCounts?
+}
+
+/// As YouTube's own buttons show them; empty when they show none.
+struct VideoCounts: Decodable, Equatable {
+    var likes: String
+    var comments: String
 }
 
 struct VideoQuality: Equatable {
@@ -78,7 +85,14 @@ protocol NativePlayerControls: AnyObject {
     func setLoop(_ loop: Bool)
     func setLocked(_ locked: Bool)
     func useWebPlayer()
+    /// Full screen's action row.
+    func rate(_ like: Bool)
+    func openPanel(_ panel: NativePlayerPanel)
+    func setZoomed(_ zoomed: Bool)
 }
+
+/// The page's own panels, opened below the inline player.
+enum NativePlayerPanel: String { case comments, save, more }
 
 enum NativePlayerSheet { case settings, captions, chapters }
 
@@ -102,6 +116,15 @@ final class NativePlayerModel {
     var isPiP = false
     var pipPossible = false
     var insets = UIEdgeInsets.zero
+    var isLandscape = false
+    /// Landscape only: the picture fills the screen, cropped.
+    var isZoomed = false
+    var title = ""
+    var channel = ""
+    var likeState = "none"
+    var counts = VideoCounts(likes: "", comments: "")
+    /// The queue's next video, "" when the queue decides only then, nil when there is no queue.
+    var queuedNext: String?
     var showsRemaining = false
     var chapters: [VideoChapter] = []
     var storyboard: VideoStoryboard?

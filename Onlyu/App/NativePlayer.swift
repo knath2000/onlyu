@@ -37,6 +37,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     var onNext: (() -> Void)?
     var onPrevious: ((Double) -> Void)?
     var onRestoreFromPiP: (() -> Void)?
+    /// The queue's next video: "" if it picks only then, nil if there is none.
+    var queuedNext: (() -> String?)?
     /// Before Apple's player takes over: the other native and lock screen paths stand down.
     var onActivate: (() -> Void)?
     /// Native playback stopped while the app was off screen; the web player takes over.
@@ -61,6 +63,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     private var countdownTask: Task<Void, Never>?
     private var detailsTask: Task<Void, Never>?
     private var tracksTask: Task<Void, Never>?
+    private var likeTask: Task<Void, Never>?
     private var captionGroup: AVMediaSelectionGroup?
     private var captionOptions: [AVMediaSelectionOption] = []
     private var audioGroup: AVMediaSelectionGroup?
@@ -298,6 +301,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
 
         let model = NativePlayerModel()
         model.speed = rate
+        model.title = source?.title ?? ""
+        model.channel = source?.channel ?? ""
         let surface = NativePlayerSurface()
         surface.onPiPPossible = { [weak model] in model?.pipPossible = $0 }
         surface.onPiPChange = { [weak self] active in self?.pipChanged(active) }
@@ -426,6 +431,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
                 if !details.chapters.isEmpty { model.chapters = details.chapters }
                 if let storyboard = details.storyboard { model.storyboard = storyboard }
                 if let upNext = details.upNext { model.upNext = upNext }
+                if let like = details.likeState { model.likeState = like }
+                if let counts = details.counts { model.counts = counts }
                 if model.storyboard != nil, model.upNext != nil {
                     self.log("details: chapters=\(model.chapters.count) previews=1 upNext=1")
                     return
@@ -673,6 +680,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         countdownTask?.cancel()
         detailsTask?.cancel()
         tracksTask?.cancel()
+        likeTask?.cancel()
         captionGroup = nil
         captionOptions = []
         audioGroup = nil
@@ -878,7 +886,14 @@ extension NativePlayer: NativePlayerControls {
             guard fullscreen == nil, var top = pageParent else { return }
             while let presented = top.presentedViewController { top = presented }
             let screen = NativeFullscreenController()
-            screen.onLayout = { [weak model] in model?.insets = $0 }
+            screen.onLayout = { [weak self] insets, landscape in
+                guard let self, let model = self.model else { return }
+                model.insets = insets
+                model.isLandscape = landscape
+                if !landscape { self.setZoomed(false) }
+            }
+            model.queuedNext = queuedNext?()
+            refreshLike()
             fullscreen = screen
             move(overlay, container: container, to: screen, in: screen.view)
             container.frame = screen.view.bounds
@@ -891,6 +906,10 @@ extension NativePlayer: NativePlayerControls {
             screen.dismiss(animated: true)
         }
         model.isFullscreen = enter
+        if !enter {
+            model.isLandscape = false
+            setZoomed(false)
+        }
         model.showControls()
         log(enter ? "full screen" : "inline")
     }
@@ -976,6 +995,61 @@ extension NativePlayer: NativePlayerControls {
 
     func useWebPlayer() {
         exit(reason: "web-button", resume: .current)
+    }
+
+    func setZoomed(_ zoomed: Bool) {
+        guard let model, model.isZoomed != zoomed, !zoomed || model.isLandscape else { return }
+        model.isZoomed = zoomed
+        surface?.playerLayer.videoGravity = zoomed ? .resizeAspectFill : .resizeAspect
+    }
+
+    private func refreshLike() {
+        guard let videoId, videoId.isYouTubeVideoID else { return }
+        page("currentLike('\(videoId)')") { [weak self] result in
+            guard let self, videoId == self.videoId, let state = result as? String else { return }
+            self.model?.likeState = state
+        }
+    }
+
+    /// The icon changes only once the page shows the change. If it never does (signed out, say),
+    /// full screen is left so that whatever the page is asking can be seen.
+    func rate(_ like: Bool) {
+        guard let videoId, videoId.isYouTubeVideoID else { return }
+        let serial = serial
+        model?.showControls()
+        likeTask?.cancel()
+        likeTask = Task { [weak self] in
+            let before = await self?.pageText("rate('\(videoId)','\(like ? "like" : "dislike")')")
+            guard let self, serial == self.serial else { return }
+            if let before {
+                for delay in [0.3, 0.7, 1.5] {
+                    try? await Task.sleep(for: .seconds(delay))
+                    let now = await self.pageText("currentLike('\(videoId)')")
+                    guard !Task.isCancelled, serial == self.serial else { return }
+                    if let now, now != before {
+                        self.model?.likeState = now
+                        self.log("rated: \(now)")
+                        return
+                    }
+                }
+            }
+            self.log("rating not confirmed (button=\(before == nil ? 0 : 1))", level: "warn")
+            self.setFullscreen(false)
+        }
+    }
+
+    func openPanel(_ panel: NativePlayerPanel) {
+        guard let videoId, videoId.isYouTubeVideoID else { return }
+        setFullscreen(false)
+        page("openPanel('\(videoId)','\(panel.rawValue)')") { [weak self] result in
+            if result as? Bool != true { self?.log("no \(panel.rawValue) button on the page", level: "warn") }
+        }
+    }
+
+    private func pageText(_ call: String) async -> String? {
+        await withCheckedContinuation { continuation in
+            page(call) { continuation.resume(returning: $0 as? String) }
+        }
     }
 
     private func pipChanged(_ active: Bool) {
