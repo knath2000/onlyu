@@ -217,6 +217,62 @@ let A = "video000A", B = "video000B", C = "video000C", D = "video000D", E = "vid
         check(p.swapsInPlace(nativeActive: true, keepsView: true, enabled: true), "nor swapping")
         check(!p.swapsInPlace(nativeActive: true, keepsView: true, enabled: false), "the setting does")
     }
+    do { // Native request log: what counts as a bot block.
+        func kind(_ http: Int, _ status: String, _ reason: String = "-") -> NativeRequestLog.Outcome {
+            NativeRequestLog.classify(http: http, status: status, reason: reason)
+        }
+        check(kind(200, "OK") == .ok, "ok")
+        check(kind(200, "LOGIN_REQUIRED", "Sign in to confirm you\u{2019}re not a bot") == .bot, "bot")
+        check(kind(200, "LOGIN_REQUIRED", "Sign in to confirm your age") == .other, "age is not a bot block")
+        check(kind(200, "LOGIN_REQUIRED", "This video is private") == .other, "sign-in refusal")
+        check(kind(200, "UNPLAYABLE", "bot") == .other, "only LOGIN_REQUIRED")
+        check(kind(403, "?") == .http403 && kind(429, "?") == .http429 && kind(500, "?") == .other, "http codes")
+    }
+    do { // Native request log: address tags.
+        let a = NativeRequestLog.address("2001:db8:1:2:aaaa:bbbb:cccc:dddd")
+        let sameNetwork = NativeRequestLog.address("2001:db8:1:2::1%en0")
+        let other = NativeRequestLog.address("2001:db8:9:9::1")
+        check(a.ip == "v6" && a.tag?.count == 9, "v6 tag", a.tag ?? "-")
+        check(a.tag?.prefix(4) == sameNetwork.tag?.prefix(4) && a.tag != sameNetwork.tag, "same /64, other address")
+        check(a.tag?.prefix(4) != other.tag?.prefix(4), "other network")
+        for v4 in ["192.168.1.20", "::ffff:192.168.1.20"] {
+            let answer = NativeRequestLog.address(v4)
+            check(answer.ip == "v4" && answer.tag == nil, "v4 has no tag", v4)
+        }
+        check(NativeRequestLog.address(nil).ip == "unknown" && NativeRequestLog.address("junk").ip == "unknown", "no address")
+    }
+    do { // Native request log: cap, reload, counts and nothing private.
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("onlyu-requests-\(UUID().uuidString)/requests.json")
+        let now = Date()
+        let address = "2001:db8:1:2:aaaa:bbbb:cccc:dddd"
+        let tag = NativeRequestLog.address(address).tag
+        func entry(_ ago: TimeInterval, _ result: NativeRequestLog.Outcome, _ network: String = "wifi") -> NativeRequestLog.Entry {
+            NativeRequestLog.Entry(date: now.addingTimeInterval(-ago), trigger: .auto, network: network, ip: "v6",
+                                   tag: tag, proto: "h2", vpn: false, proxy: false, reused: false,
+                                   result: result, http: 200, status: "OK", duration: 0.4)
+        }
+        let log = NativeRequestLog(fileURL: url)
+        check(log.entries.isEmpty && log.summary() == "No native requests recorded.", "empty")
+        for _ in 0..<105 { log.add(entry(7200, .ok)) }
+        check(log.entries.count == 100, "cap", "\(log.entries.count)")
+        log.add(entry(1800, .bot))
+        log.add(entry(60, .ok, "cellular"))
+        check(log.count(within: 600, of: now) == 1 && log.count(within: 3600, of: now) == 2
+              && log.count(within: 86400, of: now) == 100, "counts by age")
+        let reloaded = NativeRequestLog(fileURL: url)
+        check(reloaded.entries == log.entries, "reload from disk")
+        let text = reloaded.summary(now: now)
+        check(text.contains("wifi v6: 99 (ok=98 bot=1)") && text.contains("cellular v6: 1 (ok=1)"), "totals", text)
+        check(text.contains("cellular: last ok ") && text.contains("last block -"), "last block", text)
+        let saved = String(decoding: try! Data(contentsOf: url), as: UTF8.self)
+        check(!text.contains("2001:") && !saved.contains("2001:") && !saved.contains("videoId"), "nothing private")
+        try! Data("not json".utf8).write(to: url)
+        let broken = NativeRequestLog(fileURL: url)
+        check(broken.entries.isEmpty, "corrupt file starts empty")
+        broken.add(entry(0, .ok))
+        check(NativeRequestLog(fileURL: url).entries.count == 1, "and is written over")
+    }
     do { // Input validation and lossy load.
         let r = Rig(); r.add("bad id!"); r.add(A, "explode")
         check(!r.store.isActive && r.host.plays.isEmpty, "bad id and unknown action rejected")

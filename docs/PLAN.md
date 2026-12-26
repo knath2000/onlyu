@@ -815,3 +815,9 @@ Thumbnail previews are run by YouTube's web player inside the feed, so they stre
 - Left alone: the still frames shown while dragging the native progress bar. No new setting.
 - Phone checks: TESTING §46.
 - Result (2026-12-25): installed on the phone and reported as looking great. Which checks were run was not reported.
+
+## Logging for bot blocks (build 73, 2026-12-25)
+
+The phone gets bot checks that the simulator doesn't. The logs showed that a block happened but not what it depended on, so each native request now records the network, address type, connection and recent request count (ARCHITECTURE, "Native request log"). The leading idea, that YouTube flags an address, is not proven. No change to requests, retries or player choice, and no bot-check workaround. Phone checks: TESTING §47.
+
+Result (2026-12-25): installed on the phone and reported as looking great for now. Next step: compare logs at the next bot block on Wi-Fi.

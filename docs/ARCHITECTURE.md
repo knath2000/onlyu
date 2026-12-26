@@ -592,3 +592,11 @@ used when the user chooses it.
 | Google login refused | Login page shows "browser not secure" | No workaround in-app; sign in via a different path or retry later; record in diagnostics |
 | Content rule compile error | `compileContentRuleList` returns error | Continue without rules; JS pruning still works |
 | Script resource missing from bundle | `ScriptLoader` logs missing name | Continue with remaining scripts |
+
+## Native request log (build 73)
+
+`Features/NativeRequestLog.swift` keeps the last 100 native stream requests in Application Support:
+date, trigger (auto, tap, next, retry), network, address family, a short hash of the IPv6 network and
+address, protocol, VPN/proxy/reused flags, result, HTTP code, YouTube status and duration. It holds no
+video IDs, titles, URLs or addresses. `NativePlayer` fills it from `URLSessionTaskMetrics`;
+`Support/NetworkMonitor.swift` supplies the network. Copy diagnostics includes its summary.

@@ -26,6 +26,7 @@ struct DiagnosticsView: View {
                     nativeVideoSpikeSection
                 }
                 navigationSection
+                requestsSection
                 logsSection
             }
             .listStyle(.insetGrouped)
@@ -172,6 +173,19 @@ struct DiagnosticsView: View {
         }
     }
 
+    private var requestsSection: some View {
+        Section {
+            row("Network", store.network.state.description)
+            Text(store.requestLog.summary())
+                .font(.caption2.monospaced())
+                .textSelection(.enabled)
+        } header: {
+            Text("Native requests")
+        } footer: {
+            Text("Kept across launches. No video IDs or addresses: the tag is a short hash of the IPv6 network and address.")
+        }
+    }
+
     private var logsSection: some View {
         Section("Recent logs (\(store.logs.count))") {
             if store.logs.isEmpty {
@@ -179,7 +193,7 @@ struct DiagnosticsView: View {
             } else {
                 ForEach(store.logs.suffix(60).reversed()) { entry in
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(entry.date.formatted(date: .omitted, time: .standard))  [\(entry.script)] \(entry.level)")
+                        Text("\(entry.date.formatted(date: .numeric, time: .standard))  [\(entry.script)] \(entry.level)")
                             .font(.caption2.monospaced())
                             .foregroundStyle(entry.level == "error" ? Color.red : Color.secondary)
                         Text(entry.message)

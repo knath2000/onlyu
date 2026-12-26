@@ -895,3 +895,40 @@ further, the three-dot menu.
 
 **Phone result (build 72, 2026-12-25):** reported as looking great. Which rows were run was not
 reported and no Diagnostics log was reviewed, so the boxes above stay unticked.
+
+## 47. Logging for bot blocks (build 73)
+
+Logging only: requests, retries and the choice of player are unchanged.
+
+- [ ] Play a video, open Diagnostics: **Native requests** shows it with the network, address type and result.
+- [ ] Relaunch: the earlier requests are still listed.
+- [ ] Copy diagnostics shows date, time zone, `phone` or `simulator`, the network and the setting.
+- [ ] Switch Wi-Fi off and on: `network changed` lines appear.
+- [ ] A forced failure (`ONLYU_NATIVE_FAIL=start`) adds no request.
+
+On the next bot block on Wi-Fi:
+
+1. Copy diagnostics on the phone.
+2. Play the same video in the simulator with the Mac on the same Wi-Fi, and copy that.
+3. Switch the phone to cellular, tap Try Again, and copy again.
+
+| What the logs show | Points to |
+| --- | --- |
+| Phone blocked on IPv6, simulator fine with a different address tag | The phone's own address is flagged |
+| Both blocked on the same Wi-Fi | The whole home connection is flagged |
+| Blocks follow many requests in 10 minutes | Request rate |
+| `vpn=1` or a proxy only on the phone | The VPN or proxy |
+| Same network and similar counts, mixed results | Not the network alone; look at videos and timing |
+
+The tag is `network/address`: the same first half means the same IPv6 network. An IPv6 address can
+change over a day, so compare logs taken close together. IPv4 has no tag. Repeated Try Again adds
+requests and may make a block worse.
+
+Seen in the iOS simulator: a played video was recorded (`ok`, Wi-Fi, IPv4, `h2`) and was still there
+after a relaunch, and a forced failure added nothing. The simulator can't do the three-finger tap, so
+the Diagnostics sheet and Copy diagnostics weren't checked there. That request went over IPv4, so the
+simulator may have no address tag to compare with the phone's.
+
+**Phone result (build 73, 2026-12-25):** installed, and the changes were reported as looking great for
+now. Which rows were run was not reported and no Diagnostics log was reviewed, so the boxes above stay
+unticked and no bot block has been explained yet.

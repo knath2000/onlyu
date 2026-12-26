@@ -40,6 +40,15 @@ final class DiagnosticsStore: ObservableObject {
     @Published private(set) var watchPrewarmStatus: String = "idle"
 
     let startedAt = Date()
+    let requestLog = NativeRequestLog()
+    let network = NetworkMonitor()
+
+    init() {
+        network.onChange = { [weak self] old, new in
+            self?.appendLog(script: "network", level: "info",
+                            message: "network changed: \(old.kind) -> \(new.description)")
+        }
+    }
 
     // MARK: Bridge messages
 
@@ -170,6 +179,10 @@ final class DiagnosticsStore: ObservableObject {
         var lines: [String] = []
         lines.append("Onlyu diagnostics")
         lines.append("App: \(AppInfo.versionString)")
+        lines.append("Now: \(Self.timestampFormatter.string(from: Date())) \(TimeZone.current.identifier)")
+        lines.append("Device: \(AppInfo.deviceDescription)")
+        lines.append("Network: \(network.state.description)")
+        lines.append("Always use native player: \(NativePlayer.alwaysNative ? "on" : "off")")
         lines.append("Session started: \(Self.timestampFormatter.string(from: startedAt))")
         lines.append("Content rules: \(contentRulesDescription)")
         lines.append("Watch prewarm: \(watchPrewarmStatus)")
@@ -198,6 +211,9 @@ final class DiagnosticsStore: ObservableObject {
             }
         }
         lines.append("")
+        lines.append("Native requests:")
+        lines += requestLog.summary().split(separator: "\n").map { "  \($0)" }
+        lines.append("")
         lines.append("Recent logs:")
         for entry in logs {
             lines.append("  \(Self.timestampFormatter.string(from: entry.date)) [\(entry.script)] \(entry.level): \(entry.message)")
@@ -207,7 +223,8 @@ final class DiagnosticsStore: ObservableObject {
 
     private static let timestampFormatter: DateFormatter = {
         let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         return formatter
     }()
 }

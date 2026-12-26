@@ -23,6 +23,7 @@ A summary as of 2026-12-25 (build 64; the table does not list every build after 
 | Pull-down on the title opens the native player's full screen (build 70) | Confirmed by the user; no log reviewed |
 | Native failure asks instead of switching to the web player (build 71) | User reported it works great; forced failures seen in the simulator only |
 | Thumbnail previews no longer play or contact YouTube (build 72) | User reported it looks great; no log reviewed; requests checked in a desktop browser only |
+| Native requests are logged with network and address details, to explain bot blocks (build 73) | User reported it looks great for now; no log reviewed; no block explained yet |
 
 Still to build: Phase 6 (hardening, diagnostics, polish). A native video player from direct file URLs was dropped; an HLS one is being checked (below). The sleep timer and Shorts hiding were removed from the plan.
 
@@ -85,6 +86,9 @@ Still to build: Phase 6 (hardening, diagnostics, polish). A native video player 
 - **The desktop browser with mobile emulation** is enough to check what `m.youtube.com` exposes, but not how iOS behaves.
 - **Set the mobile viewport, then load the page again.** A first load at desktop size moves to the desktop site.
 - **A stuck YouTube state can be forced to reproduce a layout bug:** `movie_player.setFauxFullscreen(true)`, then tap the video so the controls are created.
+
+- `URLSession.data(for:delegate:)` does hand `URLSessionTaskMetrics` to the per-task delegate, so the protocol, address and proxy of a request can be logged (seen in the simulator, build 73).
+- When the phone can't be reached, `run-device.sh` fails with "Unable to find a destination" and `devicectl` shows the phone as `unavailable`. Putting it on Wi-Fi fixed that (2026-12-25).
 
 ## How stages have gone well
 
