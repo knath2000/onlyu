@@ -15,7 +15,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.1';
+  var VERSION = '0.2.2';
 
   function post(payload) {
     try {
@@ -30,7 +30,7 @@
 
   if (window.__onlyuAds) { return; }
 
-  var state = { version: VERSION, pruned: 0, blocked: 0, dismissed: 0, ssai: false };
+  var state = { version: VERSION, pruned: 0, blocked: 0, dismissed: 0, ssai: false, previews: 0 };
   window.__onlyuAds = state;
 
   var HOST_RE = /(^|\.)youtube\.com$|(^|\.)youtube-nocookie\.com$|^youtu\.be$/;
@@ -70,9 +70,13 @@
     'searchPyvRenderer'
   ];
 
-  // Fast pre-check: only parse/prune JSON text that mentions an ad key at all.
+  // Inline thumbnail previews (not ads). Without these the feed has nothing to preview, so no
+  // preview stream, stats or captions are requested. Counted apart from the ad totals.
+  var PREVIEW_KEYS = ['inlinePlaybackEndpoint', 'inlinePlayerData'];
+
+  // Fast pre-check: only parse/prune JSON text that mentions a key we remove.
   var MARKER_RE = new RegExp(
-    '"(' + PLAYER_AD_KEYS.concat(FEED_AD_RENDERER_KEYS).concat(['upsellDialogRenderer', 'serverStitchedAd']).join('|') + ')"'
+    '"(' + PLAYER_AD_KEYS.concat(FEED_AD_RENDERER_KEYS, PREVIEW_KEYS, ['upsellDialogRenderer', 'serverStitchedAd']).join('|') + ')"'
   );
 
   // InnerTube endpoints whose responses may carry player/feed ads.
@@ -100,6 +104,18 @@
   // ad key in turn.
   var AD_KEYS = Object.create(null);
   PLAYER_AD_KEYS.concat(FEED_AD_RENDERER_KEYS).forEach(function (key) { AD_KEYS[key] = true; });
+  var PREVIEW_KEY_SET = Object.create(null);
+  PREVIEW_KEYS.forEach(function (key) { PREVIEW_KEY_SET[key] = true; });
+  var previewsLogged = false;
+
+  function markPreviews(count) {
+    if (count <= 0) { return; }
+    state.previews += count;
+    if (!previewsLogged) {
+      previewsLogged = true;
+      log('info', 'removed inline preview data');
+    }
+  }
 
   // ===========================================================================
   // Stats (leading + trailing throttle, at most one message per 1.2 s)
@@ -148,11 +164,12 @@
   }
 
   /**
-   * Walks a parsed response and deletes ad keys in place.
-   * Returns the number of keys removed. Iterative (explicit stack) to survive deep payloads.
+   * Walks a parsed response and deletes ad and preview keys in place.
+   * Returns the number of ad keys removed (preview keys go to `state.previews`). Iterative (explicit stack) to survive deep payloads.
    */
   function pruneInPlace(root) {
     var removed = 0;
+    var previews = 0;
     var stack = [root];
     var visited = 0;
 
@@ -188,12 +205,15 @@
         if (AD_KEYS[key] === true) {
           // A frozen object refuses the delete: keep walking into the value.
           try { delete node[key]; removed += 1; continue; } catch (e) {}
+        } else if (PREVIEW_KEY_SET[key] === true) {
+          try { delete node[key]; previews += 1; continue; } catch (e) {}
         }
         var value = node[key];
         if (value && typeof value === 'object') { stack.push(value); }
       }
     }
 
+    markPreviews(previews);
     return removed;
   }
 
@@ -203,8 +223,9 @@
     var data;
     try { data = nativeParse(text); } catch (e) { return null; }
     if (!data || typeof data !== 'object') { return null; }
+    var previewsBefore = state.previews;
     var removed = pruneInPlace(data);
-    if (removed === 0) { return null; }
+    if (removed === 0 && state.previews === previewsBefore) { return null; }
     try { return { text: JSON.stringify(data), removed: removed }; } catch (e) { return null; }
   }
 

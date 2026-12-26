@@ -22,6 +22,7 @@ A summary as of 2026-12-25 (build 64; the table does not list every build after 
 | Playback carries through lock and unlock, inline and miniplayer (builds 57–58) | User reported it seemed to work; no log reviewed |
 | Pull-down on the title opens the native player's full screen (build 70) | Confirmed by the user; no log reviewed |
 | Native failure asks instead of switching to the web player (build 71) | User reported it works great; forced failures seen in the simulator only |
+| Thumbnail previews no longer play or contact YouTube (build 72) | User reported it looks great; no log reviewed; requests checked in a desktop browser only |
 
 Still to build: Phase 6 (hardening, diagnostics, polish). A native video player from direct file URLs was dropped; an HLS one is being checked (below). The sleep timer and Shorts hiding were removed from the plan.
 
@@ -65,6 +66,8 @@ Still to build: Phase 6 (hardening, diagnostics, polish). A native video player 
 
 - **A page paused under the native player can start again.** A reload loses the script's state and the page autoplays. Native sends the state again on `playing`, and `active` pauses too (build 71).
 - **YouTube drops `sticky-player` in a card-sized viewport,** so the miniplayer couldn't find the main player after a native failure. On `/watch`, fall back to the player in `#player-container-id` (build 71).
+- **The mobile feed preview reuses `#movie_player`** (inside `ytm-video-preview`), so an id whitelist is not enough to tell it from the real player (build 72).
+- **Refusing `play()` doesn't stop the traffic.** A preview still requests stream, stats and captions. Removing `inlinePlaybackEndpoint` and `inlinePlayerData` from the feed data does, seen in a desktop browser at phone size (build 72).
 
 ## Lessons: tools and testing
 

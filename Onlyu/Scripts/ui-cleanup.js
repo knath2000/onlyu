@@ -21,9 +21,11 @@
 // v0.6.3: a mutation sweep searches only the newly added nodes for preview media; the whole
 //         page is checked at most every 5 s and on navigation. A capture-phase `load` listener
 //         catches a reused <img> that turns animated.
+// v0.6.4 (build 72): feed previews now mount their own #movie_player inside ytm-video-preview /
+//         #video-preview-portal, so a video in either is refused before the whitelist.
 (function () {
   'use strict';
-  var VERSION = '0.6.3';
+  var VERSION = '0.6.4';
   if (window.__onlyuCleanup) { return; }
   window.__onlyuCleanup = { version: VERSION };
 
@@ -195,6 +197,9 @@
     'ytd-rich-item-renderer', 'ytd-video-renderer', 'ytd-grid-video-renderer', 'ytd-playlist-video-renderer',
     'yt-lockup-view-model', 'ytd-channel-video-player-renderer', '#c4-player', 'ytm-watch-card-hero-video-renderer'
   ].join(', ');
+  // The mobile feed preview reuses the #movie_player id, so these two win over the whitelist.
+  // Only these two: a broader exclusion list blocked the real player (v0.6.0).
+  var PREVIEW_PLAYER_SELECTOR = 'ytm-video-preview, #video-preview-portal';
   var PREVIEW_ATTR = 'data-onlyu-preview';
   var PREVIEW_SRC_SELECTOR = [
     'img[src*="an_webp"]', 'img[src*="an_avif"]', 'img[src*="video-preview"]', 'img[src*="an_gif"]',
@@ -208,8 +213,8 @@
     try {
       // Whitelist only: on m.youtube.com the watch page mounts #movie_player inside the same
       // renderer tags that also hold feed thumbnails, so a blacklist/exclusion check here
-      // wrongly blocked the real player (device log 15:21:21). Inline previews use a
-      // separate .html5-video-player box that is NOT #movie_player.
+      // wrongly blocked the real player (device log 15:21:21).
+      if (video.closest && video.closest(PREVIEW_PLAYER_SELECTOR)) { return false; }
       return !!(video.closest && video.closest(MAIN_PLAYER_SELECTOR));
     } catch (e) {
       return true; // when in doubt, do not touch the element

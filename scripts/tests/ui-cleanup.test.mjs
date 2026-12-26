@@ -72,12 +72,14 @@ class FakeMedia {
     this._inMain = !!opts.inMain;
     this._html5Wrapper = !!opts.html5Wrapper;
     this._previewContainer = !!opts.previewContainer;
+    this._inVideoPreview = !!opts.inVideoPreview;
     this.classList = { contains: (name) => this._main && name === 'html5-main-video' };
   }
   getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
   setAttribute(name, value) { this.attrs[name] = String(value); }
   removeAttribute(name) { delete this.attrs[name]; }
   closest(selector) {
+    if (this._inVideoPreview && /ytm-video-preview|#video-preview-portal/.test(selector)) return {};
     if (this._previewContainer && /video-preview-container|ytm-video-with-context-renderer/.test(selector)) return {};
     if (this._inMain && /#movie_player|#shorts-player/.test(selector)) return {};
     if (this._html5Wrapper && /(^|, )\.html5-video-player/.test(selector)) return {};
@@ -99,7 +101,9 @@ const thumbVideo = new FakeMedia();
 const inlinePreview = new FakeMedia({ html5Wrapper: true, previewContainer: true });
 const sneakyThumb = new FakeMedia();
 sneakyThumb.currentTime = 12;
-const videos = [mainVideo, shortsVideo, thumbVideo, inlinePreview, sneakyThumb];
+// Mobile feed preview: its own #movie_player inside ytm-video-preview (seen 2026-12-25).
+const portalPreview = new FakeMedia({ inMain: true, inVideoPreview: true });
+const videos = [mainVideo, shortsVideo, thumbVideo, inlinePreview, sneakyThumb, portalPreview];
 
 // --- fake animated-WebP thumbnail and a static thumbnail ------------------------
 function makeImg(src) {
@@ -152,7 +156,7 @@ vm.runInThisContext(code, { filename: 'ui-cleanup.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'ui-cleanup' && m.version === '0.6.3'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'ui-cleanup' && m.version === '0.6.4'),
   'scriptInstalled posted'
 );
 assert.equal(styles.length, 1, 'style injected once');
@@ -194,6 +198,11 @@ assert.equal(mainVideo.autoplay, true, 'main player autoplay flag untouched');
 await inlinePreview.play();
 assert.equal(inlinePreview.nativePlayCalls, 0, 'inline preview play() refused even inside .html5-video-player');
 assert.equal(inlinePreview.paused, true, 'inline preview stays paused');
+
+// 1b2. A #movie_player inside ytm-video-preview is a preview, not the main player.
+await portalPreview.play();
+assert.equal(portalPreview.nativePlayCalls, 0, 'preview #movie_player play() refused');
+assert.equal(portalPreview.getAttribute('data-onlyu-preview'), '1', 'preview #movie_player marked');
 
 // 1c. Animated WebP/AVIF thumbnails are swapped to the static thumbnail for the same id.
 assert.equal(animatedImg.getAttribute('src'), 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg', 'animated thumbnail replaced by static thumbnail');

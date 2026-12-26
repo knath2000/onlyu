@@ -878,3 +878,20 @@ stream (45.f), a page process crash, a real lock, PiP and the lock screen contro
 
 **Phone result (build 71, 2026-12-25):** reported as working great. Which rows were run was not
 reported and no Diagnostics log was reviewed, so 45.f to 45.j are still open on the phone.
+
+## 46. No inline thumbnail previews (build 72)
+
+- [ ] Home, search, Subscriptions and channel pages stay still when you pause on a video.
+- [ ] The same after scrolling far enough to load more.
+- [ ] Tapping a thumbnail opens the video in the native player.
+- [ ] The three-dot menu (add to queue) works.
+- [ ] Shorts play, and the miniplayer works.
+- [ ] Diagnostics (three-finger double tap) shows `removed inline preview data`, and no new ad counts from previews.
+
+Seen in the iOS simulator (signed out): Home and search stayed still when paused after a short scroll,
+the log showed `removed inline preview data`, a tapped video started in the native player, the
+miniplayer worked and a Short opened. Not tried there: Subscriptions, channel pages, loading much
+further, the three-dot menu.
+
+**Phone result (build 72, 2026-12-25):** reported as looking great. Which rows were run was not
+reported and no Diagnostics log was reviewed, so the boxes above stay unticked.

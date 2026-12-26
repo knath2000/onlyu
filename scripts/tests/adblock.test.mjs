@@ -38,6 +38,16 @@ globalThis.fetch = async (url) => {
 };
 globalThis.window.webkit = { messageHandlers: { onlyu: { postMessage: (m) => messages.push(m) } } };
 
+const adFetch = globalThis.fetch;
+globalThis.fetch = async (url) => (String(url).endsWith('?previews')
+  ? makeResponse(String(url), window.__previewFetch)
+  : adFetch(url));
+globalThis.XMLHttpRequest = class {
+  open() {}
+  send() {}
+  addEventListener(type, fn) { this.onload = fn; }
+};
+
 const code = fs.readFileSync(process.argv[2], 'utf8');
 vm.runInThisContext(code, { filename: 'adblock.js' });
 
@@ -128,7 +138,7 @@ vm.runInThisContext(code, { filename: 'adblock.js' });
 assert.equal(messages.filter((m) => m.type === 'scriptInstalled').length, installedCount);
 
 // 10. The one-pass prune matches the old probe-every-key walk exactly.
-assert.equal(window.__onlyuAds.version, '0.2.1');
+assert.equal(window.__onlyuAds.version, '0.2.2');
 {
   const PLAYER = ['adPlacements', 'playerAds', 'adSlots', 'adBreakHeartbeatParams'];
   const FEED = ['adSlotRenderer', 'promotedSparklesWebRenderer', 'promotedSparklesTextSearchRenderer',
@@ -174,6 +184,56 @@ assert.equal(window.__onlyuAds.version, '0.2.1');
     frozen: Object.freeze({ adSlots: { adSlotRenderer: 1, keep: 2 }, keep: { playerAds: 1 } }),
     open: { adSlots: 1 },
   }));
+}
+
+// 11. Inline preview keys are removed through every hook, links stay, ad counts don't move.
+{
+  const card = () => ({ videoWithContextRenderer: {
+    videoId: 'p',
+    navigationEndpoint: { watchEndpoint: { videoId: 'p' } },
+    inlinePlaybackEndpoint: { watchEndpoint: { videoId: 'p' } },
+    inlinePlayerData: { x: 1 },
+  } });
+  const check = (label, data) => {
+    const renderer = data.contents[0].videoWithContextRenderer;
+    assert.equal('inlinePlaybackEndpoint' in renderer, false, label + ': inlinePlaybackEndpoint removed');
+    assert.equal('inlinePlayerData' in renderer, false, label + ': inlinePlayerData removed');
+    assert.deepEqual(renderer.navigationEndpoint, { watchEndpoint: { videoId: 'p' } }, label + ': link kept');
+  };
+  const state = window.__onlyuAds;
+  const before = { pruned: state.pruned, blocked: state.blocked, previews: state.previews };
+
+  check('JSON.parse', JSON.parse(JSON.stringify({ contents: [card()] })));
+  window.ytInitialData = { contents: [card()] };
+  check('ytInitialData', window.ytInitialData);
+  window.ytInitialPlayerResponse = { contents: [card()] };
+  check('ytInitialPlayerResponse', window.ytInitialPlayerResponse);
+
+  // A response whose only removable keys are preview keys is still rewritten.
+  window.__previewFetch = { contents: [card()] };
+  const url = 'https://m.youtube.com/youtubei/v1/browse?previews';
+  check('fetch', await (await window.fetch(url)).json());
+
+  check('XHR text', xhrBody(''));
+  check('XHR json', xhrBody('json'));
+
+  function xhrBody(responseType) {
+    const xhr = new window.XMLHttpRequest();
+    xhr.open('POST', 'https://m.youtube.com/youtubei/v1/browse');
+    xhr.send();
+    const data = { contents: [card()] };
+    xhr.responseType = responseType;
+    if (responseType === 'json') xhr.response = data;
+    else xhr.responseText = JSON.stringify(data);
+    xhr.onload();
+    return responseType === 'json' ? xhr.response : JSON.parse(xhr.responseText);
+  }
+
+  assert.equal(state.pruned, before.pruned, 'previews do not count as pruned responses');
+  assert.equal(state.blocked, before.blocked, 'previews do not count as ads');
+  assert.equal(state.previews, before.previews + 12, 'preview keys counted');
+  const logs = messages.filter((m) => m.type === 'log' && /removed inline preview data/.test(m.message));
+  assert.equal(logs.length, 1, 'logged once per page');
 }
 
 console.log('adblock.js harness: all checks passed');

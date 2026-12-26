@@ -120,6 +120,10 @@ Use a `MutationObserver` on `document.documentElement` (childList + subtree, thr
 
 `pruneInPlace` walks each object's own keys once and looks each up in a table of ad keys, instead of testing every ad key on every object. Output and counts are unchanged, including the upsell and SSAI checks, the node cap and frozen objects (compared against the old walk in `adblock.test.mjs`). The iPhone gain has not been measured.
 
+### 1.8 v0.2.2 (build 72): no inline thumbnail previews
+
+Feed previews are played by YouTube's own web player and cost stream, stats and caption requests. `pruneInPlace` now also removes `inlinePlaybackEndpoint` and `inlinePlayerData` (`PREVIEW_KEYS`, also in the marker regex), so first load, fetch, XHR and `JSON.parse` are covered. `navigationEndpoint` and the rest of each item are kept. The removals are counted in `state.previews`, not in the ad totals, and `removed inline preview data` is logged once per page. In a desktop browser at phone size this left no preview, stream, stats or caption requests while scrolling Home. It does not change the number of native player requests, and whether it makes YouTube's bot check rarer is unknown.
+
 ## 2. `background.js` — injected at document start, all frames
 
 Remote pause follow-up (2026-12-23): the web fallback keeps remote command targets installed for the background session. A remote pause latches user intent in the page, and late `playing` events cannot clear it. Explicit play or a different video clears the latch. The Swift controller rejects stale Now Playing snapshots across command generations and logs command receipt and JavaScript delivery. The native handoff watchdog also respects paused intent. The user confirmed Dynamic Island / Control Center pause works on the iPhone 14 Pro after installation.
@@ -451,6 +455,8 @@ v0.6.1 (app v0.4.7) fix: the preview-container exclusion matched the watch-page 
 v0.6.2 (app v0.7.0) performance pass: the "Open App" pill scan is scoped to the header (falling back to `document`), mutation sweeps are debounced to 750 ms with at most one header scan per second, the document-wide `<img>` `currentSrc` scan is throttled to every 5 s (still immediate on navigation/apply), and the observer only watches `<html dark>` attributes plus child-list changes (no longer waking on every `img src`/`srcset` rewrite in the feed).
 
 v0.6.3 (build 59): a mutation sweep searches only the newly added elements for preview videos and animated thumbnails. The whole page (videos, animated sources and every `<img>` `currentSrc`) is checked at most every 5 s, on navigation, and when more than 200 elements piled up. A capture-phase `load` listener freezes a reused `<img>` that turns animated.
+
+v0.6.4 (build 72): YouTube builds mobile feed previews as `ytm-video-preview … #movie_player`, which the whitelist allowed. A video inside `ytm-video-preview` or `#video-preview-portal` is now refused before the whitelist is checked. This is the backup for §1.8; it refuses playback but does not stop the requests. Only these two containers are excluded (a broad list blocked the real player in v0.6.0).
 
 ### 4.1 Stylesheet
 
