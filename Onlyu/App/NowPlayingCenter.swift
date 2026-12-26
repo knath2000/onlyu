@@ -72,6 +72,14 @@ final class NowPlayingCenter {
         clear()
     }
 
+    /// WebKit can wipe our targets when its own video changes, so they are added again.
+    func reclaim() {
+        guard owner != nil else { return }
+        removeTargets()
+        installTargets()
+        write()
+    }
+
     /// Returns false when another source owns the lock screen.
     @discardableResult
     func publish(_ newEntry: NowPlayingEntry, from source: Source) -> Bool {

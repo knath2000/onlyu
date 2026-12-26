@@ -244,6 +244,8 @@ On background entry WebKit's `WKContentView _applicationDidEnterBackground` inte
 
 The only code that touches `MPRemoteCommandCenter` and `MPNowPlayingInfoCenter`. `NativeAudioHandoff` and `WebFallbackRemoteControl` attach as `.native` / `.web` and publish a `NowPlayingEntry`; native outranks web for both commands and publishing. Previous / next go to `BrowserController`. Artwork is the video's 16:9 thumbnail. Before a skip or queue advance off screen, `BackgroundPlaybackKeeper.willSwitchVideo()` holds a background task, releases the native player, clears the web pause latch and calls `__onlyuBg.expectNextVideo()`.
 
+Since build 75 the native player also reclaims the lock screen after a swap to the next video (`reclaimLockScreen`: exclusive session, then `NowPlayingCenter.reclaim()` re-adds the targets), and again if the session is found lost while playing in the background.
+
 ### `WebFallbackRemoteControl` (builds 40–41)
 
 Small `@MainActor` controller owned by `BackgroundPlaybackKeeper`, created alongside `NativeAudioHandoff`. It gives the web-fallback lock (no native handoff owning playback) the lock-screen controls that only the native handoff had before:

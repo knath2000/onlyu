@@ -151,6 +151,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     private var fullscreen: NativeFullscreenController?
     private weak var sheet: UIViewController?
     private var countdownTask: Task<Void, Never>?
+    private var reclaimedAt = Date.distantPast
     private var detailsTask: Task<Void, Never>?
     private var tracksTask: Task<Void, Never>?
     private var likeTask: Task<Void, Never>?
@@ -831,6 +832,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         observe(item: item)
         player.play()
         publish()
+        reclaimLockScreen("next video")
         loadTracks(item: item)
         reportPlaying()
         releaseBackground()
@@ -850,6 +852,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         page("setState('active')")
         model?.queuedNext = queuedNext?()
         publish()
+        reclaimLockScreen("page followed")
         reportPlaying()
         loadDetails(serial: serial)
     }
@@ -1150,6 +1153,26 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
                                            rate: playing ? Double(player.rate) : 0,
                                            defaultRate: Double(player.defaultRate)),
                            from: .native)
+        // The page can reset the session long after a swap. A paused player leaves it alone,
+        // so another app's audio isn't interrupted.
+        if playing, UIApplication.shared.applicationState == .background,
+           !PlaybackAudioSession.categoryIsExclusive,
+           Date().timeIntervalSince(reclaimedAt) > 5 {
+            reclaimLockScreen("session lost")
+        }
+    }
+
+    /// A mixable session can't own the lock screen, and WebKit can reset ours while the page
+    /// loads another video. Audio carries on, so nothing else shows it.
+    private func reclaimLockScreen(_ stage: String) {
+        guard isActive, let player else { return }
+        reclaimedAt = Date()
+        // Logged before acting, to show whether the session had been lost.
+        log("lock screen reclaim (\(stage)): \(PlaybackAudioSession.statusText())")
+        if player.timeControlStatus != .paused, !PlaybackAudioSession.activateExclusive() {
+            log("audio session not exclusive: \(PlaybackAudioSession.lastErrorDescription ?? "-")", level: "warn")
+        }
+        nowPlaying.reclaim()
     }
 
     private func refreshModel() {

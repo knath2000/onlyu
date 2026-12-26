@@ -967,3 +967,23 @@ screen controls, VoiceOver, the setting off.
 **Phone result (build 74, 2026-12-25):** reported as working great. Which rows were run was not
 reported. A Diagnostics log reviewed afterwards shows 48.a: a blocked video went to the web player and
 started. A log can't show the sound or the message on screen.
+
+## 49. Lock screen controls on the next video (build 75)
+
+**Bug:** with the phone locked, the next video played but the lock screen had no controls.
+**Likely cause, from the code (no log yet):** the native player claimed the lock screen only for the
+first video, and WebKit can reset the audio session or remove the buttons while the page loads another.
+
+| # | With the phone locked | Expected |
+|---|---|---|
+| 49.a | Queue 3 videos and let them advance | Controls stay, right title; pause, play and seek work |
+| 49.b | No queue: let autoplay open the next video | Same |
+| 49.c | Press next on the lock screen | Same |
+| 49.d | Pause the new video from the lock screen, wait a minute, press play | Plays |
+
+Copy diagnostics before closing the app. `lock screen reclaim (…)` lines show the audio session as it
+was found: `live=mixable` means it had been lost. If it reads `live=exclusive` and the controls still
+vanish, the cause is something else.
+
+**Phone result (build 75, 2026-12-26):** the controls stay on the next video. Which rows were run was
+not reported, and no Diagnostics log was reviewed, so the lost audio session is not confirmed as the cause.
