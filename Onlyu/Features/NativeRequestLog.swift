@@ -6,6 +6,7 @@ import Foundation
 /// addresses. No UIKit, so `scripts/tests/queue` runs it on the Mac.
 @MainActor
 final class NativeRequestLog {
+    /// `retry` was build 71's Try Again; it stays so saved entries still load.
     enum Trigger: String, Codable { case auto, tap, next, retry }
 
     enum Outcome: String, Codable, CaseIterable {

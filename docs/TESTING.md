@@ -848,6 +848,8 @@ button), not on one the native player started by itself; why is not known.
 
 ## 45. The web player only by choice (build 71)
 
+The alert checks here are replaced by §48 (build 74).
+
 When the native player fails, playback stops and an alert offers **Use Web Player**, **Try Again** and
 **Close Video**. Nothing switches to the web player by itself, except with **Always use native player**
 off.
@@ -932,3 +934,35 @@ simulator may have no address tag to compare with the phone's.
 **Phone result (build 73, 2026-12-25):** installed, and the changes were reported as looking great for
 now. Which rows were run was not reported and no Diagnostics log was reviewed, so the boxes above stay
 unticked and no bot block has been explained yet.
+
+## 48. Native first, then web with a notice (build 74)
+
+When the native player doesn't work, the web player takes over by itself and a message says so for
+about 4 s. There is no alert. The next video tries native again.
+
+To force a failure in a Debug build, start the app with `ONLYU_NATIVE_FAIL=start` (every start),
+`play` (8 s after a start), `next` (the next video in the same player) or `block` (every request is
+answered like a bot check). In the simulator:
+`SIMCTL_CHILD_ONLYU_NATIVE_FAIL=block xcrun simctl launch booted com.knath88.onlyu`.
+
+| # | Check (VPN off) | Pass |
+| --- | --- | --- |
+| 48.a | A video YouTube blocks | Plays in the web player with sound; "YouTube blocked the native player…"; no alert |
+| 48.b | The next video | Tries native again |
+| 48.c | A stream that stops midway | Web carries on from the same spot |
+| 48.d | The same in the miniplayer and in full screen | Same |
+| 48.e | A live stream | "Live videos play in the web player." |
+| 48.f | After a fallback: queue, lock screen controls, PiP | Work |
+| 48.g | Lock the phone before a queued video is blocked | Stops; on return the web player is ready at the spot, paused, with the message |
+| 48.h | Native button on a video that fell back | One new native try |
+| 48.i | VoiceOver on | The message is read |
+| 48.j | Always use native player off | Web player; no native request |
+
+Seen in the iOS 27.3 simulator (signed out) with forced failures: `block` and `start` (web plays, its
+message, the next video asks natively again), `play` (web carries on at 8 s), `next` from full screen
+and in the miniplayer, and `play` in the background (paused at the spot on return, with the message;
+Play works). Sound can't be checked there. Not tried there: a live stream, a real lock, PiP, lock
+screen controls, VoiceOver, the setting off.
+
+**Phone result (build 74, 2026-12-25):** reported as working great. Which rows were run was not
+reported and no Diagnostics log was reviewed.

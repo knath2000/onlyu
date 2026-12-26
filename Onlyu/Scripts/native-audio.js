@@ -23,7 +23,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.10-spike';
+  var VERSION = '0.2.11-spike';
 
   // Rests while this web view is covered (page-idle.js).
   function every(fn, ms) {
@@ -327,6 +327,8 @@
       state.lastPageFormats = pageFormats;
       try { window.__onlyuPageFormats = pageFormats; } catch (e) { /* ignore */ }
       info('page formats video=' + videoId + ' via=' + source +
+        // Whether the page was offered its own stream. The address is never logged.
+        ' hls=' + (response.streamingData.hlsManifestUrl ? '1' : '0') +
         ' adaptive=' + pageFormats.adaptiveCount + ' progressive=' + pageFormats.progressiveCount +
         ' serverAbr=' + (pageFormats.serverAbr ? '1' : '0') +
         ' abrHost=' + (pageFormats.serverAbrHost || '-') +

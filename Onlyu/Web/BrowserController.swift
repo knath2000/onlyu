@@ -424,10 +424,9 @@ final class BrowserController: NSObject {
             guard let self else { return }
             self.restoreMiniplayerCard(token: "w\(self.watchRequestSerial)")
         }
-        nativePlayer.onUseWeb = { [weak self] videoId, time, rate in
-            self?.resumeWeb(videoId: videoId, time: time, rate: rate)
+        nativePlayer.onUseWeb = { [weak self] videoId, time, rate, playing in
+            self?.resumeWeb(videoId: videoId, time: time, rate: rate, playing: playing)
         }
-        nativePlayer.onCloseVideo = { [weak self] in self?.dismissWatch(source: "native-failed") }
         nativePlayer.onNext = { [weak self] in self?.remoteNext() }
         nativePlayer.onPrevious = { [weak self] position in self?.remotePrevious(position: position) }
         nativePlayer.queuedNext = { [weak self] in self?.onQueuePeek?() }
@@ -2122,12 +2121,13 @@ extension BrowserController: QueuePlaybackHost {
     func probeQueueVideo(id: String) async -> QueueProbe {
         if nativePlayer.videoId == id, nativePlayer.isStreaming { return .playing }
         guard let wv = watchWebView else { return .loading }
-        let waitsForUser = nativePlayer.failure?.videoId == id
+        let handingOver = nativePlayer.failure?.videoId == id
         let js = "(function(){try{if(navigator.onLine===false)return 'offline';return window.__onlyuQueue.probe(\(Self.jsString(id)));}catch(e){return 'loading'}})()"
         let value = try? await wv.evaluateJavaScript(js)
         let probe = (value as? String).flatMap(QueueProbe.init(rawValue:)) ?? .loading
-        // A video YouTube doesn't have is skipped. Otherwise the queue waits for the answer.
-        if waitsForUser { return probe == .failed ? .failed : .ready }
+        // A video YouTube doesn't have is skipped. Otherwise the queue waits for the web player,
+        // which takes over once the app is in front.
+        if handingOver { return probe == .failed ? .failed : .ready }
         return probe
     }
 }
@@ -2175,30 +2175,35 @@ extension BrowserController {
         nativePlayer.autoStart(videoId: videoId, held: true)
     }
 
-    /// The user chose the web player for this video, after native failed. The page may still be
-    /// loading it, so this is tried for a while.
-    private func resumeWeb(videoId: String, time: Double?, rate: Float?, attemptsLeft: Int = 30) {
+    /// The web player takes over this video, after native failed. The page may still be loading
+    /// it, so this is tried for a while, and stays held until then.
+    private func resumeWeb(videoId: String, time: Double?, rate: Float?, playing: Bool, attemptsLeft: Int = 30) {
         guard Self.isValidVideoId(videoId), currentWatchVideoId == videoId, watchPresentation != .hidden,
               !nativePlayer.ownsPlayback, let wv = watchWebView else { return }
         if attemptsLeft == 30 {
-            diagnostics.appendLog(script: "watch", level: "info", message: "web player chosen for \(videoId)")
-            // What the user asked for should show, ready or not.
+            diagnostics.appendLog(script: "watch", level: "info",
+                                  message: "web player takes over \(videoId) playing=\(playing ? 1 : 0)")
+            // The page should show, ready or not.
             maybeRevealWatch(force: true)
             if watchPresentation == .miniplayer { restoreMiniplayerCard(token: "w\(watchRequestSerial)") }
         }
         // A negative time or rate leaves the page's own.
         let js = "(function(){try{if(window.__onlyuAudioGate)window.__onlyuAudioGate.open();" +
-            "var p=window.__onlyuNativePlayer;p.setState('idle');" +
+            "var p=window.__onlyuNativePlayer;" +
             "return !!p.snapshot(\(Self.jsString(videoId)))&&" +
-            "p.restore(\(Self.jsString(videoId)),\(time ?? -1),true,\(rate ?? -1));}catch(e){return false}})()"
+            "p.restore(\(Self.jsString(videoId)),\(time ?? -1),\(playing),\(rate ?? -1));}catch(e){return false}})()"
         wv.evaluateJavaScript(js) { [weak self] result, _ in
             guard (result as? Bool) != true else { return }
             guard attemptsLeft > 1 else {
                 self?.diagnostics.appendLog(script: "watch", level: "warn", message: "web player didn't take \(videoId)")
+                // Let the page's own controls work.
+                wv.evaluateJavaScript("window.__onlyuNativePlayer&&window.__onlyuNativePlayer.setState('idle')",
+                                      completionHandler: nil)
                 return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                self?.resumeWeb(videoId: videoId, time: time, rate: rate, attemptsLeft: attemptsLeft - 1)
+                self?.resumeWeb(videoId: videoId, time: time, rate: rate, playing: playing,
+                                attemptsLeft: attemptsLeft - 1)
             }
         }
     }

@@ -517,8 +517,8 @@ Only repeating timers rest; taps, media events, observers, ad-block dialogs and 
 
 `App/NativePlayer.swift` plays one video at a time in an `AVPlayer`, on the watch page or its
 miniplayer card. Since build 68 it starts by itself; the button in the video's top row
-(`native-player.js`) remains for a video on the web player. Since build 71 the web player is only
-used when the user chooses it.
+(`native-player.js`) remains for a video on the web player. Since build 74 every video tries native
+first, and the web player takes over by itself, with a message, when native doesn't work.
 
 - **When it starts** (`Features/NativeStartPolicy.swift`, tested in `scripts/tests/queue`): the
   "Always use native player" setting (on by default), once per opened video, never for Shorts (they
@@ -527,17 +527,20 @@ used when the user chooses it.
   taken over once the web player has it, from where YouTube began it. The loading cover stays until
   native starts or fails. Request, stream and page share one limit of 14 s, below the queue's 15 s
   skip. Without a cover (miniplayer, off screen) the page is `held` first, so it isn't heard.
-- **When it fails** (build 71; `fail()`): playback stops, the page is set to `held`, and an alert
-  gives the reason with **Use Web Player** (this video, from where native stopped), **Try Again**
-  (one new request, same position; not offered for live video) and **Close Video**. Off screen the
-  alert waits for `didBecomeActive`, so a next video that fails on a locked phone is silent until
-  then. `failure` is cleared when another video opens or this one closes. While it is set, the queue
-  probe answers `ready` (or `failed` if YouTube says the video is unavailable, which skips it). With
-  the setting off there is no alert: the web player carries on.
+- **When it fails** (build 74; `fail()`): native stops, the page is set to `held` and position and
+  speed are kept. Once the app is in front, `presentFailure()` hands the video to the web player
+  (`onUseWeb` → `resumeWeb`), shows a message for 4 s and has VoiceOver read it. This covers a failed
+  start, a failed next video and a stream that stops midway. For a failed start the hand-over waits
+  for the page to say where it is, 1 s at most. A bot check, 403 or 429 and a live stream have their
+  own messages. Off screen nothing is started, since iOS may refuse web video there: playback stops,
+  and on return the web player is at the same spot, paused. So a queue playing on a locked phone
+  stops at a video native can't play. While `failure` is set the queue probe answers `ready` (or
+  `failed` if YouTube says the video is unavailable, which skips it). With the setting off the web
+  player carries on at once. The button on the watch page tries native again, with one request.
 - **Page process crash:** native starts the video again at its position when the page reloads.
 - **Next video** (queue, next/previous, autoplay, or a suggestion tapped under the player): the same
   `AVPlayer` gets the new stream without waiting for the page, which then follows, muted and paused.
-  If the stream doesn't come, the alert is shown.
+  If the stream doesn't come, the web player takes over.
 - **Miniplayer:** the player moves from the page's scroll view onto the watch web view itself
   (play/pause, close, tap to expand; the existing drag moves it). The page's card mode isn't used.
 - **Request:** one cookie-free `IOS_PRODUCER` call, then its `hlsManifestUrl`. No retries of
@@ -564,10 +567,10 @@ used when the user chooses it.
 - **Back:** `restore()` tells `movie_player.seekTo` as well as the video element. Moving only the
   element was undone by YouTube as soon as play resumed (seen in the simulator).
 - **Ends native mode:** "Use web player" in settings (web resumes, and stays for that video);
-  opening another video from browse (the new one starts afresh); closing the video; a failure (the
-  alert). With the setting off, the next video plays in the web player.
+  opening another video from browse (the new one starts afresh); closing the video; a failure. With
+  the setting off, the next video plays in the web player.
 - **Queue:** native reports `playing` and `ended`, and answers the coordinator's probe.
-- **While active, loading or waiting for an answer:** `BackgroundPlaybackKeeper` skips the pause guard, audio handoff, web resume,
+- **While active, loading or handing over:** `BackgroundPlaybackKeeper` skips the pause guard, audio handoff, web resume,
   web lock screen controls, interruption and route handling; `NativePlayer` handles the last two.
   `nativeAudio` messages are ignored. The audio session is exclusive, and restored on exit.
 - **Full screen (build 67):** title and channel on top; under the scrubber like, dislike, comments,
@@ -600,3 +603,11 @@ date, trigger (auto, tap, next, retry), network, address family, a short hash of
 address, protocol, VPN/proxy/reused flags, result, HTTP code, YouTube status and duration. It holds no
 video IDs, titles, URLs or addresses. `NativePlayer` fills it from `URLSessionTaskMetrics`;
 `Support/NetworkMonitor.swift` supplies the network. Copy diagnostics includes its summary.
+
+**What the logs showed (build 73).** YouTube refused three requests with the bot check, all sent over
+IPv6, on home Wi-Fi and on cellular. One request over IPv4, through a VPN, worked. So the address
+YouTube sees matters, probably together with the native request's unproven identity. It isn't proven
+whether the cause is IPv6 itself or those particular addresses, and the VPN test used a different
+video. The web player loaded formats for a blocked video at the same moment. There is no workaround
+for the check; the web player takes over (build 74). `native-audio.js` v0.2.11 logs `hls=0/1` on its
+`page formats` line: whether the page was offered its own stream (logging only).

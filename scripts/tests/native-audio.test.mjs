@@ -76,7 +76,7 @@ globalThis.fetch = async (url) => {
 vm.runInThisContext(code, { filename: 'native-audio.js' });
 
 // --- Install / passive? --------------------------------------------------------
-assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'native-audio' && m.version === '0.2.10-spike'), 'scriptInstalled posted');
+assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'native-audio' && m.version === '0.2.11-spike'), 'scriptInstalled posted');
 assert.ok(hasLog('fetch hook installed'), 'fetch hook installed');
 const api = window.__onlyuNativeAudio;
 assert.ok(api && api.spike === true, '__onlyuNativeAudio exposed');
@@ -109,6 +109,7 @@ window.__onlyuNativeAudio.setPrepared(false); // real browser property is create
 const initialResponse = {
   videoDetails: { videoId: 'VIDEO2', title: 'Second', lengthSeconds: '300' },
   streamingData: {
+    hlsManifestUrl: 'https://example/hls-secret-address',
     adaptiveFormats: [
       { itag: 140, mimeType: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 128000, url: 'https://example/audio2' }
     ]
@@ -116,6 +117,9 @@ const initialResponse = {
 };
 window.ytInitialPlayerResponse = initialResponse;
 assert.equal(native('candidate').length, 2, 'ytInitialPlayerResponse setter inspected');
+assert.ok(hasLog('page formats video=VIDEO1 via=fetch hls=0 '), 'a response without its own stream is logged');
+assert.ok(hasLog('page formats video=VIDEO2 via=ytInitial-set hls=1 '), 'a response with its own stream is logged');
+assert.ok(!logs().some((m) => m.includes('hls-secret-address')), 'the stream address is never logged');
 const cand2 = native('candidate')[1];
 assert.equal(cand2.videoId, 'VIDEO2');
 assert.equal(cand2.itag, 140);

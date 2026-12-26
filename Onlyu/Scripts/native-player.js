@@ -41,7 +41,7 @@
   }
 
   // 'idle' (web player), 'loading' (stream requested by the button), 'active' (the native player
-  // shows) or 'held' (paused while native loads, or until the user answers its failure alert).
+  // shows) or 'held' (paused while native loads, or until the web player takes over a failure).
   var state = 'idle';
   var reportTimer = null;
   var lastRect = '';
