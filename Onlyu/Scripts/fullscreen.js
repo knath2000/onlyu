@@ -81,13 +81,14 @@
 // v0.3.5: YouTube could be left believing it was fullscreen (it never heard the end of native
 //         fullscreen) and drew its fullscreen panel over the title and comments. That state is
 //         now reset when the video is really inline, and the panel is hidden by CSS.
+// v0.3.8: the row has a fifth button, "native player" (native-player.js), after the chevron.
 // v0.3.6: the top row is not placed again while nothing changed (same portal, children, inline
 //         styles and player size, all buttons present, no element added or removed), and the
 //         hit test runs only after a pass that moved something.
 (function () {
   'use strict';
 
-  var VERSION = '0.3.7';
+  var VERSION = '0.3.8';
 
   // Rests while this web view is covered (page-idle.js).
   function every(fn, ms) {
@@ -771,7 +772,8 @@
         'html.onlyu-controls [data-onlyu-top-controls="1"] > [data-onlyu-top-kind="CC"],',
         'html.onlyu-controls [data-onlyu-top-controls="1"] > [data-onlyu-top-kind="settings"],',
         'html.onlyu-controls [data-onlyu-top-controls="1"] > [data-onlyu-top-kind="PiP"],',
-        'html.onlyu-controls [data-onlyu-top-controls="1"] > [data-onlyu-top-kind="chevron"] {',
+        'html.onlyu-controls [data-onlyu-top-controls="1"] > [data-onlyu-top-kind="chevron"],',
+        'html.onlyu-controls [data-onlyu-top-controls="1"] > [data-onlyu-top-kind="native"] {',
         '  display: inline-flex !important; align-items: center !important; justify-content: center !important;',
         '  width: 40px !important; height: 40px !important; border-radius: 50% !important;',
         '  background: rgba(0, 0, 0, 0.38) !important;',
@@ -1074,10 +1076,10 @@
     if (!el) { return false; }
     try {
       if (el.getAttribute && (el.getAttribute('data-onlyu-pip-button') === '1' ||
-          el.getAttribute('data-onlyu-miniplayer-chevron') === '1')) { return true; }
+          el.getAttribute('data-onlyu-miniplayer-chevron') === '1' || el.getAttribute('data-onlyu-native-button') === '1')) { return true; }
       var cls = String((el.getAttribute && el.getAttribute('class')) || el.className || '');
-      if (/\bonlyu-pip-button\b|\bonlyu-miniplayer-chevron\b|\bonlyu-miniplayer-controls\b|\bonlyu-mini-pause\b|\bonlyu-mini-close\b/.test(cls)) { return true; }
-      if (el.closest && el.closest('[data-onlyu-pip-button="1"], [data-onlyu-miniplayer-chevron="1"], .onlyu-miniplayer-controls, [data-onlyu-top-controls="1"]')) { return true; }
+      if (/\bonlyu-pip-button\b|\bonlyu-miniplayer-chevron\b|\bonlyu-native-button\b|\bonlyu-miniplayer-controls\b|\bonlyu-mini-pause\b|\bonlyu-mini-close\b/.test(cls)) { return true; }
+      if (el.closest && el.closest('[data-onlyu-pip-button="1"], [data-onlyu-miniplayer-chevron="1"], [data-onlyu-native-button="1"], .onlyu-miniplayer-controls, [data-onlyu-top-controls="1"]')) { return true; }
     } catch (e) {}
     return false;
   }
@@ -1366,9 +1368,9 @@
     try {
       // Anything inside the top-controls portal is managed by Onlyu (our own buttons and the
       // moved YouTube buttons) — never re-discovered by scans or touched by other passes.
-      if (el && el.closest && el.closest('[' + PIP_BUTTON_ATTR + '="1"], [data-onlyu-miniplayer-chevron="1"], .onlyu-miniplayer-controls, [data-onlyu-top-controls="1"]')) { return true; }
+      if (el && el.closest && el.closest('[' + PIP_BUTTON_ATTR + '="1"], [data-onlyu-miniplayer-chevron="1"], [data-onlyu-native-button="1"], .onlyu-miniplayer-controls, [data-onlyu-top-controls="1"]')) { return true; }
       var cls = String((el && el.getAttribute && el.getAttribute('class')) || (el && el.className) || '');
-      return /\bonlyu-pip-button\b|\bonlyu-miniplayer-chevron\b|\bonlyu-miniplayer-controls\b/.test(cls);
+      return /\bonlyu-pip-button\b|\bonlyu-miniplayer-chevron\b|\bonlyu-native-button\b|\bonlyu-miniplayer-controls\b/.test(cls);
     } catch (e) { return false; }
   }
 
@@ -1401,7 +1403,7 @@
       var t = target;
       if (t.tagName && t.tagName.toUpperCase() === 'VIDEO') { return true; }
       if (t.closest) {
-        if (t.closest('button, a, [role="button"], .ytp-chrome-top, .ytp-chrome-bottom, .ytp-chrome-controls, player-top-controls, [class*="player-top-controls"], .player-controls-top, .ytp-overlay, [data-onlyu-pip-button="1"], [data-onlyu-miniplayer-chevron="1"], .onlyu-miniplayer-controls, [data-onlyu-top-controls="1"]')) { return false; }
+        if (t.closest('button, a, [role="button"], .ytp-chrome-top, .ytp-chrome-bottom, .ytp-chrome-controls, player-top-controls, [class*="player-top-controls"], .player-controls-top, .ytp-overlay, [data-onlyu-pip-button="1"], [data-onlyu-miniplayer-chevron="1"], [data-onlyu-native-button="1"], .onlyu-miniplayer-controls, [data-onlyu-top-controls="1"]')) { return false; }
         if (t.closest('yt-progress-bar, [role="slider"], input, label') || t.closest(AUTOHIDE_MENU_SELECTOR)) { return false; }
         // YouTube's own full-width player-tap surface inside the overlay is "video", not "control".
         if (t.closest('.player-controls-background, .player-controls-background-container')) { return true; }
@@ -1780,7 +1782,7 @@
     if (el.parentNode !== layer) {
       try { layer.appendChild(el); } catch (e) {}
     }
-    // Tag every portal child by kind (autoplay | CC | settings | PiP | chevron): the CSS
+    // Tag every portal child by kind (autoplay | CC | settings | PiP | chevron | native): the CSS
     // shows/re-enables interaction only for [data-onlyu-top-kind] children, and the hit test
     // lists each control by its kind.
     if (!isOnlyu) { isolatePortalControl(el); }
@@ -1812,8 +1814,8 @@
   function placeOnlyuSlots(layer, pr) {
     if (!layer || !pr) { return; }
     // The top row over the video, left to right:
-    //   chevron (40px) · autoplay · CC · settings · PiP (40px)
-    // Chevron at the left edge, PiP at the right edge, the YouTube controls distributed in
+    //   chevron (40px) · native (40px) · autoplay · CC · settings · PiP (40px)
+    // Chevron at the left edge with the native player button after it, PiP at the right edge, the YouTube controls distributed in
     // between from their measured slots without overlapping each other or the corners.
     var pip = layer.querySelector('[' + PIP_BUTTON_ATTR + '="1"]');
     var chevron = layer.querySelector('[data-onlyu-miniplayer-chevron="1"]');
@@ -1836,6 +1838,11 @@
       chevron.__onlyuSlot = chevronSlot;
       left = chevronX + TOP_ROW_BTN_SIZE + TOP_ROW_GAP;
     }
+    var native = layer.querySelector('[data-onlyu-native-button="1"]');
+    if (native) {
+      placePortalChild(native, { x: left, y: TOP_ROW_Y, w: TOP_ROW_BTN_SIZE, h: TOP_ROW_BTN_SIZE }, 'native', true);
+      left += TOP_ROW_BTN_SIZE + TOP_ROW_GAP;
+    }
     if (pip) {
       var pipSlot = { x: pipX, y: pipY, w: TOP_ROW_BTN_SIZE, h: TOP_ROW_BTN_SIZE };
       placePortalChild(pip, pipSlot, 'PiP', true);
@@ -1848,10 +1855,10 @@
     try {
       for (var k = 0; k < layer.children.length; k++) {
         var kd = layer.children[k];
-        if (!kd || kd === pip || kd === chevron) { continue; }
+        if (!kd || kd === pip || kd === chevron || kd === native) { continue; }
         if (!(kd.getAttribute && kd.getAttribute('data-onlyu-top-kind'))) { continue; }
         var kind = kd.getAttribute('data-onlyu-top-kind');
-        if (kind === 'PiP' || kind === 'chevron') { continue; }
+        if (kind === 'PiP' || kind === 'chevron' || kind === 'native') { continue; }
         var sx = parseInt(kd.getAttribute('data-onlyu-top-x'), 10);
         var sy = parseInt(kd.getAttribute('data-onlyu-top-y'), 10);
         var sw = parseInt(kd.getAttribute('data-onlyu-top-w'), 10);
@@ -1989,6 +1996,8 @@
         if (hostEl && hostEl.el) {
           var strayChevron = hostEl.el.querySelector('[data-onlyu-miniplayer-chevron="1"]');
           if (strayChevron && strayChevron.parentNode !== layer) { layer.appendChild(strayChevron); }
+          var strayNative = hostEl.el.querySelector('[data-onlyu-native-button="1"]');
+          if (strayNative && strayNative.parentNode !== layer) { layer.appendChild(strayNative); }
           var strayPip = hostEl.el.querySelector('[' + PIP_BUTTON_ATTR + '="1"]');
           if (strayPip && strayPip.parentNode !== layer) { layer.appendChild(strayPip); }
         }
@@ -2061,7 +2070,7 @@
       var cx = Math.round(r.left + r.width / 2);
       var cy = Math.round(r.top + r.height / 2);
       var hit = document.elementFromPoint(cx, cy);
-      var self = hit && (hit === child || (child.contains && child.contains(hit)) || (hit.closest && hit.closest('[' + PIP_BUTTON_ATTR + '="1"], [data-onlyu-miniplayer-chevron="1"]')));
+      var self = hit && (hit === child || (child.contains && child.contains(hit)) || (hit.closest && hit.closest('[' + PIP_BUTTON_ATTR + '="1"], [data-onlyu-miniplayer-chevron="1"], [data-onlyu-native-button="1"]')));
       var kind = (child.getAttribute && child.getAttribute('data-onlyu-top-kind')) || (isOnlyuNode(child) ? 'onlyu' : '?');
       var style = window.getComputedStyle ? window.getComputedStyle(child) : null;
       lines.push(kind + ' rect=' + Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) +

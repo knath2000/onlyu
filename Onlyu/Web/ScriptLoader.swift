@@ -34,6 +34,8 @@ struct ScriptLoader {
         Module(name: "watch-lifecycle", injectionTime: .atDocumentEnd, forMainFrameOnly: true),
         // Miniplayer: page-side card + top-left chevron button (`window.__onlyuMini`, top frame only).
         Module(name: "miniplayer", injectionTime: .atDocumentEnd, forMainFrameOnly: true),
+        // Optional native player: its button and the hand-over (`window.__onlyuNativePlayer`).
+        Module(name: "native-player", injectionTime: .atDocumentEnd, forMainFrameOnly: true),
         // Stage 2 router: browse /watch taps → openWatch; watch back → watchExit (top frame only).
         Module(name: "watch-router", injectionTime: .atDocumentEnd, forMainFrameOnly: true),
         // Native bottom tab bar support: hide YouTube's pivot bar, report tab/avatar state,

@@ -368,6 +368,9 @@ final class BrowserController: NSObject {
     var onQueueNext: (() -> Bool)?
     var onQueuePrevious: ((Double) -> Bool)?
     private var nativeVideoSpike: NativeVideoSpike!
+    private var nativePlayer: NativePlayer!
+    /// Set by `BrowserModel`: whether a video ending now moves the queue on.
+    var onQueueWillAdvance: ((String) -> Bool)?
 
     init(diagnostics: DiagnosticsStore) {
         self.diagnostics = diagnostics
@@ -394,6 +397,18 @@ final class BrowserController: NSObject {
                 diagnostics: diagnostics
             )
         )
+        nativePlayer = NativePlayer(
+            webViewProvider: { [weak self] in self?.watchWebView },
+            diagnostics: diagnostics,
+            nowPlaying: nowPlaying
+        )
+        nativePlayer.onActivate = { [weak self] in
+            self?.nativeAudioHandoff.stop()
+            self?.backgroundKeeper.yieldToNative()
+        }
+        nativePlayer.onBackgroundExit = { [weak self] in self?.backgroundKeeper.takeOverFromNative() }
+        nativePlayer.onEnded = { [weak self] event in self?.nativeVideoEnded(event) }
+        backgroundKeeper.isNativeVideoActive = { [weak self] in self?.nativePlayer.isActive == true }
         nativeVideoSpike = NativeVideoSpike(
             webViewProvider: { [weak self] in self?.watchWebView },
             diagnostics: diagnostics
@@ -715,6 +730,10 @@ final class BrowserController: NSObject {
                    keepsView: Bool = false) {
         guard Self.isValidVideoId(videoId) else { return }
         nativeVideoSpike?.stop(restoreWeb: false, log: "open-watch")
+        // The same video again carries on in the web player (from the start for the queue).
+        let resume: NativePlayer.Resume = nativePlayer.videoId != videoId ? .none
+            : (source == Self.queueSource ? .fromStart : .current)
+        nativePlayer.exit(reason: "open-\(source)", resume: resume)
         if source != Self.queueSource {
             if currentWatchVideoId == videoId, watchPresentation == .miniplayer, pendingWatch == nil {
                 expandWatch(source: "reopen-\(source)")
@@ -1408,6 +1427,7 @@ final class BrowserController: NSObject {
     /// card frame over the untouched browse web view. No navigation → playback is untouched.
     func collapseWatchToMiniplayer() {
         guard let wv = watchWebView, watchPresentation != .miniplayer else { return }
+        nativePlayer.exit(reason: "minimise", resume: .current)
         watchPresentation = .miniplayer
         rootView.bringSubviewToFront(wv)
         let target = miniplayerCardFrame()
@@ -1459,6 +1479,7 @@ final class BrowserController: NSObject {
         diagnostics.appendLog(script: "tabs", level: "info", message: "select \(tab)")
         cardRequestSerial += 1
         if watchWebView != nil, watchPresentation == .fullscreen {
+            nativePlayer.exit(reason: "tab-\(tab)", resume: .current)
             shrinkWatch(for: tab, serial: cardRequestSerial, attemptsLeft: Self.cardAttempts)
         }
         selectBrowseTab(tab)
@@ -1525,6 +1546,7 @@ final class BrowserController: NSObject {
     func dismissWatch(source: String) {
         guard let wv = watchWebView else { return }
         nativeVideoSpike?.stop(restoreWeb: false, log: "watch-closed")
+        nativePlayer.exit(reason: "watch-closed", resume: .none)
         cancelPendingWatch()
         hideWatchCover(animated: false)
         // Before `.hidden`, so the page is told while it is still the playback owner.
@@ -1897,6 +1919,7 @@ extension BrowserController: WKNavigationDelegate {
         diagnostics.appendLog(script: "web", level: "warn",
                               message: "\(isWatch ? "watch" : "browse") page process died; reloading")
         if isWatch {
+            nativePlayer.exit(reason: "web-process-ended", resume: .none)
             watchDocumentReady = false
             watchSpaReady = false
             // A video still opening is loaded again so its token gets attached to the new page.
@@ -1964,6 +1987,7 @@ extension BrowserController: WKScriptMessageHandler {
         case let .watchRoute(videoId, _):
             if fromWatch, let videoId, Self.isValidVideoId(videoId) {
                 currentWatchVideoId = videoId
+                leaveNativePlayer(ifNotShowing: videoId)
             }
         case .watchExit:
             dismissWatch(source: "watch-back")
@@ -1989,13 +2013,18 @@ extension BrowserController: WKScriptMessageHandler {
         case let .player(event):
             // A closed watch page can still report its last events.
             guard watchWebView == nil || (fromWatch && watchPresentation != .hidden) else { break }
+            if fromWatch, event.event == "videoChanged" || event.event == "playing", let id = event.videoId {
+                leaveNativePlayer(ifNotShowing: id)
+            }
             if event.event == "ended" { backgroundKeeper?.holdForNextVideo() }
             if event.event == "playing" { backgroundKeeper?.nextVideoStarted() }
             onPlayerEvent?(event)
         case let .nativeAudio(message):
-            if fromWatch { nativeAudioHandoff?.handle(message) }
+            if fromWatch, !nativePlayer.isActive { nativeAudioHandoff?.handle(message) }
         case let .nativeVideo(message):
             if fromWatch { handleNativeVideoMessage(message) }
+        case let .nativePlayer(message):
+            if fromWatch { handleNativePlayerMessage(message) }
         default:
             break
         }
@@ -2038,6 +2067,40 @@ extension BrowserController: QueuePlaybackHost {
     }
 }
 
+// MARK: - Optional native player
+
+extension BrowserController {
+    private func handleNativePlayerMessage(_ message: NativePlayerMessage) {
+        switch message.action {
+        case "request":
+            guard watchPresentation == .fullscreen, pendingWatch == nil,
+                  message.videoId == currentWatchVideoId else { return }
+            nativePlayer.request(message)
+        case "rect":
+            if message.videoId == nativePlayer.videoId { nativePlayer.updateRect(message) }
+        default:
+            break
+        }
+    }
+
+    /// The page moved to another video: native stops and the new one plays in the web player.
+    private func leaveNativePlayer(ifNotShowing videoId: String) {
+        guard let native = nativePlayer.videoId, native != videoId else { return }
+        nativePlayer.exit(reason: "page-moved", resume: .none)
+    }
+
+    /// With a queue the ended video is handed on as usual and the next one plays in the web
+    /// player. Without one it stays on its last frame.
+    private func nativeVideoEnded(_ event: PlayerEvent) {
+        guard let videoId = event.videoId else { return }
+        if onQueueWillAdvance?(videoId) == true {
+            backgroundKeeper.holdForNextVideo()
+            nativePlayer.exit(reason: "ended-queue", resume: .none)
+        }
+        onPlayerEvent?(event)
+    }
+}
+
 // MARK: - Lock screen next / previous
 
 extension BrowserController {
@@ -2064,7 +2127,9 @@ extension BrowserController {
         diagnostics.appendLog(script: "queue", level: "info",
                               message: "remote-control: previous received at \(Int(position))s")
         if onQueuePrevious?(position) == true { return }
-        if nativeAudioHandoff.ownsRemoteCommands {
+        if nativePlayer.isActive {
+            nativePlayer.remoteRestart()
+        } else if nativeAudioHandoff.ownsRemoteCommands {
             nativeAudioHandoff.remoteRestart()
         } else {
             backgroundKeeper.restartVideo()

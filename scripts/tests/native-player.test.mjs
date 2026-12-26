@@ -1,0 +1,191 @@
+// Node harness for Onlyu/Scripts/native-player.js (docs/USERSCRIPTS.md §11).
+// Run: node scripts/tests/native-player.test.mjs Onlyu/Scripts/native-player.js
+import fs from 'node:fs';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+
+const code = fs.readFileSync(process.argv[2], 'utf8');
+
+function element(tag) {
+  return {
+    tagName: tag.toUpperCase(),
+    attrs: {},
+    children: [],
+    listeners: {},
+    parentNode: null,
+    setAttribute(name, value) { this.attrs[name] = String(value); },
+    getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; },
+    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+    appendChild(child) {
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    },
+    removeChild(child) {
+      this.children.splice(this.children.indexOf(child), 1);
+      child.parentNode = null;
+    },
+    fire(type, extra = {}) {
+      for (const fn of this.listeners[type] || []) {
+        fn({ type, stopPropagation() {}, preventDefault() {}, ...extra });
+      }
+    },
+  };
+}
+
+function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghijk' } = {}) {
+  const messages = [];
+  const calls = [];
+  const timers = [];
+  const layer = element('div');
+  const head = element('head');
+  const video = { currentTime: 42.5, playbackRate: 1.5, paused: false, ended: false, duration: 600 };
+  const data = { title: 'A title', author: 'A channel', isLive: false };
+  const rect = { left: 0, top: 60, width: 393, height: 221 };
+  const classes = new Set();
+  let top = 0;
+
+  const document = {
+    head,
+    documentElement: { classList: { contains: (name) => classes.has(name) } },
+    createElement: element,
+    createElementNS: (ns, tag) => element(tag),
+    getElementById(id) {
+      if (id === 'movie_player') return { getVideoData: () => data, seekTo: (t, ahead) => calls.push(['player-seek', t, ahead]) };
+      if (id === 'player-container-id') return { getBoundingClientRect: () => ({ ...rect }) };
+      return head.children.find((c) => c.id === id) || null;
+    },
+    querySelector(selector) {
+      if (selector === '[data-onlyu-top-controls="1"]') return layer;
+      if (selector === '[data-onlyu-native-button="1"]') {
+        return layer.children.find((c) => c.getAttribute('data-onlyu-native-button') === '1') || null;
+      }
+      if (/video/.test(selector)) return video;
+      return null;
+    },
+    addEventListener() {},
+  };
+  const window = {
+    __onlyuRole: role,
+    __onlyuTopControls: { place: () => { top += 1; } },
+    __onlyuBg: {
+      remotePause() { calls.push(['pause']); video.paused = true; },
+      remotePlay() { calls.push(['play']); video.paused = false; },
+      remoteSeek(t) { calls.push(['seek', t]); video.currentTime = t; },
+    },
+    webkit: { messageHandlers: { onlyu: { postMessage: (m) => messages.push(m) } } },
+    location: { hostname: 'm.youtube.com', pathname, search },
+    innerWidth: 393,
+    scrollX: 0,
+    scrollY: 0,
+    ytcfg: { get: (key) => ({ HL: 'en', GL: 'US' })[key] },
+    addEventListener() {},
+  };
+  window.window = window;
+  window.top = window;
+  const context = {
+    window, document, location: window.location,
+    setInterval: (fn) => { timers.push(fn); return timers.length; },
+    clearInterval: (id) => { timers[id - 1] = null; },
+    Date, Math, JSON, String, Object, Infinity, isFinite,
+  };
+  vm.runInNewContext(code, context, { filename: 'native-player.js' });
+  return {
+    api: window.__onlyuNativePlayer,
+    window, messages, calls, layer, video, data, rect, classes,
+    placed: () => top,
+    button: () => document.querySelector('[data-onlyu-native-button="1"]'),
+    tick: () => timers.filter(Boolean).forEach((fn) => fn()),
+    sent: (action) => messages.filter((m) => m.type === 'nativePlayer' && m.action === action),
+  };
+}
+
+// --- the button, and what a tap reports -------------------------------------------
+{
+  const page = makePage();
+  assert.ok(page.button(), 'button added to the top row');
+  assert.equal(page.placed(), 1, 'fullscreen.js is asked to place it');
+  assert.equal(page.sent('request').length, 0, 'nothing is asked before a tap');
+
+  page.window.scrollY = 30;
+  page.button().fire('click');
+  page.button().fire('click');
+  const sent = page.sent('request');
+  assert.equal(sent.length, 1, 'one request per tap');
+  assert.equal(sent[0].videoId, 'abcdefghijk');
+  assert.equal(sent[0].time, 42.5);
+  assert.equal(sent[0].rate, 1.5);
+  assert.equal(sent[0].title, 'A title');
+  assert.equal(sent[0].channel, 'A channel');
+  assert.deepEqual([sent[0].x, sent[0].y, sent[0].width, sent[0].height, sent[0].viewportWidth],
+    [0, 90, 393, 221, 393], 'position in document coordinates');
+  assert.equal(page.calls.length, 0, 'the web video keeps playing while the stream loads');
+}
+
+// --- hidden on Shorts, live, off the watch page and in the miniplayer ------------------
+{
+  assert.ok(!makePage({ pathname: '/shorts/abcdefghijk', search: '' }).button(), 'no button on Shorts');
+  const page = makePage();
+  page.data.isLive = true;
+  page.tick();
+  assert.ok(!page.button(), 'no button on a live video');
+  page.data.isLive = false;
+  page.tick();
+  assert.ok(page.button(), 'back for a normal video');
+  page.classes.add('onlyu-miniplayer');
+  page.tick();
+  assert.ok(!page.button(), 'no button in the miniplayer');
+  const browse = makePage({ role: 'browse' });
+  assert.ok(!browse.button(), 'nothing on the browse web view');
+  assert.equal(browse.api.passive, true);
+}
+
+// --- hand-over pauses with the strict pause, and hands back -----------------------
+{
+  const page = makePage();
+  assert.equal(JSON.parse(page.api.handover('another-id')).ok, false, 'another video is refused');
+  assert.equal(page.calls.length, 0);
+  const answer = JSON.parse(page.api.handover('abcdefghijk'));
+  assert.deepEqual(answer, { ok: true, time: 42.5, playing: true, rate: 1.5 });
+  assert.deepEqual(page.calls, [['pause']]);
+
+  page.calls.length = 0;
+  assert.equal(page.api.restore('abcdefghijk', 100, true, 2), true);
+  assert.deepEqual(page.calls, [['player-seek', 100, true], ['seek', 100], ['play']],
+    'YouTube\'s player is told the position before playback resumes');
+  assert.equal(page.video.playbackRate, 2);
+
+  page.calls.length = 0;
+  page.api.restore('abcdefghijk', 120, false, 1);
+  assert.deepEqual(page.calls, [['player-seek', 120, true], ['seek', 120]], 'a paused video stays paused');
+
+  page.calls.length = 0;
+  assert.equal(page.api.restore('another-id', 5, true, 1), false);
+  assert.equal(page.calls.length, 0, 'another video is left alone');
+}
+
+// --- position is reported again only while active, and only when it changes ----------
+{
+  const page = makePage();
+  page.api.reportRect();
+  assert.equal(page.sent('rect').length, 0);
+  page.api.setState('active');
+  assert.equal(page.sent('rect').length, 1);
+  page.tick();
+  assert.equal(page.sent('rect').length, 1, 'unchanged');
+  page.rect.width = 844;
+  page.tick();
+  assert.equal(page.sent('rect').length, 2, 'resized');
+  page.api.setState('idle');
+  page.rect.width = 393;
+  page.tick();
+  assert.equal(page.sent('rect').length, 2);
+
+  page.api.setState('loading');
+  assert.equal(page.button().getAttribute('aria-busy'), 'true');
+  page.button().fire('click');
+  assert.equal(page.sent('request').length, 0, 'no second request while loading');
+}
+
+console.log('native-player.js harness: all checks passed');

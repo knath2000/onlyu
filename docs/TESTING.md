@@ -703,3 +703,32 @@ It has no lock-screen controls, and starts at the beginning of the video.
 
 A live stream or other refused video logs `hls response … hls=0` or a status other than `OK`, and the
 web player is untouched.
+
+## 39. Optional native player (build 65)
+
+Install with `ONLYU_LAUNCH=0 scripts/run-device.sh`, then open Onlyu from the home screen. The
+button is in the video's top row, right of the minimise chevron. While Apple's player shows, the
+chevron is covered: use a tab or **Web player** to leave it.
+
+**Seen in the iOS 27.3 simulator (signed out):** the button, switching both ways with the position
+kept, scrolling with the page, fullscreen and back, a tab change to the miniplayer, and the refusal
+message (forced by a temporary edit). Lock, PiP, AirPlay, calls, headphones, queue advance and a real
+refusal were not tried there.
+
+| # | Check | Pass |
+| --- | --- | --- |
+| 39.a | Switch to native and back | Position kept both ways |
+| 39.b | Lock for 2 minutes, use the lock screen controls, unlock | Audio continues; controls work; picture returns |
+| 39.c | PiP, AirPlay, unplug headphones, take a call | PiP and AirPlay work; unplugging stays paused; playback resumes after the call |
+| 39.d | Queue: let a video end on screen, then one while locked | The next video plays in the web player |
+| 39.e | Tab change, tap a related video | Tab change goes to the miniplayer; a related video plays in the web player |
+| 39.f | An age-restricted video | A message shows; the web player is unaffected |
+| 39.g | Web playback, lock and PiP without touching the button | As before |
+| 39.h | A few videos on cellular, and on two later days | Play |
+
+**Stop rule:** as in §38. Copy Diagnostics (`native-player` lines) before closing the app.
+
+**Phone result (build 65, 2026-12-25):** reported as working great: the native player, background
+play and lock screen background play. No Diagnostics log was reviewed. Which rows were run beyond
+that was not reported, so queue advance, PiP, AirPlay, headphones, calls, the refusal message,
+cellular and later days (39.c–39.h) are still open. This does not close §38.

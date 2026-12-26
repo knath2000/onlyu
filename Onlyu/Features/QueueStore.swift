@@ -326,6 +326,12 @@ final class QueueStore: ObservableObject {
         save()
     }
 
+    /// Whether `advance()` would return an item.
+    var hasNext: Bool {
+        guard let index = currentIndex else { return false }
+        return repeatEnabled || index + 1 < items.count
+    }
+
     /// Moves to the next item and returns it, or nil after the last one. Shuffle picks among
     /// the items that haven't played; repeat starts another round once they all have.
     func advance() -> QueueItem? {

@@ -187,6 +187,19 @@ let A = "video000A", B = "video000B", C = "video000C", D = "video000D", E = "vid
         check(r.queue.next() && r.current == B && r.order == "AB", "forward again", r.order)
         check(r.queue.previous(position: 200) && r.current == A, "position is stale while loading")
     }
+    do { // Native player: whether an ended video would move the queue on.
+        let r = Rig(); r.open(A)
+        check(!r.queue.willAdvance(after: A), "no queue, no advance")
+        r.add(B)
+        check(r.queue.willAdvance(after: A), "a following item advances")
+        check(!r.queue.willAdvance(after: X), "another video does not")
+        r.finish(A)
+        check(!r.queue.willAdvance(after: B), "not while the next one loads")
+        r.event("playing", B)
+        check(!r.queue.willAdvance(after: B), "last item")
+        r.store.repeatEnabled = true
+        check(r.queue.willAdvance(after: B), "repeat goes round")
+    }
     do { // Input validation and lossy load.
         let r = Rig(); r.add("bad id!"); r.add(A, "explode")
         check(!r.store.isActive && r.host.plays.isEmpty, "bad id and unknown action rejected")

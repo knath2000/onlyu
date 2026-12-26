@@ -513,6 +513,28 @@ Only repeating timers rest; taps, media events, observers, ad-block dialogs and 
 - On `didEnterBackgroundNotification` (Phase 3): activate the audio session, take a `beginBackgroundTask`, call `window.__onlyuBg.resume()` with short retries, end the task when done or when the system expiration handler fires.
 - On `willEnterForegroundNotification`: end any pending background task, refresh diagnostics, and optionally re-activate the audio session.
 
+## Optional native player (build 65)
+
+`App/NativePlayer.swift` shows Apple's player for one video, only after the user taps the button that
+`native-player.js` puts in the video's top row. The web player stays the default.
+
+- **Request:** one cookie-free `IOS_PRODUCER` call, then its `hlsManifestUrl`. No retries, no other
+  client. A request serial drops late answers. The stream address is never logged.
+- **Switch:** the web video plays until the stream is ready, then `handover()` pauses it with
+  `__onlyuBg.remotePause()` and reports time, playing state and speed. `AVPlayerViewController` is a
+  child controller whose view sits in the watch web view's `scrollView`, so it scrolls with the page.
+- **Back:** `restore()` tells `movie_player.seekTo` as well as the video element. Moving only the
+  element was undone by YouTube as soon as play resumed (seen in the simulator).
+- **Ends native mode:** the Web player button and minimise or a tab change (web resumes); another
+  video, the page moving to one, a closed watch page or an ended web process (native stops); a
+  failure (web resumes); the end of a video when the queue has a next one (`ended` goes to
+  `QueueCoordinator`, which plays it in the web player).
+- **While active:** `BackgroundPlaybackKeeper` skips the pause guard, audio handoff, web resume,
+  web lock screen controls, interruption and route handling; `NativePlayer` handles the last two.
+  `nativeAudio` messages are ignored. The audio session is exclusive, and restored on exit.
+- **Lock:** the player is detached from its view except in Picture in Picture. If native mode ends
+  off screen, `takeOverFromNative()` gives the page its background cycle and lock screen controls.
+
 ## 11. Failure modes to design for
 
 | Failure | Detection | Fallback |

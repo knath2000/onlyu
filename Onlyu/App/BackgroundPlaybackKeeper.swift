@@ -69,6 +69,8 @@ final class BackgroundPlaybackKeeper {
     private var lifecycleGeneration = 0
     private var interruptionGeneration = 0
     private var enteredBackground = false
+    /// While Apple's player owns playback this keeper only tracks where the app is.
+    var isNativeVideoActive: () -> Bool = { false }
 
     init(
         webViewProvider: @escaping () -> WKWebView?,
@@ -162,6 +164,7 @@ final class BackgroundPlaybackKeeper {
         let generation = lifecycleGeneration
         enteredBackground = false
         pauseGuard.disarm()
+        guard !isNativeVideoActive() else { return }
         Task { [weak self] in
             guard let self, !self.enteredBackground, self.lifecycleGeneration == generation else { return }
             let state = await self.evaluateNumber(Self.prepareDepartureJS)
@@ -191,6 +194,8 @@ final class BackgroundPlaybackKeeper {
         // Mute/pause the native player and ask the page to re-sync before WebKit returns.
         let wasBackground = enteredBackground
         enteredBackground = false
+        // The native player keeps its exclusive session, and the web video stays paused.
+        guard !isNativeVideoActive() else { return }
         if wasBackground {
             nativeHandoff.didBecomeActive()
             webFallbackRemote.uninstall()
@@ -217,6 +222,10 @@ final class BackgroundPlaybackKeeper {
         guard !enteredBackground else { return }
         enteredBackground = true
         let generation = lifecycleGeneration
+        guard !isNativeVideoActive() else {
+            diagnostics.appendLog(script: "background", level: "debug", message: "entered background (native player)")
+            return
+        }
         // Read once: the native handoff and the page must agree on who keeps playing.
         let keepWeb = pauseGuard.isArmed
         let activated = PlaybackAudioSession.activate()
@@ -304,6 +313,7 @@ final class BackgroundPlaybackKeeper {
     // MARK: Audio-session interruptions / route changes
 
     private func handleRouteChange(_ note: Notification) {
+        guard !isNativeVideoActive() else { return }
         let raw = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) ?? 0
         let reason = AVAudioSession.RouteChangeReason(rawValue: raw).map(String.init(describing:)) ?? String(raw)
         let detail = "audio route change reason=\(reason) (\(raw)) session=\(PlaybackAudioSession.statusText())"
@@ -361,7 +371,7 @@ final class BackgroundPlaybackKeeper {
     }
 
     private func handleInterruption(_ note: Notification) {
-        guard let info = note.userInfo,
+        guard !isNativeVideoActive(), let info = note.userInfo,
               let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
 
@@ -468,6 +478,22 @@ final class BackgroundPlaybackKeeper {
     /// Lock screen "previous" with nowhere to go back to.
     func restartVideo() {
         webFallbackRemote.remoteRestart()
+    }
+
+    /// Native playback stopped off screen (ended or failed). The page never heard the app
+    /// leave, so it is told now, then the web player gets the lock screen.
+    func takeOverFromNative() {
+        guard enteredBackground else { return }
+        holdForNextVideo()
+        webViewProvider()?.evaluateJavaScript(Self.leaveForegroundJS(keepWeb: true), completionHandler: nil)
+        webFallbackRemote.videoWillChange()
+        webFallbackRemote.install()
+    }
+
+    /// The native player is taking over: the web lock screen controls go.
+    func yieldToNative() {
+        resumeTask?.cancel()
+        webFallbackRemote.uninstall()
     }
 
     /// The lock screen asked for another video, or the queue moved on. Off screen the web

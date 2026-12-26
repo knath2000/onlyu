@@ -157,6 +157,11 @@ final class QueueCoordinator {
         discardPendingDetour()
     }
 
+    /// Whether `ended` for this video would start another one.
+    func willAdvance(after videoId: String) -> Bool {
+        transition == nil && store.currentItem?.videoId == videoId && store.hasNext
+    }
+
     // MARK: Player events
 
     func handle(_ event: PlayerEvent) {

@@ -456,7 +456,7 @@ const logs = () => messages.filter((m) => m.type === 'log').map((m) => m.message
 
 // --- install -------------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.3.7'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.3.8'),
   'scriptInstalled posted'
 );
 
@@ -1325,6 +1325,37 @@ leaving = false; // back in the app
   await new Promise((resolve) => setTimeout(resolve, 900));
   assert.equal(settingsButton.parentNode, portalNode(), 'placed on return');
   delete window.__onlyuBg;
+}
+
+// --- the five-button row (v0.3.8): native player after the chevron ----------------
+{
+  const portal = portalNode();
+  const nativeButton = new FakeNode('button');
+  nativeButton.className = 'onlyu-native-button';
+  nativeButton.attrs['data-onlyu-native-button'] = '1';
+  // Earlier cases rebuild the portal; put the chevron back as miniplayer.js would.
+  portal.appendChild(chevronButton);
+  portal.appendChild(nativeButton);
+  window.__onlyuFs.placeControls();
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  window.__onlyuFs.placeControls();
+
+  assert.equal(nativeButton.getAttribute('data-onlyu-top-kind'), 'native');
+  assert.equal(nativeButton.style.props.left.value, '60px', 'after the chevron');
+  assert.equal(nativeButton.style.props.top.value, '8px', 'on the row');
+  const boxes = portal.children
+    .filter((node) => node.getAttribute('data-onlyu-top-kind'))
+    .map((node) => ({
+      kind: node.getAttribute('data-onlyu-top-kind'),
+      left: parseFloat(node.style.props.left.value),
+      width: parseFloat(node.style.props.width.value),
+    }))
+    .sort((a, b) => a.left - b.left);
+  assert.deepEqual(boxes.map((b) => b.kind).slice(0, 2), ['chevron', 'native']);
+  assert.equal(boxes.length, 6, 'chevron, native, autoplay, CC, settings, PiP');
+  for (let i = 1; i < boxes.length; i++) {
+    assert.ok(boxes[i].left >= boxes[i - 1].left + boxes[i - 1].width, boxes[i].kind + ' does not overlap ' + boxes[i - 1].kind);
+  }
 }
 
 console.log('fullscreen.js harness: all checks passed');

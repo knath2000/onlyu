@@ -33,6 +33,8 @@ enum BridgeMessage: Equatable {
     case nativeAudio(NativeAudioMessage)
     /// Phase 0 native AVPlayer video spike (`native-video.js`): player rect + overlay state.
     case nativeVideo(NativeVideoMessage)
+    /// The optional native player (`native-player.js`): the button was tapped, or the player moved.
+    case nativePlayer(NativePlayerMessage)
     case unknown(type: String)
 
     init?(body: Any) {
@@ -105,6 +107,8 @@ enum BridgeMessage: Equatable {
             self = .nativeAudio(NativeAudioMessage(dictionary: dictionary))
         case "nativeVideo":
             self = .nativeVideo(NativeVideoMessage(dictionary: dictionary))
+        case "nativePlayer":
+            self = .nativePlayer(NativePlayerMessage(dictionary: dictionary))
         default:
             self = .unknown(type: type)
         }
@@ -279,6 +283,39 @@ struct NativeVideoMessage: Equatable {
         contentRange = dictionary["contentRange"] as? String
         bytes = (dictionary["bytes"] as? NSNumber)?.intValue
         error = dictionary["error"] as? String
+    }
+}
+
+/// Messages from `native-player.js` to `NativePlayer`. The rect is in the page's document
+/// coordinates, in CSS pixels.
+struct NativePlayerMessage: Equatable {
+    var action: String
+    var videoId: String?
+    var title: String?
+    var channel: String?
+    var hl: String?
+    var gl: String?
+    var time: Double?
+    var x: Double?
+    var y: Double?
+    var width: Double?
+    var height: Double?
+    var viewportWidth: Double?
+
+    init(dictionary: [String: Any]) {
+        func number(_ key: String) -> Double? { (dictionary[key] as? NSNumber)?.doubleValue }
+        action = dictionary["action"] as? String ?? ""
+        videoId = dictionary["videoId"] as? String
+        title = dictionary["title"] as? String
+        channel = dictionary["channel"] as? String
+        hl = dictionary["hl"] as? String
+        gl = dictionary["gl"] as? String
+        time = number("time")
+        x = number("x")
+        y = number("y")
+        width = number("width")
+        height = number("height")
+        viewportWidth = number("viewportWidth")
     }
 }
 

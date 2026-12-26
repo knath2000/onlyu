@@ -38,6 +38,7 @@ run native-audio node scripts/tests/native-audio.test.mjs Onlyu/Scripts/native-a
 run native-video node scripts/tests/native-video.test.mjs Onlyu/Scripts/native-video.js
 run ui-cleanup node scripts/tests/ui-cleanup.test.mjs Onlyu/Scripts/ui-cleanup.js
 run queue-bridge node scripts/tests/queue-bridge.test.mjs Onlyu/Scripts/queue-bridge.js
+run native-player node scripts/tests/native-player.test.mjs Onlyu/Scripts/native-player.js
 run watch-lifecycle node scripts/tests/watch-lifecycle.test.mjs Onlyu/Scripts/watch-lifecycle.js
 run watch-audio-gate node scripts/tests/watch-audio-gate.test.mjs Onlyu/Scripts/watch-audio-gate.js
 run miniplayer node scripts/tests/miniplayer.test.mjs Onlyu/Scripts/miniplayer.js

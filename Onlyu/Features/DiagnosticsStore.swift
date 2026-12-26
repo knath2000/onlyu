@@ -107,6 +107,9 @@ final class DiagnosticsStore: ObservableObject {
         case let .tabSelect(tab):
             Log.log(script: "tabs", level: "debug", message: "tabSelect \(tab)")
 
+        case let .nativePlayer(message):
+            Log.log(script: "native-player", level: "debug", message: "\(message.action) video=\(message.videoId ?? "-")")
+
         case .nativeAudio:
             // Native player logs its own events; sync messages are high-frequency, don't log them.
             break

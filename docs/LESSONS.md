@@ -23,6 +23,8 @@ A summary as of 2026-12-25 (build 64; the table does not list every build after 
 
 Still to build: Phase 6 (hardening, diagnostics, polish). A native video player from direct file URLs was dropped; an HLS one is being checked (below). The sleep timer and Shorts hiding were removed from the plan.
 
+- **Optional native player (build 65, 2026-12-25):** a button on the watch page switches that video to Apple's player at the same position. On the phone, the player, background play and lock screen background play were reported working. Queue advance, PiP, AirPlay, calls, headphones, cellular and later days are not recorded (TESTING.md §39).
+
 ## Lessons: iOS and WebKit
 
 - **A playing clock doesn't mean a moving picture.** After a return, audio can run while the picture is frozen; `paused` and `currentTime` both look healthy. Check that new frames keep coming (`requestVideoFrameCallback`): one frame can be drawn by a seek on a picture that then stays frozen.
@@ -54,6 +56,9 @@ Still to build: Phase 6 (hardening, diagnostics, polish). A native video player 
 - **Don't count on the end-fullscreen event.** YouTube leaves fullscreen only on `webkitendfullscreen`, which Onlyu swallows on a PiP switch and WebKit does not always send. Correct the state from the video's actual mode, and don't send a fake event: `background.js` and YouTube's resume logic listen to it.
 - **Menus change the URL.** YouTube adds `#bottom-sheet` a few ms after the settings cog is clicked. Compare pages by origin, path and query, never `location.href`. The settings recovery cancelled itself this way, and its harness passed because it never changed the URL.
 
+- Seeking only the `<video>` element after a pause can be undone: YouTube's player put it back when play resumed. Tell `movie_player.seekTo` as well (build 65, seen in the simulator).
+- HLS from one cookie-free request works where direct file links did not. Ask only on a tap, never retry, and fall back to the web player.
+
 ## Lessons: tools and testing
 
 - **Compile a device-only test in; don't rely on a launch variable.** A variable lasts for that one launch, so the test vanishes when the app is opened from the home screen. `ONLYU_NATIVE_VIDEO_SPIKE=1 scripts/run-device.sh` now sets a compile condition.
@@ -79,7 +84,7 @@ Plan a stage, add logging where the cause is unknown, build with harness cases, 
 ## Known limits and open checks
 
 - Videos whose page offers no direct audio link have no native audio handoff (build 64): a short gap is possible when locking from fullscreen or PiP.
-- The HLS native test is not yet shown to be dependable, and native playback would not be recorded in YouTube history (PLAN.md, "HLS re-check").
+- HLS native playback is not yet shown to be dependable, and it is not recorded in YouTube history (PLAN.md, "HLS re-check").
 - Fullscreen and PiP are outside the pause guard: locking there still switches players or resumes after a pause, so a short dip is possible.
 - Whether iOS pauses PiP on lock, and whether a PiP window was visible when WebKit reported PiP, are not proven (build 57). The `PiP pause` lines log `mode=`, `pipElement=` and `pipWanted=`.
 - Taking the exclusive audio session on lock could still cause a small gap; check the `no gap` / `audio gap` lines before changing it.

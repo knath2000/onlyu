@@ -1096,3 +1096,17 @@ v0.1.0 (build 60). `window.__onlyuPage.every(fn, ms)` registers a repeating time
 Registered: `native-audio.js` sync tick (250 ms), `miniplayer.js` sweep (700 ms), `queue-bridge.js` sweep (1 s), `fullscreen.js` sweep and arm (2 s), `tab-bar.js` reconcile (500 ms). Each falls back to `setInterval` when the helper is missing, as in subframes.
 
 **Away from the app** (`__onlyuBg.isLeaving()`): `fullscreen.js` v0.3.7 skips PiP-button and top-row placement and `miniplayer.js` v0.7.9 skips chevron work. `background.js` v0.9.8 runs both once at the end of `enterForeground`. PiP permission, fullscreen reconciliation, the card, queue tracking and audio sync keep running.
+
+---
+
+## 11. `native-player.js` — injected at document end, top frame only; acts on the watch web view
+
+v0.1.0 (build 65). Adds the "native player" button to the portal row (`fullscreen.js` v0.3.8 places
+it after the chevron). Not shown on Shorts, live videos or in the miniplayer. A tap posts
+`{type:"nativePlayer", action:"request", videoId, title, channel, time, rate, hl, gl, x, y, width,
+height, viewportWidth}`; the rect is in document coordinates. While active it posts `action:"rect"`
+when the player moves or changes size (checked every 500 ms and on resize).
+
+`window.__onlyuNativePlayer`: `setState("idle"|"loading"|"active")`, `handover(videoId)` (returns
+JSON `{ok, time, playing, rate}` and pauses with `__onlyuBg.remotePause()`),
+`restore(videoId, time, playing, rate)`. See ARCHITECTURE.md, "Optional native player".
