@@ -830,4 +830,8 @@ The check is not worked around (project rule), so a block should not get in the 
 - `native-audio.js` v0.2.11 logs whether the page has its own stream (`hls=0/1`). If ordinary videos show `hls=1`, using that stream gets its own plan.
 - Phone checks: TESTING §48.
 
-Result (2026-12-25): installed on the phone and reported as working great. Which checks were run was not reported and no Diagnostics log was reviewed.
+Result (2026-12-25): installed on the phone and reported as working great. Which checks were run was not reported. Two Diagnostics logs, reviewed afterwards, showed:
+
+- A real block on Wi-Fi with the VPN off (IPv6): the web player took over within about a second and started playing.
+- The same video had played natively with the VPN on (IPv4), so the video is not the cause. IPv6 itself against those addresses is still not separated.
+- `hls=0` on the watch page while the native request got a stream (one video sampled), so there is no case yet for a plan to use the page's stream.

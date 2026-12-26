@@ -606,8 +606,14 @@ video IDs, titles, URLs or addresses. `NativePlayer` fills it from `URLSessionTa
 
 **What the logs showed (build 73).** YouTube refused three requests with the bot check, all sent over
 IPv6, on home Wi-Fi and on cellular. One request over IPv4, through a VPN, worked. So the address
-YouTube sees matters, probably together with the native request's unproven identity. It isn't proven
-whether the cause is IPv6 itself or those particular addresses, and the VPN test used a different
-video. The web player loaded formats for a blocked video at the same moment. There is no workaround
+YouTube sees matters, probably together with the native request's unproven identity. The web player
+loaded formats for a blocked video at the same moment.
+
+**What the logs showed (build 74).** One video, same phone and Wi-Fi: it played natively with a VPN on
+(IPv4) and was refused with the bot check with the VPN off (IPv6, an address that had been refused
+before). So the video is not the cause. Turning the VPN off changed both the address family and the
+address, so it still isn't proven whether the cause is IPv6 itself or those addresses. The watch page
+logged `hls=0` for that video while the native request got a stream: the page's own stream can't be
+reused on this evidence (one video sampled). There is no workaround
 for the check; the web player takes over (build 74). `native-audio.js` v0.2.11 logs `hls=0/1` on its
 `page formats` line: whether the page was offered its own stream (logging only).

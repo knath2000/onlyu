@@ -965,4 +965,5 @@ Play works). Sound can't be checked there. Not tried there: a live stream, a rea
 screen controls, VoiceOver, the setting off.
 
 **Phone result (build 74, 2026-12-25):** reported as working great. Which rows were run was not
-reported and no Diagnostics log was reviewed.
+reported. A Diagnostics log reviewed afterwards shows 48.a: a blocked video went to the web player and
+started. A log can't show the sound or the message on screen.
