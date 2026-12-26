@@ -2,6 +2,123 @@ import Network
 import UIKit
 import WebKit
 
+/// Colors and pulse shared by the loading skeletons.
+private enum SkeletonStyle {
+    static let surfaceColor = UIColor(red: 0x0F / 255.0, green: 0x0F / 255.0, blue: 0x0F / 255.0, alpha: 1)
+    static let boneColor = UIColor(red: 0x24 / 255.0, green: 0x24 / 255.0, blue: 0x24 / 255.0, alpha: 1)
+    static let subtleBoneColor = UIColor(red: 0x1A / 255.0, green: 0x1A / 255.0, blue: 0x1A / 255.0, alpha: 1)
+    private static let pulseKey = "onlyu.skeleton.pulse"
+
+    static func startPulse(on layer: CALayer) {
+        stopPulse(on: layer)
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 0.55
+        pulse.toValue = 1.0
+        pulse.duration = 0.95
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        // Survives a trip to the background while loading.
+        pulse.isRemovedOnCompletion = false
+        layer.add(pulse, forKey: pulseKey)
+    }
+
+    static func stopPulse(on layer: CALayer) {
+        layer.removeAnimation(forKey: pulseKey)
+    }
+}
+
+/// Shown over the browse web view while Home loads (app launch and pull-to-refresh): a skeleton
+/// of the feed.
+final class HomeLoadingCoverView: UIView {
+    private struct Card {
+        let thumb = UIView()
+        let avatar = UIView()
+        let title1 = UIView()
+        let title2 = UIView()
+        let meta = UIView()
+        var views: [UIView] { [thumb, avatar, title1, title2, meta] }
+    }
+
+    private let skeletonContainer = UIView()
+    private let headerTitle = UIView()
+    private let headerIcons: [UIView] = (0..<2).map { _ in UIView() }
+    private let chips: [UIView] = (0..<5).map { _ in UIView() }
+    private let cards: [Card] = (0..<4).map { _ in Card() }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = SkeletonStyle.surfaceColor
+        clipsToBounds = true
+        isAccessibilityElement = true
+        accessibilityIdentifier = "home-loading-cover"
+        accessibilityLabel = "Loading Home"
+        accessibilityViewIsModal = true
+
+        addSubview(skeletonContainer)
+        for view in [headerTitle] + headerIcons + chips + cards.flatMap(\.views) {
+            view.backgroundColor = SkeletonStyle.boneColor
+            view.layer.cornerRadius = 4
+            skeletonContainer.addSubview(view)
+        }
+        for icon in headerIcons { icon.layer.cornerRadius = 12 }
+        for chip in chips { chip.layer.cornerRadius = 8 }
+        for card in cards {
+            card.thumb.backgroundColor = SkeletonStyle.subtleBoneColor
+            card.thumb.layer.cornerRadius = 8
+            card.avatar.layer.cornerRadius = 18
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        skeletonContainer.frame = bounds
+        let w = bounds.width
+        let pad: CGFloat = 12
+
+        // Header row (48 pt, like the page's own).
+        headerTitle.frame = CGRect(x: pad, y: 14, width: 96, height: 20)
+        for (i, icon) in headerIcons.enumerated() {
+            icon.frame = CGRect(x: w - pad - 24 - CGFloat(i) * 44, y: 12, width: 24, height: 24)
+        }
+
+        // Topic chips; the last one runs off the edge.
+        var x = pad
+        for (chip, width) in zip(chips, [44, 76, 92, 68, 104] as [CGFloat]) {
+            chip.frame = CGRect(x: x, y: 56, width: width, height: 32)
+            x += width + 8
+        }
+
+        var y: CGFloat = 104
+        let thumbW = max(0, w - pad * 2)
+        let textX = pad + 36 + 12
+        let textW = max(0, w - textX - pad)
+        for card in cards {
+            card.thumb.frame = CGRect(x: pad, y: y, width: thumbW, height: thumbW * 9 / 16)
+            y = card.thumb.frame.maxY + 12
+            card.avatar.frame = CGRect(x: pad, y: y, width: 36, height: 36)
+            card.title1.frame = CGRect(x: textX, y: y + 2, width: textW * 0.88, height: 14)
+            card.title2.frame = CGRect(x: textX, y: y + 23, width: textW * 0.56, height: 14)
+            card.meta.frame = CGRect(x: textX, y: y + 45, width: textW * 0.68, height: 11)
+            y += 56 + 24
+        }
+    }
+
+    func beginLoading() {
+        if UIAccessibility.isReduceMotionEnabled {
+            SkeletonStyle.stopPulse(on: skeletonContainer.layer)
+        } else {
+            SkeletonStyle.startPulse(on: skeletonContainer.layer)
+        }
+    }
+
+    func endLoading() {
+        SkeletonStyle.stopPulse(on: skeletonContainer.layer)
+    }
+}
+
 /// Native loading surface shown above the watch web view while a video is being opened.
 /// Displays a dark watch-page skeleton until the lifecycle probe reports its primary UI and
 /// playback are ready — so the page is revealed as a finished screen rather than in
@@ -26,14 +143,9 @@ final class WatchLoadingCoverView: UIView {
     private let upNextTitle2a = UIView()
     private let upNextTitle2b = UIView()
 
-    private static let surfaceColor = UIColor(red: 0x0F / 255.0, green: 0x0F / 255.0, blue: 0x0F / 255.0, alpha: 1)
-    private static let boneColor = UIColor(red: 0x24 / 255.0, green: 0x24 / 255.0, blue: 0x24 / 255.0, alpha: 1)
-    private static let subtleBoneColor = UIColor(red: 0x1A / 255.0, green: 0x1A / 255.0, blue: 0x1A / 255.0, alpha: 1)
-    private static let pulseKey = "onlyu.skeleton.pulse"
-
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = Self.surfaceColor
+        backgroundColor = SkeletonStyle.surfaceColor
         clipsToBounds = true
         isUserInteractionEnabled = true
         accessibilityIdentifier = "watch-loading-cover"
@@ -43,7 +155,7 @@ final class WatchLoadingCoverView: UIView {
         skeletonContainer.clipsToBounds = true
         addSubview(skeletonContainer)
 
-        playerBox.backgroundColor = Self.subtleBoneColor
+        playerBox.backgroundColor = SkeletonStyle.subtleBoneColor
         skeletonContainer.addSubview(playerBox)
 
         let bones: [(UIView, CGFloat)] = [
@@ -54,22 +166,22 @@ final class WatchLoadingCoverView: UIView {
             (upNextThumb2, 8), (upNextTitle2a, 4), (upNextTitle2b, 4),
         ]
         for (view, radius) in bones {
-            view.backgroundColor = Self.boneColor
+            view.backgroundColor = SkeletonStyle.boneColor
             view.layer.cornerRadius = radius
             skeletonContainer.addSubview(view)
         }
 
-        avatarCircle.backgroundColor = Self.boneColor
+        avatarCircle.backgroundColor = SkeletonStyle.boneColor
         avatarCircle.clipsToBounds = true
         skeletonContainer.addSubview(avatarCircle)
 
         for pill in actionPills {
-            pill.backgroundColor = Self.boneColor
+            pill.backgroundColor = SkeletonStyle.boneColor
             pill.layer.cornerRadius = 16
             skeletonContainer.addSubview(pill)
         }
 
-        commentsCard.backgroundColor = Self.subtleBoneColor
+        commentsCard.backgroundColor = SkeletonStyle.subtleBoneColor
         commentsCard.layer.cornerRadius = 12
         skeletonContainer.addSubview(commentsCard)
         skeletonContainer.bringSubviewToFront(commentsLine1)
@@ -150,19 +262,11 @@ final class WatchLoadingCoverView: UIView {
     }
 
     func beginLoading() {
-        skeletonContainer.layer.removeAnimation(forKey: Self.pulseKey)
-        let pulse = CABasicAnimation(keyPath: "opacity")
-        pulse.fromValue = 0.55
-        pulse.toValue = 1.0
-        pulse.duration = 0.95
-        pulse.autoreverses = true
-        pulse.repeatCount = .infinity
-        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        skeletonContainer.layer.add(pulse, forKey: Self.pulseKey)
+        SkeletonStyle.startPulse(on: skeletonContainer.layer)
     }
 
     func endLoading() {
-        skeletonContainer.layer.removeAnimation(forKey: Self.pulseKey)
+        SkeletonStyle.stopPulse(on: skeletonContainer.layer)
     }
 }
 
@@ -288,9 +392,22 @@ final class BrowserController: NSObject {
     /// Pull-to-refresh on Home: attached to the browse scroll view only while Home is showing.
     private let homeRefreshControl = UIRefreshControl()
     private var homeURLObservation: NSKeyValueObservation?
-    /// The reload started by the last pull, until it finishes, fails or times out.
-    private var homeRefreshNavigation: WKNavigation?
-    private static let homeRefreshTimeout: TimeInterval = 10.0
+    /// A load of Home behind the loading cover: app launch or a pull.
+    private final class HomeLoad {
+        let name: String
+        var navigation: WKNavigation?
+        init(name: String) { self.name = name }
+    }
+    /// Set until the feed shows, the load fails or it times out.
+    private var homeLoad: HomeLoad?
+    private lazy var homeCover = HomeLoadingCoverView()
+    private static let homeLoadTimeout: TimeInterval = 10.0
+    /// How long a finished page may take to show videos (Home can be empty when signed out).
+    private static let homeFeedGrace: TimeInterval = 3.0
+    private static let homeFeedPollInterval: TimeInterval = 0.15
+    /// True once a video link takes up space on the page.
+    private static let homeFeedReadyJS = "(function(){try{var l=document.querySelectorAll('a[href*=\"/watch?\"]');" +
+        "for(var i=0;i<l.length;i++){if(l[i].getBoundingClientRect().height>0)return true}}catch(e){}return false})()"
 
     /// First-open prewarm state machine. Automatic attempt once per launch, on Wi-Fi and
     /// cellular alike, unless Low Data Mode (default) or `ONLYU_WATCH_PREWARM=0` disables it.
@@ -467,6 +584,7 @@ final class BrowserController: NSObject {
             name: UIApplication.didEnterBackgroundNotification,
             object: nil
         )
+        beginHomeLoad(HomeLoad(name: "launch"), animated: false)
         loadStartPage()
     }
 
@@ -553,7 +671,10 @@ final class BrowserController: NSObject {
     // MARK: - Home pull-to-refresh
 
     private func installHomeRefresh() {
-        homeRefreshControl.tintColor = .white
+        // Only the gesture is used; `homeCover` shows the progress.
+        homeRefreshControl.tintColor = .clear
+        // The area a pull uncovers matches the page, not a black band.
+        webView.scrollView.backgroundColor = SkeletonStyle.surfaceColor
         homeRefreshControl.addTarget(self, action: #selector(handleHomeRefresh), for: .valueChanged)
         // KVO on `url` also follows YouTube's in-page navigation.
         homeURLObservation = webView.observe(\.url, options: [.initial, .new]) { [weak self] _, _ in
@@ -566,36 +687,85 @@ final class BrowserController: NSObject {
         let url = webView.url
         let onHome = url?.host == "m.youtube.com" && (url?.path == "/" || url?.path == "")
             && url?.fragment == nil
+        // There is no URL yet at launch.
+        if url != nil, !onHome { endHomeLoad(reason: "left home") }
         let control = onHome ? homeRefreshControl : nil
         guard webView.scrollView.refreshControl !== control else { return }
-        if !onHome, homeRefreshNavigation != nil {
-            endHomeRefresh(reason: "left home")
-        }
         webView.scrollView.refreshControl = control
     }
 
     @objc private func handleHomeRefresh() {
-        diagnostics.appendLog(script: "web", level: "info", message: "home refresh started")
-        guard let navigation = webView.reload() else {
-            endHomeRefresh(reason: "no navigation")
+        let load = HomeLoad(name: "refresh")
+        beginHomeLoad(load, animated: true)
+        homeRefreshControl.endRefreshing()
+        trackHomeLoad(load, navigation: webView.reload())
+    }
+
+    /// Shows the loading cover. It sits inside the browse web view, so a video stays above it.
+    private func beginHomeLoad(_ load: HomeLoad, animated: Bool) {
+        homeLoad = load
+        diagnostics.appendLog(script: "web", level: "info", message: "home \(load.name) started")
+        homeCover.layer.removeAllAnimations()
+        if homeCover.superview == nil {
+            homeCover.alpha = 0
+            homeCover.frame = webView.bounds
+            homeCover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            webView.addSubview(homeCover)
+        }
+        homeCover.beginLoading()
+        UIView.animate(withDuration: animated ? 0.15 : 0) { self.homeCover.alpha = 1 }
+    }
+
+    private func trackHomeLoad(_ load: HomeLoad, navigation: WKNavigation?) {
+        guard homeLoad === load else { return }
+        guard let navigation else {
+            endHomeLoad(reason: "no navigation")
             return
         }
-        homeRefreshNavigation = navigation
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.homeRefreshTimeout) { [weak self] in
-            guard let self, self.homeRefreshNavigation === navigation else { return }
-            self.endHomeRefresh(reason: "timeout")
+        load.navigation = navigation
+        endHomeLoad(load, after: Self.homeLoadTimeout, reason: "timeout")
+    }
+
+    private func endHomeLoad(_ load: HomeLoad, after delay: TimeInterval, reason: String) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.homeLoad === load else { return }
+            self.endHomeLoad(reason: reason)
         }
     }
 
-    private func endHomeRefresh(reason: String) {
-        homeRefreshNavigation = nil
-        homeRefreshControl.endRefreshing()
-        diagnostics.appendLog(script: "web", level: "info", message: "home refresh ended (\(reason))")
+    /// Waits for videos to show: the page can finish loading before YouTube draws the feed.
+    private func pollHomeFeed(_ load: HomeLoad) {
+        guard homeLoad === load else { return }
+        webView.evaluateJavaScript(Self.homeFeedReadyJS) { [weak self] result, _ in
+            guard let self, self.homeLoad === load else { return }
+            if (result as? Bool) == true {
+                self.endHomeLoad(reason: "feed ready")
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.homeFeedPollInterval) { [weak self] in
+                self?.pollHomeFeed(load)
+            }
+        }
     }
 
-    private func endHomeRefresh(for navigation: WKNavigation?, reason: String) {
-        guard let pending = homeRefreshNavigation, navigation === pending else { return }
-        endHomeRefresh(reason: reason)
+    private func endHomeLoad(reason: String) {
+        guard let load = homeLoad else { return }
+        homeLoad = nil
+        diagnostics.appendLog(script: "web", level: "info", message: "home \(load.name) ended (\(reason))")
+        UIView.animate(withDuration: 0.2, delay: 0, options: .beginFromCurrentState) {
+            self.homeCover.alpha = 0
+        } completion: { [weak self] _ in
+            // A new load may have started during the fade.
+            guard let self, self.homeLoad == nil else { return }
+            self.homeCover.endLoading()
+            self.homeCover.removeFromSuperview()
+        }
+    }
+
+    /// The tracked load `navigation` belongs to, if any.
+    private func homeLoad(for navigation: WKNavigation?) -> HomeLoad? {
+        guard let load = homeLoad, let pending = load.navigation, navigation === pending else { return nil }
+        return load
     }
 
     /// Compiles/loads the ad-blocking rule list first, then loads YouTube's mobile web client.
@@ -610,7 +780,8 @@ final class BrowserController: NSObject {
                 } else {
                     self.diagnostics.setContentRules(.failed)
                 }
-                self.webView.load(URLRequest(url: Self.startURL))
+                let navigation = self.webView.load(URLRequest(url: Self.startURL))
+                if let load = self.homeLoad { self.trackHomeLoad(load, navigation: navigation) }
             }
         }
     }
@@ -1877,6 +2048,7 @@ extension BrowserController: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if let load = homeLoad(for: navigation) { pollHomeFeed(load) }
         if webView === watchWebView {
             // A prewarm navigation that commits after it was cancelled/superseded must never
             // clear the target's pending-commit guard or reset its request.
@@ -1917,7 +2089,9 @@ extension BrowserController: WKNavigationDelegate {
         diagnostics.notePageFinished(url: webView.url?.absoluteString)
         if webView === self.webView {
             schedulePrewarmAttempt()
-            endHomeRefresh(for: navigation, reason: "finished")
+            if let load = homeLoad(for: navigation) {
+                endHomeLoad(load, after: Self.homeFeedGrace, reason: "finished without videos")
+            }
         }
         if webView === watchWebView, let url = webView.url,
            url.host?.contains("youtube.com") == true, url.path == "/watch",
@@ -1950,15 +2124,15 @@ extension BrowserController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         Log.web.error("navigation failed: \(error.localizedDescription, privacy: .public)")
         diagnostics.appendLog(script: "web", level: "error", message: "navigation failed: \(error.localizedDescription)")
-        endHomeRefresh(for: navigation, reason: "failed")
+        if homeLoad(for: navigation) != nil { endHomeLoad(reason: "failed") }
         if webView === watchWebView {
             handleWatchNavigationFailure(navigation: navigation, error: error)
         }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        // Before the early returns: a cancelled reload must still stop the spinner.
-        endHomeRefresh(for: navigation, reason: "failed")
+        // Before the early returns: a cancelled load must still remove the cover.
+        if homeLoad(for: navigation) != nil { endHomeLoad(reason: "failed") }
         // Cancelled navigations (our own scheme cancellations) are not failures.
         let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled { return }

@@ -987,3 +987,22 @@ vanish, the cause is something else.
 
 **Phone result (build 75, 2026-12-26):** the controls stay on the next video. Which rows were run was
 not reported, and no Diagnostics log was reviewed, so the lost audio session is not confirmed as the cause.
+
+## 50. Home loading skeleton (build 76)
+
+Replaces the spinner in §25; the other §25 rows still apply.
+
+| # | Steps | Expected |
+|---|---|---|
+| 50.a | Open the app | Skeleton, then the feed; no blank page between |
+| 50.b | Pull down on Home, slowly | No spinner at the top; the skeleton fades in, then a new feed |
+| 50.c | Short pull, then let go | No refresh, no skeleton |
+| 50.d | Refresh with the miniplayer open | It stays above the skeleton and keeps playing |
+| 50.e | Tap another tab during a refresh | The skeleton goes away (the tap may be ignored, as in §25) |
+| 50.f | Pull in airplane mode | The skeleton goes away; the feed stays |
+| 50.g | Signed out with an empty Home | The skeleton goes away about 3 s after the page loads |
+
+In Diagnostics, each `home launch started` or `home refresh started` line has a matching `ended (…)` line.
+
+Seen in the iOS 27.3 simulator (signed out): 50.a to 50.e. In 50.e the tap was ignored. Not tried there:
+50.f, 50.g, VoiceOver, Reduce Motion.
