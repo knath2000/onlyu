@@ -89,6 +89,10 @@ protocol NativePlayerControls: AnyObject {
     func rate(_ like: Bool)
     func openPanel(_ panel: NativePlayerPanel)
     func setZoomed(_ zoomed: Bool)
+    func setAlwaysNative(_ always: Bool)
+    /// The miniplayer card.
+    func expandCard()
+    func closeCard()
 }
 
 /// The page's own panels, opened below the inline player.
@@ -117,6 +121,9 @@ final class NativePlayerModel {
     var pipPossible = false
     var insets = UIEdgeInsets.zero
     var isLandscape = false
+    /// The miniplayer card: only play, pause and close.
+    var isCard = false
+    var alwaysNative = UserDefaults.standard.object(forKey: NativeStartPolicy.settingKey) as? Bool ?? true
     /// Landscape only: the picture fills the screen, cropped.
     var isZoomed = false
     var title = ""
@@ -159,6 +166,32 @@ final class NativePlayerModel {
     }
 
     /// Shows the controls, and hides them after 3 seconds of playback.
+    /// The next video is loading into the same player.
+    func clearVideo() {
+        title = ""
+        channel = ""
+        time = 0
+        duration = 0
+        buffered = 0
+        chapters = []
+        storyboard = nil
+        upNext = nil
+        likeState = "none"
+        counts = VideoCounts(likes: "", comments: "")
+        captions = []
+        caption = nil
+        audioTracks = []
+        audioTrack = 0
+        qualities = []
+        quality = 0
+        preview = nil
+        scrubTime = nil
+        countdown = nil
+        hasEnded = false
+        isBuffering = true
+        sheets = [:]
+    }
+
     func showControls() {
         controlsVisible = true
         scheduleHide()

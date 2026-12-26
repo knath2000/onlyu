@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3.0';
+  var VERSION = '0.4.0';
   var SCRIPT = 'native-player';
   var BUTTON_ATTR = 'data-onlyu-native-button';
   var LAYER_SELECTOR = '[data-onlyu-top-controls="1"]';
@@ -283,6 +283,28 @@
     return JSON.stringify(answer);
   }
 
+  // What native needs to start by itself: where the player is, and whether it has begun, so
+  // the position it takes over is the one YouTube resumed at.
+  function snapshot(videoId) {
+    var data = playerData() || {};
+    var video = mainVideo();
+    if (videoIdNow() !== videoId || !video || (data.video_id && data.video_id !== videoId)) { return null; }
+    var payload = message('snapshot');
+    payload.live = isLive();
+    payload.started = video.readyState >= 2 && (!video.paused || video.currentTime > 0);
+    return JSON.stringify(payload);
+  }
+
+  // While the native player shows, the web video stays paused: a video it loads by itself
+  // (the next one, say) would otherwise play underneath.
+  function holdPaused(event) {
+    var bg = window.__onlyuBg;
+    if (state === 'active' && event && event.target === mainVideo() && bg && typeof bg.remotePause === 'function') {
+      bg.remotePause();
+    }
+  }
+  document.addEventListener('play', holdPaused, true);
+
   // YouTube's player keeps its own position and returns to it on play if only the video element
   // was moved, so it is told as well.
   function seek(time) {
@@ -294,6 +316,16 @@
     if (bg && typeof bg.remoteSeek === 'function') { bg.remoteSeek(time); }
   }
 
+  // The page may have started this video behind the loading cover, where it is held silent,
+  // and YouTube's player then keeps showing itself as muted.
+  function unmute(video) {
+    try {
+      var player = document.getElementById('movie_player');
+      if (player && typeof player.unMute === 'function') { player.unMute(); }
+      video.muted = false;
+    } catch (e) { log('warn', 'unmute threw (' + e + ')'); }
+  }
+
   function restore(videoId, time, playing, rate) {
     setState('idle');
     var video = mainVideo();
@@ -301,6 +333,7 @@
     if (!video || !bg || videoIdNow() !== videoId) { return false; }
     if (isFinite(time) && time >= 0) { seek(time); }
     if (isFinite(rate) && rate > 0) { try { video.playbackRate = rate; } catch (e) {} }
+    unmute(video);
     if (playing && typeof bg.remotePlay === 'function') { bg.remotePlay(); }
     return true;
   }
@@ -510,6 +543,7 @@
     rate: rate,
     openPanel: openPanel,
     setState: setState,
+    snapshot: snapshot,
     handover: handover,
     restore: restore,
     ensureButton: ensureButton,

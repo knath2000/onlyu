@@ -283,4 +283,20 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
   assert.deepEqual(page.calls, [['top'], ['click', 'more'], ['click', 'save']]);
 }
 
+// --- what native reads to start by itself, and the pause it holds ------------------
+{
+  const page = makePage();
+  page.video.readyState = 1;
+  assert.equal(page.api.snapshot('another-id'), null);
+  assert.equal(JSON.parse(page.api.snapshot('abcdefghijk')).started, false);
+  page.video.readyState = 4;
+  const shot = JSON.parse(page.api.snapshot('abcdefghijk'));
+  assert.equal(shot.started, true);
+  assert.equal(shot.live, false);
+  assert.equal(shot.width, 393);
+  assert.equal(shot.title, 'A title');
+  page.data.video_id = 'zzzzzzzzzzz';
+  assert.equal(page.api.snapshot('abcdefghijk'), null, 'the player still has the previous video');
+}
+
 console.log('native-player.js harness: all checks passed');

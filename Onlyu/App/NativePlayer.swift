@@ -3,13 +3,13 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// The optional native player: our own controls over an `AVPlayer` on the watch page, for one
-/// video at a time.
-/// The web player stays the default. Page half: `Scripts/native-player.js`.
+/// The native player: our own controls over an `AVPlayer` on the watch page or its miniplayer
+/// card. It starts by itself for each video (`NativeStartPolicy`) or from the button, with the
+/// web player as fallback. Page half: `Scripts/native-player.js`.
 ///
-/// One cookie-free request is made when the button is tapped, with no retries and no other
-/// client. The web video keeps playing until the stream is ready, and is left untouched if
-/// YouTube refuses. The stream address is never logged.
+/// One cookie-free request is made per video, with no retries and no other client. The web
+/// video plays on until the stream is ready, and is left untouched if YouTube refuses. The
+/// stream address is never logged.
 @MainActor
 final class NativePlayer: NSObject, RemotePlaybackHandling {
     /// What the web player should do when native mode ends.
@@ -24,8 +24,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
 
     private struct Source {
         let videoId: String
-        let title: String
-        let channel: String
+        var title: String
+        var channel: String
     }
 
     private let webViewProvider: () -> WKWebView?
@@ -44,9 +44,34 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     /// Native playback stopped while the app was off screen; the web player takes over.
     var onBackgroundExit: (() -> Void)?
     var onEnded: ((PlayerEvent) -> Void)?
+    var onPlaying: ((PlayerEvent) -> Void)?
+    /// An automatic start succeeded or gave up, so the loading cover can go.
+    var onStartResolved: (() -> Void)?
+    /// Whether the watch view is the miniplayer card.
+    var isCardShown: () -> Bool = { false }
+    var onCardExpand: (() -> Void)?
+    var onCardClose: (() -> Void)?
+    /// The next video didn't load, and the page is already on it.
+    var onSwitchFailed: (() -> Void)?
+    /// Native stopped by itself on the card: the page has to make its own.
+    var onCardLost: (() -> Void)?
 
+    private(set) var policy = NativeStartPolicy()
     private(set) var isActive = false
     var videoId: String? { source?.videoId }
+    /// A stream is being requested or prepared.
+    var isLoading: Bool { loadTask != nil }
+    /// The current video's stream is in the player.
+    var isStreaming: Bool { isActive && player?.currentItem?.status == .readyToPlay }
+    /// The page's suggestion, for "next" while the page itself may be asleep.
+    var upNextId: String? { isActive ? model?.upNext?.id : nil }
+    static var alwaysNative: Bool {
+        UserDefaults.standard.object(forKey: NativeStartPolicy.settingKey) as? Bool ?? true
+    }
+    private var language: String?
+    private var region: String?
+    private var itemObservers: [NSObjectProtocol] = []
+    private var backgroundTask = UIBackgroundTaskIdentifier.invalid
     private var source: Source?
     /// Bumped on every request and exit, so a late answer for an earlier video is ignored.
     private var serial = 0
@@ -130,6 +155,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         serial += 1
         let serial = serial
         source = Source(videoId: id, title: message.title ?? "", channel: message.channel ?? "")
+        remember(message)
         page("setState('loading')")
         log("requested \(id) at \(Int(message.time ?? 0))s")
         loadTask = Task { [weak self] in
@@ -137,8 +163,61 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         }
     }
 
+    private func remember(_ message: NativePlayerMessage) {
+        if let hl = message.hl, !hl.isEmpty { language = hl }
+        if let gl = message.gl, !gl.isEmpty { region = gl }
+    }
+
+    // MARK: Starting by itself
+
+    func videoOpened() { policy.opened() }
+
+    /// Starts for `videoId` if the rules allow. The page may still be loading: the request is
+    /// made at once, and the video is taken over once the web player has begun.
+    func autoStart(videoId: String) {
+        guard !isActive, loadTask == nil, videoId.isYouTubeVideoID,
+              UIApplication.shared.applicationState != .background,
+              policy.claim(videoId, enabled: Self.alwaysNative) else { return }
+        serial += 1
+        let serial = serial
+        source = Source(videoId: videoId, title: "", channel: "")
+        log("requested \(videoId) (automatic)")
+        loadTask = Task { [weak self] in
+            await self?.load(videoId: videoId, hl: self?.language, gl: self?.region, serial: serial, automatic: true)
+        }
+    }
+
+    /// The page's answer about `videoId`, as soon as it has one.
+    private func pageSnapshot(videoId: String, serial: Int, seconds: Double,
+                              until ready: (Snapshot) -> Bool) async -> (Snapshot, NativePlayerMessage)? {
+        let deadline = Date().addingTimeInterval(seconds)
+        var last: (Snapshot, NativePlayerMessage)?
+        while Date() < deadline {
+            let text = await pageText("snapshot('\(videoId)')")
+            guard serial == self.serial else { return nil }
+            if let data = text?.data(using: .utf8),
+               let shot = try? JSONDecoder().decode(Snapshot.self, from: data),
+               let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               case let .nativePlayer(message)? = BridgeMessage(body: body) {
+                last = (shot, message)
+                if ready(shot) { return last }
+            }
+            try? await Task.sleep(for: .milliseconds(200))
+            guard serial == self.serial else { return nil }
+        }
+        return last
+    }
+
+    private struct Snapshot: Decodable {
+        var live: Bool
+        var started: Bool
+    }
+
     /// The player moved or changed size on the page.
     func updateRect(_ message: NativePlayerMessage) {
+        remember(message)
+        // The card's page layout is not where the player goes back to.
+        guard !isCardShown() else { return }
         guard let x = message.x, let y = message.y, let width = message.width, let height = message.height,
               width > 1, height > 1, let webView = webViewProvider() else { return }
         let viewport = message.viewportWidth ?? 0
@@ -149,15 +228,15 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     }
 
     private func layoutContainer() {
-        // In full screen the player belongs to that view.
-        guard fullscreen == nil, let container else { return }
+        // In full screen, or on the card, the player belongs to that view.
+        guard fullscreen == nil, model?.isCard != true, let container else { return }
         container.frame = pageRect
         container.superview?.bringSubviewToFront(container)
     }
 
     // MARK: Loading
 
-    private func load(videoId: String, hl: String?, gl: String?, serial: Int) async {
+    private func load(videoId: String, hl: String?, gl: String?, serial: Int, automatic: Bool = false) async {
         let startedAt = Date()
         let manifest: URL?
         do {
@@ -165,12 +244,12 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         } catch {
             guard serial == self.serial else { return }
             log("request failed: \(Self.describe(error))", level: "warn")
-            refuse("Couldn't reach YouTube for the native player")
+            refuse("Couldn't reach YouTube for the native player", quietly: automatic)
             return
         }
         guard serial == self.serial else { return }
         guard let manifest else {
-            refuse("Native player isn't available for this video")
+            refuse("Native player isn't available for this video", quietly: automatic)
             return
         }
         let item = AVPlayerItem(url: manifest)
@@ -184,8 +263,19 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         }
         guard item.status == .readyToPlay else {
             log("stream not ready: \(item.error.map(Self.describe) ?? "timeout")", level: "warn")
-            refuse("The native player couldn't load this video")
+            refuse("The native player couldn't load this video", quietly: automatic)
             return
+        }
+        if automatic {
+            guard let (shot, message) = await pageSnapshot(videoId: videoId, serial: serial, seconds: 8,
+                                                           until: { $0.started || $0.live }),
+                  !shot.live else {
+                if serial == self.serial { refuse("", quietly: true) }
+                return
+            }
+            source?.title = message.title ?? ""
+            source?.channel = message.channel ?? ""
+            updateRect(message)
         }
         // Now the web video stops, and says where it was.
         page("handover('\(videoId)')") { [weak self] result in
@@ -194,7 +284,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
                   let answer = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any],
                   answer["ok"] as? Bool == true else {
                 self.log("handover refused by the page", level: "warn")
-                self.refuse("Couldn't switch this video to the native player")
+                self.refuse("Couldn't switch this video to the native player", quietly: automatic)
                 return
             }
             self.activate(player: player, item: item,
@@ -242,6 +332,11 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         let playability = json?["playabilityStatus"] as? [String: Any]
         let status = playability?["status"] as? String ?? "?"
         let reason = String((playability?["reason"] as? String ?? "-").prefix(120))
+        let wasBlocked = policy.blocked
+        policy.answered(http: http, status: status, reason: reason)
+        if policy.blocked, !wasBlocked {
+            log("YouTube refused this device; no automatic native player until next launch", level: "warn")
+        }
         let isLive = (json?["videoDetails"] as? [String: Any])?["isLive"] as? Bool ?? false
         let streaming = json?["streamingData"] as? [String: Any]
         let manifest = (streaming?["hlsManifestUrl"] as? String).flatMap { URL(string: $0) }
@@ -252,11 +347,12 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     }
 
     /// Nothing changed yet: the web video carries on.
-    private func refuse(_ message: String) {
+    private func refuse(_ message: String, quietly: Bool = false) {
         loadTask = nil
         source = nil
         page("setState('idle')")
-        showMessage(message)
+        if !quietly { showMessage(message) }
+        onStartResolved?()
     }
 
     private func showMessage(_ text: String) {
@@ -289,6 +385,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
             log("no view to show the player in", level: "error")
             source = nil
             page("restore('\(videoId ?? "")',\(time),\(playing),\(rate))")
+            onStartResolved?()
             return
         }
         isActive = true
@@ -348,6 +445,140 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         loadDetails(serial: serial)
         log("switched at \(Int(time))s playing=\(playing ? 1 : 0) rate=\(rate)")
         logFirstFrame(serial: serial, startedAt: startedAt)
+        if isCardShown() { setCard(true) }
+        reportPlaying()
+        onStartResolved?()
+    }
+
+    private func reportPlaying() {
+        guard let source else { return }
+        onPlaying?(PlayerEvent(dictionary: [
+            "event": "playing", "videoId": source.videoId, "title": source.title,
+            "channel": source.channel, "duration": duration, "currentTime": position
+        ]))
+    }
+
+    // MARK: The next video, in the same player
+
+    /// Replaces the stream without waiting for the page, which may be asleep off screen. The
+    /// view, Picture in Picture and full screen stay as they are.
+    func switchTo(videoId: String) {
+        guard isActive, let player, let model, videoId.isYouTubeVideoID else { return }
+        serial += 1
+        let serial = serial
+        loadTask?.cancel()
+        countdownTask?.cancel()
+        detailsTask?.cancel()
+        tracksTask?.cancel()
+        likeTask?.cancel()
+        policy.opened()
+        _ = policy.claim(videoId, enabled: Self.alwaysNative)
+        holdInBackground()
+        player.pause()
+        removeItemObservers()
+        sheet?.dismiss(animated: false)
+        source = Source(videoId: videoId, title: "", channel: "")
+        hasEnded = false
+        seekTarget = nil
+        captionGroup = nil
+        captionOptions = []
+        audioGroup = nil
+        audioOptions = []
+        model.clearVideo()
+        log("switching to \(videoId)")
+        loadTask = Task { [weak self] in
+            await self?.loadNext(videoId: videoId, serial: serial)
+        }
+    }
+
+    private func loadNext(videoId: String, serial: Int) async {
+        let manifest = try? await requestManifest(videoId: videoId, hl: language, gl: region)
+        guard serial == self.serial else { return }
+        guard let manifest, let player else { return switchFailed("no stream") }
+        let item = AVPlayerItem(url: manifest)
+        player.replaceCurrentItem(with: item)
+        let deadline = Date().addingTimeInterval(Self.readyTimeout)
+        while item.status == .unknown, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+            guard serial == self.serial else { return }
+        }
+        guard item.status == .readyToPlay else { return switchFailed("not ready") }
+        observe(item: item)
+        player.play()
+        publish()
+        loadTracks(item: item)
+        reportPlaying()
+        releaseBackground()
+        // The page follows in its own time: then its video is paused and its details read.
+        guard let (_, message) = await pageSnapshot(videoId: videoId, serial: serial, seconds: 25,
+                                                    until: { _ in true }) else {
+            if serial == self.serial { loadTask = nil }
+            return
+        }
+        loadTask = nil
+        source?.title = message.title ?? ""
+        source?.channel = message.channel ?? ""
+        model?.title = message.title ?? ""
+        model?.channel = message.channel ?? ""
+        updateRect(message)
+        page("handover('\(videoId)')")
+        page("setState('active')")
+        model?.queuedNext = queuedNext?()
+        publish()
+        reportPlaying()
+        loadDetails(serial: serial)
+    }
+
+    private func switchFailed(_ detail: String) {
+        log("next video failed: \(detail)", level: "warn")
+        loadTask = nil
+        exit(reason: "switch-failed", resume: .none)
+        onSwitchFailed?()
+    }
+
+    private func holdInBackground() {
+        releaseBackground()
+        backgroundTask = UIApplication.shared.beginBackgroundTask { [weak self] in self?.releaseBackground() }
+    }
+
+    private func releaseBackground() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
+    }
+
+    // MARK: Miniplayer card
+
+    /// Moves the player between the page and the whole card.
+    func setCard(_ card: Bool) {
+        guard isActive, let container, let model, let webView = webViewProvider() else { return }
+        if card {
+            setFullscreen(false)
+            sheet?.dismiss(animated: false)
+            container.removeFromSuperview()
+            webView.addSubview(container)
+            container.frame = webView.bounds
+            container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            model.isCard = true
+        } else {
+            guard model.isCard else { return }
+            model.isCard = false
+            container.removeFromSuperview()
+            container.autoresizingMask = []
+            webView.scrollView.addSubview(container)
+            layoutContainer()
+            model.showControls()
+            // Started on the card, or the page changed since: ask where the player goes.
+            let serial = serial
+            guard let videoId else { return }
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard let self, serial == self.serial,
+                      let (_, message) = await self.pageSnapshot(videoId: videoId, serial: serial, seconds: 3,
+                                                                 until: { _ in true }) else { return }
+                self.updateRect(message)
+            }
+        }
     }
 
     // MARK: Tracks and details
@@ -444,12 +675,41 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         }
     }
 
-    private func observe(player: AVPlayer, item: AVPlayerItem) {
+    private func observe(item: AVPlayerItem) {
+        removeItemObservers()
         statusObservation = item.observe(\.status) { [weak self] item, _ in
             guard item.status == .failed else { return }
             let text = item.error.map(Self.describe) ?? "unknown"
             Task { @MainActor [weak self] in self?.failed("item: \(text)") }
         }
+        func add(_ name: Notification.Name, _ action: @escaping @MainActor (NativePlayer, Notification) -> Void) {
+            itemObservers.append(NotificationCenter.default.addObserver(forName: name, object: item, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    if let self { action(self, note) }
+                }
+            })
+        }
+        add(.AVPlayerItemDidPlayToEndTime) { player, _ in player.ended() }
+        add(.AVPlayerItemFailedToPlayToEndTime) { player, note in
+            let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            player.failed("play-to-end: \(error.map(Self.describe) ?? "unknown")")
+        }
+        add(.AVPlayerItemPlaybackStalled) { player, _ in
+            player.log("stalled", level: "warn")
+        }
+        add(.AVPlayerItemTimeJumped) { player, _ in
+            player.publish()
+        }
+    }
+
+    private func removeItemObservers() {
+        statusObservation = nil
+        itemObservers.forEach(NotificationCenter.default.removeObserver)
+        itemObservers.removeAll()
+    }
+
+    private func observe(player: AVPlayer, item: AVPlayerItem) {
+        observe(item: item)
         controlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in self?.controlChanged() }
         }
@@ -468,17 +728,6 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
                     if let self { action(self, note) }
                 }
             })
-        }
-        add(.AVPlayerItemDidPlayToEndTime, object: item) { player, _ in player.ended() }
-        add(.AVPlayerItemFailedToPlayToEndTime, object: item) { player, note in
-            let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
-            player.failed("play-to-end: \(error.map(Self.describe) ?? "unknown")")
-        }
-        add(.AVPlayerItemPlaybackStalled, object: item) { player, _ in
-            player.log("stalled", level: "warn")
-        }
-        add(.AVPlayerItemTimeJumped, object: item) { player, _ in
-            player.publish()
         }
         add(UIApplication.willEnterForegroundNotification, object: nil) { player, _ in
             guard let surface = player.surface, let avPlayer = player.player else { return }
@@ -575,12 +824,13 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         model?.showControls()
         log("ended")
         publish()
+        let endedSerial = serial
         onEnded?(PlayerEvent(dictionary: [
             "event": "ended", "videoId": source.videoId, "title": source.title,
             "channel": source.channel, "duration": duration, "currentTime": duration
         ]))
         // The queue may have taken over, which ends native.
-        if isActive, model?.autoplay == true { startUpNext() }
+        if isActive, serial == endedSerial, model?.autoplay == true { startUpNext() }
     }
 
     private func startUpNext() {
@@ -638,8 +888,9 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     /// A video player still attached to its view is paused by iOS on lock, so it is detached
     /// until the app returns. Picture in Picture needs it attached.
     @objc private func appDidEnterBackground() {
-        if loadTask != nil {
+        if loadTask != nil, !isActive {
             cancelLoading(reason: "background")
+            onStartResolved?()
             return
         }
         guard isActive, let surface, !surface.isPiPActive, player?.isExternalPlaybackActive != true else { return }
@@ -671,6 +922,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         let playing = resume == .fromStart || (!hasEnded && player.timeControlStatus != .paused)
         let rate = player.defaultRate
         log("exit (\(reason)) at \(Int(position))s")
+        let cardLost = model?.isCard == true && (reason == "failed" || reason == "switch-failed")
 
         player.pause()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
@@ -686,7 +938,10 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         audioGroup = nil
         audioOptions = []
         seekTarget = nil
-        statusObservation = nil
+        loadTask?.cancel()
+        loadTask = nil
+        releaseBackground()
+        removeItemObservers()
         controlObservation = nil
         observers.forEach(NotificationCenter.default.removeObserver)
         observers.removeAll()
@@ -720,6 +975,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         case .none:
             page("setState('idle')")
         }
+        if cardLost { onCardLost?() }
     }
 
     // MARK: Lock screen
@@ -868,8 +1124,17 @@ extension NativePlayer: NativePlayerControls {
     }
 
     func minimise() {
-        exit(reason: "minimise", resume: .current)
+        setFullscreen(false)
         onMinimise?()
+    }
+
+    func expandCard() { onCardExpand?() }
+
+    func closeCard() { onCardClose?() }
+
+    func setAlwaysNative(_ always: Bool) {
+        UserDefaults.standard.set(always, forKey: NativeStartPolicy.settingKey)
+        model?.alwaysNative = always
     }
 
     func togglePiP() {

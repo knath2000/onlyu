@@ -513,11 +513,22 @@ Only repeating timers rest; taps, media events, observers, ad-block dialogs and 
 - On `didEnterBackgroundNotification` (Phase 3): activate the audio session, take a `beginBackgroundTask`, call `window.__onlyuBg.resume()` with short retries, end the task when done or when the system expiration handler fires.
 - On `willEnterForegroundNotification`: end any pending background task, refresh diagnostics, and optionally re-activate the audio session.
 
-## Optional native player (build 65; own controls since build 66)
+## Native player (build 65; own controls since 66; the default since 68)
 
-`App/NativePlayer.swift` plays one video in an `AVPlayer`, only after the user taps the button that
-`native-player.js` puts in the video's top row. The web player stays the default.
+`App/NativePlayer.swift` plays one video at a time in an `AVPlayer`, on the watch page or its
+miniplayer card. Since build 68 it starts by itself; the button in the video's top row
+(`native-player.js`) remains for when it didn't, and the web player is the fallback.
 
+- **When it starts** (`Features/NativeStartPolicy.swift`, tested in `scripts/tests/queue`): the
+  "Always use native player" setting (on by default), once per opened video, never for Shorts (they
+  play in the browse view) or live streams. A bot check, 403 or 429 stops automatic starts until the
+  next launch; there is no workaround. The request goes out as the page loads; the video is taken
+  over once the web player has begun, at its position, and the loading cover waits up to 3 s more.
+- **Next video** (queue, next/previous, autoplay, or a suggestion tapped under the player): the same
+  `AVPlayer` gets the new stream without waiting for the page, which then follows, muted and paused.
+  If the stream doesn't come, the web player plays it.
+- **Miniplayer:** the player moves from the page's scroll view onto the watch web view itself
+  (play/pause, close, tap to expand; the existing drag moves it). The page's card mode isn't used.
 - **Request:** one cookie-free `IOS_PRODUCER` call, then its `hlsManifestUrl`. No retries, no other
   client. A request serial drops late answers. The stream address is never logged.
 - **Switch:** the web video plays until the stream is ready, then `handover()` pauses it with
@@ -537,10 +548,10 @@ Only repeating timers rest; taps, media events, observers, ad-block dialogs and 
   `remoteNext()` / `remotePrevious()`; past 3 s, previous restarts in place.
 - **Back:** `restore()` tells `movie_player.seekTo` as well as the video element. Moving only the
   element was undone by YouTube as soon as play resumed (seen in the simulator).
-- **Ends native mode:** "Use web player" in settings, the chevron (then the page's miniplayer) or a
-  tab change (web resumes); another video, the page moving to one, a closed watch page or an ended
-  web process (native stops); a failure (web resumes); the end of a video when the queue has a next
-  one (`ended` goes to `QueueCoordinator`, which plays it in the web player).
+- **Ends native mode:** "Use web player" in settings (web resumes, and stays for that video);
+  opening another video from browse (the new one starts afresh); closing the video or an ended web
+  process; a failure (web resumes). With the setting off, the next video plays in the web player.
+- **Queue:** native reports `playing` and `ended`, and answers the coordinator's probe.
 - **While active:** `BackgroundPlaybackKeeper` skips the pause guard, audio handoff, web resume,
   web lock screen controls, interruption and route handling; `NativePlayer` handles the last two.
   `nativeAudio` messages are ignored. The audio session is exclusive, and restored on exit.

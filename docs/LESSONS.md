@@ -94,3 +94,4 @@ Plan a stage, add logging where the cause is unknown, build with harness cases, 
 - Adding to an empty queue after a video has finished but is still open doesn't start the new video.
 - A system pause in fullscreen landing just before iOS says the app is leaving looks like pressing Pause and then swiping. It stays paused; one press of Play resumes.
 - Some older device checks in PLAN.md and TESTING.md (for example §12) are still unticked. Later testing may cover them, but they haven't been matched up.
+- A video that started behind the loading cover is muted by the audio gate, and YouTube's player keeps showing itself muted. Handing it back needs `movie_player.unMute()`, not only the gate's release.

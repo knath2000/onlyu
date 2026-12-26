@@ -46,10 +46,15 @@ struct NativePlayerSheetView: View {
             Toggle(isOn: Binding(get: { model.loops }, set: { controls?.setLoop($0) })) {
                 Label("Loop video", systemImage: "repeat")
             }
+            .tint(.red)
             Button {
                 close()
                 controls?.setLocked(true)
             } label: { Label("Lock controls", systemImage: "lock") }
+            Toggle(isOn: Binding(get: { model.alwaysNative }, set: { controls?.setAlwaysNative($0) })) {
+                Label("Always use native player", systemImage: "play.tv")
+            }
+            .tint(.red)
             Button {
                 close()
                 controls?.useWebPlayer()

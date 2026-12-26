@@ -8,8 +8,25 @@ struct NativePlayerOverlay: View {
     weak var controls: NativePlayerControls?
 
     var body: some View {
-        let shown = model.controlsVisible && !model.isLocked
+        if model.isCard { card } else { player }
+    }
+
+    /// The miniplayer: tap to expand, play or pause, close. Dragging it moves the card.
+    private var card: some View {
         ZStack {
+            PlayerGestures(model: model, controls: controls)
+            HStack(spacing: 28) {
+                circle(model.isPlaying ? "pause.fill" : "play.fill", model.isPlaying ? "Pause" : "Play",
+                       size: 44, icon: 18) { controls?.togglePlay() }
+                circle("xmark", "Close", size: 44, icon: 18) { controls?.closeCard() }
+            }
+        }
+        .foregroundStyle(.white)
+    }
+
+    private var player: some View {
+        let shown = model.controlsVisible && !model.isLocked
+        return ZStack {
             PlayerGestures(model: model, controls: controls)
             Color.black.opacity(model.controlsVisible || model.scrubTime != nil ? 0.4 : 0)
                 .allowsHitTesting(false)
@@ -377,6 +394,10 @@ private struct PlayerGestures: UIViewRepresentable {
 
         @objc func tapped(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view else { return }
+            if model.isCard {
+                controls?.expandCard()
+                return
+            }
             let x = gesture.location(in: view).x / max(1, view.bounds.width)
             let side = x < 0.35 ? -1 : x > 0.65 ? 1 : 0
             let gap = Date().timeIntervalSince(lastTapAt)
@@ -400,7 +421,7 @@ private struct PlayerGestures: UIViewRepresentable {
 
         @objc func held(_ gesture: UILongPressGestureRecognizer) {
             switch gesture.state {
-            case .began: if !model.isLocked { controls?.holdFast(true) }
+            case .began: if !model.isLocked, !model.isCard { controls?.holdFast(true) }
             case .ended, .cancelled, .failed: controls?.holdFast(false)
             default: break
             }
@@ -415,7 +436,7 @@ private struct PlayerGestures: UIViewRepresentable {
 
         /// Up enters full screen, down leaves it. Anything else scrolls the page.
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard !model.isLocked, let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            guard !model.isLocked, !model.isCard, let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
             let velocity = pan.velocity(in: pan.view)
             guard abs(velocity.y) > abs(velocity.x) else { return false }
             return model.isFullscreen ? velocity.y > 0 : velocity.y < 0

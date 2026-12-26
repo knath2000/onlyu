@@ -777,3 +777,28 @@ they change the signed-in account.
 
 **Phone result (build 67, 2026-12-25):** reported as "everything looks good". Which rows were run was
 not reported and no Diagnostics log was reviewed, so 41.a–41.f are still open.
+
+## 42. Native player by default (build 68)
+
+Stage 3 of the native-player plan (PLAN.md). Open videos as usual. Settings (the gear) has
+**Always use native player**.
+
+**Seen in the iOS 27.3 simulator (signed out):** a tapped video starting natively; the chevron to a
+native miniplayer; dragging it; tap to expand; next and end-of-video autoplay staying native; a tab
+change keeping the card; closing it; **Use web player** staying on the web, with sound (a mute badge
+there on the first try was fixed). Not tried: queue, background and lock screen, PiP, the 5 s
+countdown on screen, live videos, a refusal from YouTube, a failed next video, the setting off.
+
+| # | Check | Pass |
+| --- | --- | --- |
+| 42.a | Open several videos from Home, search and a playlist | Native each time; no double audio; resumes where YouTube had it |
+| 42.b | Chevron, drag, tap, close; change tab while playing | Card plays, pauses, moves, expands, closes |
+| 42.c | Queue 3 videos and let them advance; also with the screen locked | Each starts natively; lock screen shows the right title |
+| 42.d | Lock screen next and previous | Changes video without unlocking |
+| 42.e | PiP through the end of a video with autoplay or a queue | The next one plays in the same window |
+| 42.f | A live stream and a Short | Web player |
+| 42.g | Use web player; turn Always use native player off and open a video | Web player, with sound |
+| 42.h | Over a few days | No bot check; if one appears, copy the `native-player` lines |
+
+**Phone result (build 68, 2026-12-25):** reported as "that worked great". Which rows were run was
+not reported and no Diagnostics log was reviewed, so 42.a–42.h are still open.

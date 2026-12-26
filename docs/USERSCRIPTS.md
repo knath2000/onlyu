@@ -1113,7 +1113,7 @@ JSON `{ok, time, playing, rate}` and pauses with `__onlyuBg.remotePause()`),
 rows,count,interval,url}, upNext:{id,title}, likeState}` from `getWatchNextResponse()` /
 `getPlayerResponse()` (or the page's first `ytInitialData` / `ytInitialPlayerResponse`), or null when
 the page is not on that video. `url` holds `$M` for the sheet number. Data about another video is
-ignored. See ARCHITECTURE.md, "Optional native player".
+ignored. See ARCHITECTURE.md, "Native player".
 
 v0.3.0 adds, for full screen's action row (each only for the open video): `details().counts` (the
 like and comment counts as the page's buttons show them), `rate(id, 'like'|'dislike')` (presses the
@@ -1121,3 +1121,9 @@ page's button and returns the state before it), `currentLike(id)` and
 `openPanel(id, 'comments'|'save'|'more')`. These depend on `like-button-view-model`,
 `dislike-button-view-model`, `yt-video-metadata-carousel-view-model` and the action bar's
 `yt-overflow-menu-button-view-model`.
+
+v0.4.0, for starting by itself: `snapshot(id)` returns the button's message plus `live` and
+`started`, or null until the page and its player are on that video. While active, a `play` on the
+main video is paused again (a video the page loads by itself must not play underneath).
+`restore()` also unmutes, since a video that started behind the loading cover looks muted to
+YouTube's player.
