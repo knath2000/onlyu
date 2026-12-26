@@ -602,6 +602,10 @@ first, and the web player takes over by itself, with a message, when native does
 
 ## Native request log (build 73)
 
+`Features/WatchHistory.swift` measures what native really played (seeks are noticed from the clock) and
+`NativePlayer` hands it to the page's `report()` at 10, 20 and 30 s, then every 40 s, and on pause, end,
+leaving the app, changing video and closing. The page sends it to YouTube's history; no cookie leaves WebKit.
+
 `Features/NativeRequestLog.swift` keeps the last 100 native stream requests in Application Support:
 date, trigger (auto, tap, next, retry), network, address family, a short hash of the IPv6 network and
 address, protocol, VPN/proxy/reused flags, result, HTTP code, YouTube status and duration. It holds no

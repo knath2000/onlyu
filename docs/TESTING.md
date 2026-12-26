@@ -1006,3 +1006,27 @@ In Diagnostics, each `home launch started` or `home refresh started` line has a 
 
 Seen in the iOS 27.3 simulator (signed out): 50.a to 50.e. In 50.e the tap was ignored. Not tried there:
 50.f, 50.g, VoiceOver, Reduce Motion.
+
+## 51. Native videos in YouTube's history (build 77)
+
+Signed in, with watch history on in the account.
+
+| # | Steps | Expected |
+|---|---|---|
+| 51.a | Watch about 1 minute, close | In History; the YouTube app resumes near that point |
+| 51.b | Skip ahead, watch 15 s, close | Progress is at the later position |
+| 51.c | Watch to the end | The red bar is full |
+| 51.d | Let autoplay or the queue play a second video | Both appear |
+| 51.e | Lock for 2 minutes, return, close | Progress includes the locked time |
+| 51.f | Reopen a part-watched video | Native starts where you left off |
+| 51.g | Settings, "Use web player", watch on, close | Progress carries on; one History entry |
+
+In Diagnostics, `history: watchtime http=204` is a report YouTube accepted; that alone doesn't prove it is in
+History. For 51.e, no such lines while locked means the page slept, and they follow on return.
+
+Seen in the iOS 27.3 simulator (signed out): reports at about 10, 20 and 30 s with the right stretches, a skip left
+out, a last report on closing and on changing video, the web player's late report corrected, all answered 204.
+Signed out, whether History shows them can't be checked. Not tried there: lock, 51.c, 51.g, a failed request.
+
+**Phone result (build 77, 2026-12-26):** the user reported it worked great. Which rows were run was not reported,
+and no Diagnostics log was reviewed.

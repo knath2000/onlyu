@@ -175,6 +175,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     private var hasEnded = false
     private var pausedAt = Date.distantPast
     private var resumeAfterInterruption = false
+    /// What was watched of the current video, until the page has reported it.
+    private var history: WatchHistory?
 
     private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -734,6 +736,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         nowPlaying.attach(.native, self)
         page("setState('active')")
 
+        if let videoId { history = WatchHistory(videoId: videoId) }
         player.defaultRate = rate
         player.seek(to: CMTime(seconds: max(0, time), preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600))
@@ -780,6 +783,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     /// view, Picture in Picture and full screen stay as they are.
     func switchTo(videoId: String) {
         guard isActive, let player, let model, videoId.isYouTubeVideoID else { return }
+        reportHistory(final: true)
+        history = nil
         serial += 1
         let serial = serial
         loadTask?.cancel()
@@ -830,6 +835,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         hasStream = true
         deadlineTask?.cancel()
         observe(item: item)
+        history = WatchHistory(videoId: videoId)
         player.play()
         publish()
         reclaimLockScreen("next video")
@@ -1148,6 +1154,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     private func publish() {
         guard isActive, let player, let source else { return }
         let playing = player.timeControlStatus != .paused
+        sampleHistory()
+        if history?.isDue() == true { reportHistory() }
         nowPlaying.publish(NowPlayingEntry(videoId: source.videoId, title: source.title, artist: source.channel,
                                            duration: duration, elapsed: position,
                                            rate: playing ? Double(player.rate) : 0,
@@ -1209,6 +1217,33 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
             model?.scheduleHide()
         }
         publish()
+        // Dragging the scrubber pauses too.
+        if paused, model?.scrubTime == nil { reportHistory() }
+    }
+
+    // MARK: YouTube's history
+
+    private func sampleHistory() {
+        guard let player else { return }
+        history?.sample(position: position, rate: Double(player.rate > 0 ? player.rate : player.defaultRate),
+                        playing: player.timeControlStatus != .paused)
+    }
+
+    /// The signed-in page tells YouTube what was watched. While the page sleeps behind a locked
+    /// screen the call waits, and goes through on return.
+    private func reportHistory(final: Bool = false) {
+        sampleHistory()
+        guard let current = history, current.videoId.isYouTubeVideoID, let taken = history?.take() else { return }
+        let state = hasEnded ? "ended" : player?.timeControlStatus == .paused ? "paused" : "playing"
+        let details = current.script(taken.stretches, elapsed: taken.elapsed, state: state, final: final)
+        page("report('\(current.videoId)',\(details))") { [weak self] result in
+            guard let self, result as? Bool != true else { return }
+            if self.history?.playbackId == current.playbackId {
+                self.history?.putBack(taken.stretches)
+            } else {
+                self.log("history: not reported, the page had nothing about the video", level: "warn")
+            }
+        }
     }
 
     private func ended() {
@@ -1222,6 +1257,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         model?.showControls()
         log("ended")
         publish()
+        reportHistory()
         let endedSerial = serial
         onEnded?(PlayerEvent(dictionary: [
             "event": "ended", "videoId": source.videoId, "title": source.title,
@@ -1292,6 +1328,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
             holdForLoading()
             return
         }
+        if isActive { reportHistory() }
         guard isActive, let surface, !surface.isPiPActive, player?.isExternalPlaybackActive != true else { return }
         surface.playerLayer.player = nil
         log("entered background, player detached")
@@ -1323,6 +1360,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
             return
         }
         guard let source, let player else { return }
+        reportHistory(final: true)
+        history = nil
         serial += 1
         isActive = false
         let time = resume == .fromStart ? 0 : position

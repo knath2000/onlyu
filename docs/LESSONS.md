@@ -24,6 +24,7 @@ A summary as of 2026-12-25 (build 64; the table does not list every build after 
 | Native failure asks instead of switching to the web player (build 71) | User reported it works great; forced failures seen in the simulator only |
 | Thumbnail previews no longer play or contact YouTube (build 72) | User reported it looks great; no log reviewed; requests checked in a desktop browser only |
 | Native requests are logged with network and address details, to explain bot blocks (build 73) | User reported it looks great for now; no log reviewed; no block explained yet |
+| Native videos are reported to YouTube's history (build 77) | User reported it worked great; no log reviewed |
 
 Still to build: Phase 6 (hardening, diagnostics, polish). A native video player from direct file URLs was dropped; an HLS one is being checked (below). The sleep timer and Shorts hiding were removed from the plan.
 
@@ -69,6 +70,7 @@ Still to build: Phase 6 (hardening, diagnostics, polish). A native video player 
 - **YouTube drops `sticky-player` in a card-sized viewport,** so the miniplayer couldn't find the main player after a native failure. On `/watch`, fall back to the player in `#player-container-id` (build 71).
 - **The mobile feed preview reuses `#movie_player`** (inside `ytm-video-preview`), so an id whitelist is not enough to tell it from the real player (build 72).
 - **Refusing `play()` doesn't stop the traffic.** A preview still requests stream, stats and captions. Removing `inlinePlaybackEndpoint` and `inlinePlayerData` from the feed data does, seen in a desktop browser at phone size (build 72).
+- **The paused web player still reports.** On leaving a video it sends a last watch report with its own early position, which would undo the progress native reported (build 77).
 
 ## Lessons: tools and testing
 
@@ -101,7 +103,8 @@ Plan a stage, add logging where the cause is unknown, build with harness cases, 
 ## Known limits and open checks
 
 - Videos whose page offers no direct audio link have no native audio handoff (build 64): a short gap is possible when locking from fullscreen or PiP.
-- HLS native playback is not yet shown to be dependable, and it is not recorded in YouTube history (PLAN.md, "HLS re-check").
+- HLS native playback is not yet shown to be dependable (PLAN.md, "HLS re-check").
+- Native watch history (build 77) waits while the page sleeps behind a locked screen, and is lost if the app is closed before it wakes. It relies on undocumented YouTube addresses.
 - Fullscreen and PiP are outside the pause guard: locking there still switches players or resumes after a pause, so a short dip is possible.
 - Whether iOS pauses PiP on lock, and whether a PiP window was visible when WebKit reported PiP, are not proven (build 57). The `PiP pause` lines log `mode=`, `pipElement=` and `pipWanted=`.
 - Taking the exclusive audio session on lock could still cause a small gap; check the `no gap` / `audio gap` lines before changing it.

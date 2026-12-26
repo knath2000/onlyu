@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.6.0';
+  var VERSION = '0.7.0';
   var SCRIPT = 'native-player';
   var BUTTON_ATTR = 'data-onlyu-native-button';
   var LAYER_SELECTOR = '[data-onlyu-top-controls="1"]';
@@ -351,6 +351,8 @@
     var video = mainVideo();
     var bg = window.__onlyuBg;
     if (!video || !bg || videoIdNow() !== videoId) { return false; }
+    // From here the web player's own reports are right.
+    if (viewings[videoId]) { viewings[videoId].released = true; }
     if (isFinite(time) && time >= 0) { seek(time); }
     if (isFinite(rate) && rate > 0) { try { video.playbackRate = rate; } catch (e) {} }
     unmute(video);
@@ -568,17 +570,19 @@
     } catch (e) { log('warn', 'captions unreadable (' + e.name + ')'); }
   }
 
-  (function watchCaptionRequests() {
+  (function watchRequests() {
     var xhr = window.XMLHttpRequest;
     if (!xhr || !xhr.prototype || !xhr.prototype.open) { return; }
     var open = xhr.prototype.open;
     xhr.prototype.open = function (method, url) {
       var address = String(url);
+      var args = Array.prototype.slice.call(arguments);
+      if (address.indexOf('/api/stats/') >= 0) { args[1] = webStats(address); }
       if (address.indexOf('/api/timedtext') >= 0) {
         var request = this;
         request.addEventListener('load', function () { keepCaptions(address, request); });
       }
-      return open.apply(this, arguments);
+      return open.apply(this, args);
     };
   })();
 
@@ -621,6 +625,148 @@
     return null;
   }
 
+  // ===========================================================================
+  // YouTube's history: what native played, reported as the page's own player would
+  // ===========================================================================
+
+  // The latest videos' tracking addresses, so a last report still works after the page moved on.
+  // Neither they nor the playback IDs are ever logged.
+  var viewings = {};
+  var viewingOrder = [];
+
+  function config(key) {
+    try { return window.ytcfg && typeof window.ytcfg.get === 'function' ? window.ytcfg.get(key) : null; } catch (e) { return null; }
+  }
+
+  function trackingURL(entry) {
+    try {
+      var url = new URL(entry.baseUrl);
+      return url.protocol === 'https:' && HOST_RE.test(url.hostname) && url.pathname.indexOf('/api/stats/') === 0 ? url : null;
+    } catch (e) { return null; }
+  }
+
+  // The web player may have announced this video itself, behind the loading cover. Carrying on
+  // under its playback ID keeps that one viewing.
+  var announcements = [];
+  function announcedAs(videoId, event) {
+    for (var i = announcements.length - 1; i >= 0; i--) {
+      if (announcements[i].docid === videoId && announcements[i].ei === event) { return announcements[i].cpn; }
+    }
+    return '';
+  }
+
+  // The web player's own reports. When it leaves a video it sends a last one with the position
+  // where native took over, which would undo the progress native reported, so it gets native's.
+  function webStats(address) {
+    try {
+      var url = new URL(address, location.origin);
+      var query = url.searchParams;
+      var videoId = query.get('docid');
+      if (url.pathname === '/api/stats/playback') {
+        announcements.push({ docid: videoId, ei: query.get('ei'), cpn: query.get('cpn') || '' });
+        if (announcements.length > 5) { announcements.shift(); }
+      }
+      var viewing = viewings[videoId];
+      if (url.pathname !== '/api/stats/watchtime' || !viewing || viewing.released) { return address; }
+      ['cmt', 'st', 'et'].forEach(function (key) { query.set(key, String(viewing.position)); });
+      ['rate', 'muted', 'volume', 'vis', 'conn', 'blo', 'cc', 'au', 'als', 'pe'].forEach(function (key) {
+        // One value per stretch, and there is one stretch now.
+        if (query.has(key)) { query.set(key, query.get(key).split(',').pop()); }
+      });
+      log('info', 'history: kept native\'s position over the web player\'s');
+      return url.href;
+    } catch (e) { return address; }
+  }
+
+  function viewingOf(videoId, id) {
+    var known = viewings[videoId];
+    if (known && known.id === id) { return known; }
+    if (videoIdNow() !== videoId) { return null; }
+    var data = response('getPlayerResponse', 'ytInitialPlayerResponse', function (r) {
+      return r.videoDetails.videoId;
+    }, videoId);
+    var tracking = (data && data.playbackTracking) || {};
+    var playback = trackingURL(tracking.videostatsPlaybackUrl);
+    var watchtime = trackingURL(tracking.videostatsWatchtimeUrl);
+    if (!playback || !watchtime) { return null; }
+    var own = announcedAs(videoId, playback.searchParams.get('ei'));
+    var client = data.playerConfig && data.playerConfig.vssClientConfig;
+    if (!known) { viewingOrder.push(videoId); }
+    viewings[videoId] = { id: id, cpn: own || id, announced: !!own, unsent: [], position: 0, released: false, playback: playback,
+      watchtime: watchtime, post: !!(client && client.vssUsePostRequest) };
+    while (viewingOrder.length > 3) { delete viewings[viewingOrder.shift()]; }
+    return viewings[videoId];
+  }
+
+  function sendStats(viewing, kind, values) {
+    var url = new URL(viewing[kind].href);
+    var common = { ver: 2, cpn: viewing.cpn, el: 'detailpage', c: config('INNERTUBE_CLIENT_NAME'),
+      cver: config('INNERTUBE_CLIENT_VERSION') };
+    [common, values].forEach(function (set) {
+      Object.keys(set).forEach(function (key) {
+        if (set[key] !== null && set[key] !== undefined) { url.searchParams.set(key, String(set[key])); }
+      });
+    });
+    // Which of the signed-in accounts or channels is watching.
+    var headers = {};
+    [['X-Goog-AuthUser', 'SESSION_INDEX'], ['X-Goog-PageId', 'DELEGATED_SESSION_ID'],
+      ['X-Goog-Visitor-Id', 'VISITOR_DATA']].forEach(function (pair) {
+      var value = config(pair[1]);
+      if (value !== null && value !== undefined && value !== '') { headers[pair[0]] = String(value); }
+    });
+    return window.fetch(location.origin + url.pathname + url.search, {
+      method: viewing.post ? 'POST' : 'GET', headers: headers, credentials: 'include', keepalive: true, cache: 'no-store'
+    }).then(function (answer) {
+      log(answer.ok ? 'info' : 'warn', 'history: ' + kind + ' http=' + answer.status);
+      return answer.ok;
+    }, function (e) {
+      log('warn', 'history: ' + kind + ' failed (' + ((e && e.name) || 'error') + ')');
+      return false;
+    });
+  }
+
+  function sendWatched(viewing, details, retries) {
+    var list = viewing.unsent;
+    if (!list.length) { return; }
+    viewing.unsent = [];
+    function column(index) {
+      return list.map(function (stretch) { return String(Number(stretch[index].toFixed(3))); }).join(',');
+    }
+    var position = list[list.length - 1][1];
+    var values = { cmt: position, st: column(0), et: column(1), rt: details.elapsed, state: details.state,
+      rate: list.some(function (stretch) { return stretch[2] !== 1; }) ? column(2) : null,
+      final: details.final ? 1 : null };
+    sendStats(viewing, 'watchtime', values).then(function (ok) {
+      if (ok) { return; }
+      // Joined to the next report; the last one is tried once more.
+      viewing.unsent = list.concat(viewing.unsent);
+      if (details.final && retries > 0) {
+        setTimeout(function () { sendWatched(viewing, details, retries - 1); }, 5000);
+      }
+    });
+  }
+
+  // `details`: {id, state, final, elapsed, stretches: [[start, end, rate]]}. False if the page
+  // has nothing about this video yet; native then keeps the stretches and asks again.
+  function report(videoId, details) {
+    try {
+      var viewing = viewingOf(videoId, details.id);
+      if (!viewing) { return false; }
+      viewing.unsent = viewing.unsent.concat(details.stretches);
+      viewing.position = details.stretches[details.stretches.length - 1][1];
+      if (viewing.announced) { sendWatched(viewing, details, 1); return true; }
+      viewing.announced = true;
+      sendStats(viewing, 'playback', { cmt: details.stretches[0][0], rt: 0 }).then(function (ok) {
+        viewing.announced = ok;
+        sendWatched(viewing, details, 1);
+      });
+      return true;
+    } catch (e) {
+      log('warn', 'history threw (' + e.name + ')');
+      return false;
+    }
+  }
+
   // JSON for native, or null if the page is not on this video.
   function details(videoId) {
     if (videoIdNow() !== videoId) { return null; }
@@ -649,6 +795,7 @@
   window.__onlyuNativePlayer = {
     version: VERSION,
     details: details,
+    report: report,
     currentLike: currentLike,
     rate: rate,
     openPanel: openPanel,

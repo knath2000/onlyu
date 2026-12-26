@@ -558,7 +558,7 @@ removed requests caused the refusal.
   taking over the tested request, layer and background code; delete the rest of the spike.
 - **Not in the first version:** 4K, live, private and age-restricted videos (use web), captions and
   quality menus beyond what the stream provides, native autoplay for every video.
-- **Needs its own decision:** watch history. Native playback isn't recorded in YouTube history or
+- **Built in build 77** (USERSCRIPTS.md §11, TESTING.md §51): watch history. Before that: Native playback isn't recorded in YouTube history or
   resume position beyond what the web player played before the switch.
 
 **Built (build 65, 2026-12-25):** the smallest version above, as `App/NativePlayer.swift` and

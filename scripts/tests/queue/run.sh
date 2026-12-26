@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../../.."
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 swiftc -swift-version 5 -o "$out/queue-tests" \
-  Onlyu/Features/NativeStartPolicy.swift Onlyu/Features/NativeRequestLog.swift \
+  Onlyu/Features/NativeStartPolicy.swift Onlyu/Features/NativeRequestLog.swift Onlyu/Features/WatchHistory.swift \
   Onlyu/Features/QueueStore.swift Onlyu/Features/QueueCoordinator.swift \
   Onlyu/Bridge/BridgeMessage.swift "$(find Onlyu -name 'Log*.swift' | head -1)" \
   scripts/tests/queue/main.swift

@@ -1161,3 +1161,17 @@ while loading without a cover, and after a failure until the user answers the al
 a held video with data as started. `restore()` returns to `idle`; a negative time or rate leaves the
 page's own. A page reload loses the state, so native sends it (or `active`) again when the page
 reports `playing`; `active` therefore pauses the web video too.
+
+v0.7.0 (build 77), for YouTube's history: `report(videoId, {id, state, final, elapsed, stretches:[[start,
+end, rate]]})`. Native measures the stretches (`Features/WatchHistory.swift`); the page sends them to the
+addresses in its own player response (`playbackTracking.videostatsPlaybackUrl` once, then
+`videostatsWatchtimeUrl`), on its own host, with its own cookies and account headers. Returns false when
+the page has nothing about the video yet, and native asks again. The latest 3 videos' addresses are kept,
+so a last report works after the page moved on. A failed report joins the next; the last is tried once more.
+Only `https` addresses on youtube.com under `/api/stats/` are used. Addresses and playback IDs are never logged.
+
+- If the web player already announced the video behind the loading cover, native reuses its playback ID
+  (`cpn`), so it stays one viewing.
+- On leaving a video the paused web player sends a last report with the position where native took over
+  (seen in the simulator: `cmt=0.712 final=1`). `XMLHttpRequest.open` puts native's position in it, until
+  `restore()` gives the video back to the web player.

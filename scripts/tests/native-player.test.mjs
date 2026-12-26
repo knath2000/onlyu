@@ -92,7 +92,7 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
       remoteSeek(t) { calls.push(['seek', t]); video.currentTime = t; },
     },
     webkit: { messageHandlers: { onlyu: { postMessage: (m) => messages.push(m) } } },
-    location: { hostname: 'm.youtube.com', pathname, search },
+    location: { hostname: 'm.youtube.com', origin: 'https://m.youtube.com', pathname, search },
     innerWidth: 393,
     scrollX: 0,
     scrollY: 0,
@@ -102,7 +102,7 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
   };
   window.XMLHttpRequest = class {
     loads = [];
-    open() {}
+    open(method, url) { this.url = url; }
     addEventListener(type, fn) { this.loads.push(fn); }
   };
   window.window = window;
@@ -112,7 +112,7 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
     setInterval: (fn) => { timers.push(fn); return timers.length; },
     setTimeout: (fn) => { fn(); return 0; }, Number,
     clearInterval: (id) => { timers[id - 1] = null; },
-    Date, Math, JSON, String, Object, Infinity, isFinite,
+    Date, Math, JSON, String, Object, Infinity, isFinite, URL, Array,
   };
   vm.runInNewContext(code, context, { filename: 'native-player.js' });
   return {
@@ -357,7 +357,7 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
 // --- held: paused until the user answers, without position reports -------------------
 {
   const page = makePage();
-  assert.equal(page.api.version, '0.6.0');
+  assert.equal(page.api.version, '0.7.0');
   page.api.setState('held');
   assert.deepEqual(page.calls, [['pause']], 'paused at once');
   page.tick();
@@ -390,6 +390,101 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
   page.api.restore('abcdefghijk', -1, true, -1);
   assert.deepEqual(page.calls, [['play']], 'without a position YouTube\'s own is kept');
   assert.equal(page.video.playbackRate, 1.25);
+}
+
+// --- YouTube's history: what native played, sent as the page's player would ----------
+{
+  const flush = () => new Promise((done) => setImmediate(done));
+  const tracked = (id, host = 's.youtube.com') => ({
+    videoDetails: { videoId: id },
+    playerConfig: { vssClientConfig: { vssUsePostRequest: true } },
+    playbackTracking: {
+      videostatsPlaybackUrl: { baseUrl: `https://${host}/api/stats/playback?docid=${id}&ei=EVENT&of=SECRET&len=600` },
+      videostatsWatchtimeUrl: { baseUrl: `https://${host}/api/stats/watchtime?docid=${id}&ei=EVENT&of=SECRET&len=600` },
+    },
+  });
+  const make = (status = () => 204) => {
+    const page = makePage();
+    page.requests = [];
+    page.window.fetch = async (address, options) => {
+      const url = new URL(address);
+      page.requests.push({ url, options, kind: url.pathname.split('/').pop(), q: Object.fromEntries(url.searchParams) });
+      const code = status(page.requests.length);
+      return { ok: code < 300, status: code };
+    };
+    page.responses.player = tracked('abcdefghijk');
+    return page;
+  };
+  const details = (stretches, extra = {}) =>
+    ({ id: 'nativeplaybackid', state: 'playing', final: false, elapsed: 10, stretches, ...extra });
+
+  let page = make();
+  page.window.ytcfg.get = (key) => ({ SESSION_INDEX: 0, DELEGATED_SESSION_ID: 'channel', INNERTUBE_CLIENT_NAME: 'MWEB' })[key];
+  assert.equal(page.api.report('zzzzzzzzzzz', details([[0, 1, 1]])), false, 'the page is on another video');
+  assert.equal(page.api.report('abcdefghijk', details([[5, 15, 1]])), true);
+  await flush();
+  assert.deepEqual(page.requests.map((r) => r.kind), ['playback', 'watchtime']);
+  const watch = page.requests[1];
+  assert.equal(watch.url.origin, 'https://m.youtube.com', 'the page\'s own host');
+  assert.equal(watch.options.method, 'POST');
+  assert.equal(watch.options.credentials, 'include');
+  assert.deepEqual({ ...watch.options.headers }, { 'X-Goog-AuthUser': '0', 'X-Goog-PageId': 'channel' });
+  assert.deepEqual(watch.q, { docid: 'abcdefghijk', ei: 'EVENT', of: 'SECRET', len: '600', ver: '2',
+    cpn: 'nativeplaybackid', el: 'detailpage', c: 'MWEB', cmt: '15', st: '5', et: '15', rt: '10', state: 'playing' });
+
+  page.window.location.search = '?v=zzzzzzzzzzz';
+  assert.equal(page.api.report('abcdefghijk', details([[15, 20, 1], [80, 90, 2]], { final: true })), true,
+    'a last report works after the page moved on');
+  await flush();
+  assert.equal(page.requests.length, 3, 'announced once');
+  assert.equal(page.requests[2].q.st, '15,80');
+  assert.equal(page.requests[2].q.et, '20,90');
+  assert.equal(page.requests[2].q.rate, '1,2');
+  assert.equal(page.requests[2].q.cmt, '90');
+  assert.equal(page.requests[2].q.final, '1');
+  assert.ok(!/SECRET|nativeplaybackid|EVENT|https?:/.test(JSON.stringify(page.messages)), 'nothing private is logged');
+
+  page = make();
+  const web = (address) => {
+    const request = new page.window.XMLHttpRequest();
+    request.open('GET', address);
+    return new URL(request.url, 'https://m.youtube.com').searchParams;
+  };
+  web('https://m.youtube.com/api/stats/playback?docid=abcdefghijk&ei=EVENT&cpn=webs-own');
+  web('/api/stats/playback?docid=abcdefghijk&ei=OLD&cpn=older');
+  const early = '/api/stats/watchtime?docid=abcdefghijk&cmt=0.7&st=0,0.2&et=0.1,0.7&muted=1,0&final=1';
+  assert.equal(web(early).get('cmt'), '0.7', 'the web player\'s own until native has reported');
+  page.api.report('abcdefghijk', details([[0, 10, 1]]));
+  await flush();
+  assert.deepEqual(page.requests.map((r) => [r.kind, r.q.cpn]), [['watchtime', 'webs-own']], 'one viewing, already announced');
+  assert.deepEqual(Object.fromEntries(web(early)),
+    { docid: 'abcdefghijk', cmt: '10', st: '10', et: '10', muted: '0', final: '1' }, 'progress is kept when the web player leaves');
+  assert.equal(web('/api/stats/watchtime?docid=zzzzzzzzzzz&cmt=3').get('cmt'), '3', 'other videos are left alone');
+  page.api.restore('abcdefghijk', 10, true, 1);
+  assert.equal(web(early).get('cmt'), '0.7', 'the web player plays again');
+
+  page = make((n) => (n === 2 ? 500 : 204));
+  page.api.report('abcdefghijk', details([[0, 10, 1]]));
+  await flush();
+  page.api.report('abcdefghijk', details([[10, 20, 1]]));
+  await flush();
+  assert.equal(page.requests[2].q.st, '0,10', 'a failed report joins the next');
+
+  page = make((n) => (n === 2 ? 500 : 204));
+  page.api.report('abcdefghijk', details([[0, 10, 1]], { final: true }));
+  await flush();
+  assert.deepEqual(page.requests.map((r) => r.kind), ['playback', 'watchtime', 'watchtime'], 'the last is tried once more');
+  page = make(() => 500);
+  page.api.report('abcdefghijk', details([[0, 10, 1]], { final: true }));
+  await flush();
+  assert.equal(page.requests.length, 3, 'and only once');
+
+  for (const host of ['example.com', 'youtube.com.example.com']) {
+    page = make();
+    page.responses.player = tracked('abcdefghijk', host);
+    assert.equal(page.api.report('abcdefghijk', details([[0, 10, 1]])), false, 'only YouTube is told');
+    assert.equal(page.requests.length, 0);
+  }
 }
 
 console.log('native-player.js harness: all checks passed');

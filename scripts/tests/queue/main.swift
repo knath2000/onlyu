@@ -273,6 +273,46 @@ let A = "video000A", B = "video000B", C = "video000C", D = "video000D", E = "vid
         broken.add(entry(0, .ok))
         check(NativeRequestLog(fileURL: url).entries.count == 1, "and is written over")
     }
+    do { // Watch history: stretches, seeks, speed, pauses, schedule.
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        func at(_ s: Double) -> Date { t0.addingTimeInterval(s) }
+        var h = WatchHistory(videoId: A)
+        check(h.playbackId.count == 16 && h.playbackId != WatchHistory(videoId: A).playbackId, "random playback id")
+        for s in 0...9 { h.sample(position: 100 + Double(s), rate: 1, playing: true, at: at(Double(s))) }
+        check(h.pending == [.init(start: 100, end: 109, rate: 1)], "one stretch", "\(h.pending)")
+        check(!h.isDue(at: at(9)) && h.isDue(at: at(10)), "first report at 10 s")
+        let first = h.take(at: at(10))
+        check(first?.elapsed == 10 && h.pending.isEmpty && h.take(at: at(10)) == nil, "taken once")
+        h.sample(position: 110, rate: 1, playing: true, at: at(10))
+        check(h.pending == [.init(start: 109, end: 110, rate: 1)], "carries on after a report")
+        h.putBack(first!.stretches, at: at(10))
+        check(h.pending.count == 2 && !h.isDue(at: at(12)) && h.isDue(at: at(13)), "refused: kept and offered soon")
+        _ = h.take(at: at(13))
+
+        h.sample(position: 300, rate: 1, playing: true, at: at(11))
+        h.sample(position: 301, rate: 1, playing: true, at: at(12))
+        h.sample(position: 50, rate: 1, playing: true, at: at(12.2))
+        h.sample(position: 51, rate: 1, playing: true, at: at(13.2))
+        check(h.pending == [.init(start: 300, end: 301, rate: 1), .init(start: 50, end: 51, rate: 1)],
+              "seeks both ways aren't watched", "\(h.pending)")
+        h.sample(position: 52, rate: 1, playing: false, at: at(14.2))
+        h.sample(position: 52.5, rate: 1, playing: false, at: at(20))
+        h.sample(position: 52.5, rate: 2, playing: true, at: at(21))
+        h.sample(position: 62.5, rate: 2, playing: true, at: at(26))
+        check(h.pending.dropFirst() == [.init(start: 50, end: 52, rate: 1), .init(start: 52.5, end: 62.5, rate: 2)],
+              "paused, then double speed", "\(h.pending)")
+        let script = h.script([.init(start: 0, end: 1.5, rate: 1)], elapsed: .nan, state: "paused", final: true)
+        check(script == "{id:'\(h.playbackId)',state:'paused',final:true,elapsed:0.000,stretches:[[0.000,1.500,1.000]]}",
+              "script", script)
+
+        var long = WatchHistory(videoId: A)
+        var sent: [Int] = []
+        for s in 0...120 {
+            long.sample(position: Double(s), rate: 1, playing: true, at: at(Double(s)))
+            if long.isDue(at: at(Double(s))) { _ = long.take(at: at(Double(s))); sent.append(s) }
+        }
+        check(sent == [10, 20, 30, 70, 110], "YouTube's schedule", "\(sent)")
+    }
     do { // Input validation and lossy load.
         let r = Rig(); r.add("bad id!"); r.add(A, "explode")
         check(!r.store.isActive && r.host.plays.isEmpty, "bad id and unknown action rejected")
