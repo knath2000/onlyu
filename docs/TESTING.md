@@ -846,3 +846,35 @@ button), not on one the native player started by itself; why is not known.
 | 44.d | Scroll, expand button, swipe up on the video | As before |
 | 44.e | Use web player, then swipe down | iOS's player, and it plays |
 
+## 45. The web player only by choice (build 71)
+
+When the native player fails, playback stops and an alert offers **Use Web Player**, **Try Again** and
+**Close Video**. Nothing switches to the web player by itself, except with **Always use native player**
+off.
+
+To force a failure in a Debug build, start the app with `ONLYU_NATIVE_FAIL=start` (every start),
+`play` (8 s after a start) or `next` (the next video in the same player). A Try Again isn't failed.
+In the simulator: `SIMCTL_CHILD_ONLYU_NATIVE_FAIL=start xcrun simctl launch booted com.knath88.onlyu`.
+
+Seen in the iOS 27.3 simulator (signed out): 45.a to 45.e with all three failures between them, not
+every button in every layout; the alert on return after a failure in the background; a start finished
+off screen; the queue advancing natively; gear > Use web player; 45.k. With the web player, YouTube's
+page can start muted with its own "Tap to unmute"; build 70 does the same. Not tried there: a live
+stream (45.f), a page process crash, a real lock, PiP and the lock screen controls.
+
+| # | Check | Pass |
+| --- | --- | --- |
+| 45.a | Force each failure | Alert with a reason; no web sound or picture before a choice |
+| 45.b | Use Web Player | Plays with sound from where native stopped; the next video is native |
+| 45.c | Try Again | Native, from the same position |
+| 45.d | Close Video | Closes; the next one opened is native |
+| 45.e | The same in the miniplayer and in full screen | Same |
+| 45.f | A live stream | Alert without Try Again; the web player plays it |
+| 45.g | Next video fails with the phone locked | Silent; the alert is there on return |
+| 45.h | Choose the web player, queue a video, lock before it ends | The next one is tried natively; if iOS refuses, the alert on return |
+| 45.i | Lock right after opening a video | Native starts, or the alert on return |
+| 45.j | PiP, lock screen controls, queue, gear > Use web player | As before |
+| 45.k | Always use native player off | Web player, no alerts |
+
+**Phone result (build 71, 2026-12-25):** reported as working great. Which rows were run was not
+reported and no Diagnostics log was reviewed, so 45.f to 45.j are still open on the phone.

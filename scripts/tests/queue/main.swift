@@ -211,14 +211,11 @@ let A = "video000A", B = "video000B", C = "video000C", D = "video000D", E = "vid
         check(p.swapsInPlace(nativeActive: true, keepsView: true, enabled: true), "next video swaps")
         check(!p.swapsInPlace(nativeActive: true, keepsView: false, enabled: true), "a tapped video does not")
         check(!p.swapsInPlace(nativeActive: false, keepsView: true, enabled: true), "web stays web")
-        p.answered(http: 200, status: "UNPLAYABLE", reason: "members only")
-        p.answered(http: 200, status: "LOGIN_REQUIRED", reason: "This video is private")
-        check(!p.blocked, "an ordinary refusal does not stop it")
-        p.answered(http: 200, status: "LOGIN_REQUIRED", reason: "Sign in to confirm you're not a bot")
-        check(p.blocked && !p.claim(X, enabled: true), "a bot check stops it")
-        check(!p.swapsInPlace(nativeActive: true, keepsView: true, enabled: true), "and swapping")
-        var q = NativeStartPolicy(); q.answered(http: 403, status: "?", reason: "-")
-        check(q.blocked, "403 stops it")
+        // A refusal, or choosing the web player, only concerns that video.
+        check(!p.claim(B, enabled: true), "the refused video is not asked for again by itself")
+        check(p.claim(X, enabled: true), "a refusal doesn't stop the next video")
+        check(p.swapsInPlace(nativeActive: true, keepsView: true, enabled: true), "nor swapping")
+        check(!p.swapsInPlace(nativeActive: true, keepsView: true, enabled: false), "the setting does")
     }
     do { // Input validation and lossy load.
         let r = Rig(); r.add("bad id!"); r.add(A, "explode")

@@ -246,8 +246,8 @@ final class BrowserController: NSObject {
         var didReveal = false
         /// The native player is bringing the audio, so the page stays muted until the reveal.
         var muted = false
-        /// When the reveal started waiting for the native player.
-        var nativeHoldSince: Date?
+        /// The 6 s cap (or a failed load) came while the cover waited for the native player.
+        var capReached = false
         /// The document load was repeated because YouTube's app part never started.
         var bootRetried = false
         /// Reveal checks scheduled for an earlier load are ignored.
@@ -424,12 +424,15 @@ final class BrowserController: NSObject {
             guard let self else { return }
             self.restoreMiniplayerCard(token: "w\(self.watchRequestSerial)")
         }
-        nativePlayer.onSwitchFailed = { [weak self] in self?.resumeWebAfterFailedSwitch() }
+        nativePlayer.onUseWeb = { [weak self] videoId, time, rate in
+            self?.resumeWeb(videoId: videoId, time: time, rate: rate)
+        }
+        nativePlayer.onCloseVideo = { [weak self] in self?.dismissWatch(source: "native-failed") }
         nativePlayer.onNext = { [weak self] in self?.remoteNext() }
         nativePlayer.onPrevious = { [weak self] position in self?.remotePrevious(position: position) }
         nativePlayer.queuedNext = { [weak self] in self?.onQueuePeek?() }
         nativePlayer.onRestoreFromPiP = { [weak self] in self?.expandWatch(source: "pip-restore") }
-        backgroundKeeper.isNativeVideoActive = { [weak self] in self?.nativePlayer.isActive == true }
+        backgroundKeeper.isNativeVideoActive = { [weak self] in self?.nativePlayer.ownsPlayback == true }
         nativeVideoSpike = NativeVideoSpike(
             webViewProvider: { [weak self] in self?.watchWebView },
             diagnostics: diagnostics
@@ -762,6 +765,7 @@ final class BrowserController: NSObject {
             if !keepsView { expandWatch(source: "queue-repeat") }
             return
         }
+        nativePlayer.clearFailure()
         let swaps = nativePlayer.policy.swapsInPlace(nativeActive: nativePlayer.isActive, keepsView: keepsView,
                                                      enabled: NativePlayer.alwaysNative)
             && nativePlayer.videoId != videoId
@@ -778,8 +782,9 @@ final class BrowserController: NSObject {
         let prewarmAtOpen = prewarmState.diagnosticsText
         handlePrewarmUserOpen()
         if !keepsView { cardRequestSerial += 1 }
-        // The queue and the lock screen change video without leaving the current view.
-        if keepsView, !swaps { backgroundKeeper.willSwitchVideo() }
+        // The queue and the lock screen change video without leaving the current view. The page
+        // is only prepared to play it if native won't.
+        if keepsView, !swaps, !NativePlayer.alwaysNative { backgroundKeeper.willSwitchVideo() }
         let url: URL
         if let href, href.hasPrefix("/watch"),
            let built = URL(string: href, relativeTo: URL(string: "https://m.youtube.com"))?.absoluteURL {
@@ -800,6 +805,8 @@ final class BrowserController: NSObject {
         let resetMiniplayer = watchPresentation == .miniplayer && !keepsCard
         let covered = !swaps && !keepsCard && !(keepsView && UIApplication.shared.applicationState != .active)
         if !keepsCard { presentWatchFullscreen(animated: watchPresentation != .hidden) }
+        // Before the page navigates, so that a held one never plays the video.
+        if !swaps { nativePlayer.autoStart(videoId: videoId, held: !covered) }
         beginWatchRequest(wv: wv,
                           videoId: videoId,
                           url: url,
@@ -810,7 +817,6 @@ final class BrowserController: NSObject {
                           keepsCard: keepsCard && !swaps,
                           muted: swaps,
                           source: source)
-        if !swaps { nativePlayer.autoStart(videoId: videoId) }
     }
 
     // MARK: First-open watch prewarm
@@ -1158,22 +1164,20 @@ final class BrowserController: NSObject {
     /// ready we give the first frame up to 0.8 s; if the player is still buffering after that,
     /// reveal anyway so YouTube's own spinner is visible. A hard 6 s cap (scheduled by the
     /// caller) and a `failed` stage force the reveal so errors/timeouts never trap the cover.
+    /// While the native player loads this video the cover stays, even at the cap: native has its
+    /// own limit (14 s), and calls back when it starts or fails.
     private func maybeRevealWatch(force: Bool) {
         guard let request = pendingWatch, !request.didReveal else { return }
         let now = Date()
+        if request.covered, nativePlayer.isStarting(request.videoId) {
+            if force { request.capReached = true }
+            return
+        }
+        let force = force || request.capReached
         if !force {
             guard let uiAt = request.uiAt else { return }
             let videoReady = request.playingAt != nil || request.frameAt != nil
             if !videoReady, now.timeIntervalSince(uiAt) < 0.8 { return }
-            // The cover stays a little longer for the native player, so it is what appears.
-            if request.covered, !nativePlayer.isActive, nativePlayer.isLoading,
-               nativePlayer.videoId == request.videoId {
-                if request.nativeHoldSince == nil {
-                    request.nativeHoldSince = now
-                    scheduleWatchRevealCheck(token: request.token, after: 3.0, force: true)
-                }
-                return
-            }
         }
         request.didReveal = true
         pendingWatch = nil
@@ -1186,6 +1190,7 @@ final class BrowserController: NSObject {
         let summary = "ready \(request.videoId) in \(total)ms (\(request.source); route=\(offset(request.routeAt)) ui=\(offset(request.uiAt)) video=\(offset(request.playingAt)) frame=\(offset(request.frameAt)))\(force ? " [cap]" : "")"
         diagnostics.appendLog(script: "watch", level: "info", message: summary)
         if request.keepsCard, request.hardLoaded || request.lostCard { restoreMiniplayerCard(token: request.token) }
+        if nativePlayer.holdsPage(request.videoId) { nativePlayer.holdPage() }
         // Off screen the fade's completion is unreliable, and the audio would stay gated.
         hideWatchCover(animated: UIApplication.shared.applicationState == .active) { [weak self] in
             guard let self, self.pendingWatch == nil,
@@ -1598,6 +1603,7 @@ final class BrowserController: NSObject {
     func dismissWatch(source: String) {
         guard let wv = watchWebView else { return }
         nativeVideoSpike?.stop(restoreWeb: false, log: "watch-closed")
+        nativePlayer.clearFailure()
         nativePlayer.exit(reason: "watch-closed", resume: .none)
         cancelPendingWatch()
         hideWatchCover(animated: false)
@@ -1971,7 +1977,7 @@ extension BrowserController: WKNavigationDelegate {
         diagnostics.appendLog(script: "web", level: "warn",
                               message: "\(isWatch ? "watch" : "browse") page process died; reloading")
         if isWatch {
-            nativePlayer.exit(reason: "web-process-ended", resume: .none)
+            nativePlayer.pageLost(covered: pendingWatch?.covered == true)
             watchDocumentReady = false
             watchSpaReady = false
             // A video still opening is loaded again so its token gets attached to the new page.
@@ -2066,6 +2072,8 @@ extension BrowserController: WKScriptMessageHandler {
             // A closed watch page can still report its last events.
             guard watchWebView == nil || (fromWatch && watchPresentation != .hidden) else { break }
             if fromWatch, event.event == "videoChanged" || event.event == "playing", let id = event.videoId {
+                // A reloaded page has forgotten that it is held.
+                if nativePlayer.holdsPage(id) { nativePlayer.holdPage() }
                 pageShows(id)
             }
             if event.event == "ended" { backgroundKeeper?.holdForNextVideo() }
@@ -2114,9 +2122,13 @@ extension BrowserController: QueuePlaybackHost {
     func probeQueueVideo(id: String) async -> QueueProbe {
         if nativePlayer.videoId == id, nativePlayer.isStreaming { return .playing }
         guard let wv = watchWebView else { return .loading }
+        let waitsForUser = nativePlayer.failure?.videoId == id
         let js = "(function(){try{if(navigator.onLine===false)return 'offline';return window.__onlyuQueue.probe(\(Self.jsString(id)));}catch(e){return 'loading'}})()"
         let value = try? await wv.evaluateJavaScript(js)
-        return (value as? String).flatMap(QueueProbe.init(rawValue:)) ?? .loading
+        let probe = (value as? String).flatMap(QueueProbe.init(rawValue:)) ?? .loading
+        // A video YouTube doesn't have is skipped. Otherwise the queue waits for the answer.
+        if waitsForUser { return probe == .failed ? .failed : .ready }
+        return probe
     }
 }
 
@@ -2145,6 +2157,12 @@ extension BrowserController {
     private func pageShows(_ videoId: String) {
         // While our own navigation is under way the page still reports the previous video.
         guard pendingWatch == nil, watchPresentation != .hidden else { return }
+        // A suggestion tapped in the page doesn't always report its route.
+        if Self.isValidVideoId(videoId) { currentWatchVideoId = videoId }
+        if let failed = nativePlayer.failure?.videoId {
+            guard failed != videoId else { return }
+            nativePlayer.clearFailure()
+        }
         if let native = nativePlayer.videoId {
             guard native != videoId else { return }
             if nativePlayer.policy.swapsInPlace(nativeActive: nativePlayer.isActive, keepsView: true,
@@ -2154,15 +2172,35 @@ extension BrowserController {
             }
             nativePlayer.exit(reason: "page-moved", resume: .none)
         }
-        nativePlayer.autoStart(videoId: videoId)
+        nativePlayer.autoStart(videoId: videoId, held: true)
     }
 
-    /// The page is on the next video, muted and paused for a native stream that didn't come.
-    private func resumeWebAfterFailedSwitch() {
-        guard let videoId = currentWatchVideoId, Self.isValidVideoId(videoId) else { return }
+    /// The user chose the web player for this video, after native failed. The page may still be
+    /// loading it, so this is tried for a while.
+    private func resumeWeb(videoId: String, time: Double?, rate: Float?, attemptsLeft: Int = 30) {
+        guard Self.isValidVideoId(videoId), currentWatchVideoId == videoId, watchPresentation != .hidden,
+              !nativePlayer.ownsPlayback, let wv = watchWebView else { return }
+        if attemptsLeft == 30 {
+            diagnostics.appendLog(script: "watch", level: "info", message: "web player chosen for \(videoId)")
+            // What the user asked for should show, ready or not.
+            maybeRevealWatch(force: true)
+            if watchPresentation == .miniplayer { restoreMiniplayerCard(token: "w\(watchRequestSerial)") }
+        }
+        // A negative time or rate leaves the page's own.
         let js = "(function(){try{if(window.__onlyuAudioGate)window.__onlyuAudioGate.open();" +
-            "window.__onlyuNativePlayer.restore(\(Self.jsString(videoId)),0,true,1);}catch(e){}})()"
-        watchWebView?.evaluateJavaScript(js, completionHandler: nil)
+            "var p=window.__onlyuNativePlayer;p.setState('idle');" +
+            "return !!p.snapshot(\(Self.jsString(videoId)))&&" +
+            "p.restore(\(Self.jsString(videoId)),\(time ?? -1),true,\(rate ?? -1));}catch(e){return false}})()"
+        wv.evaluateJavaScript(js) { [weak self] result, _ in
+            guard (result as? Bool) != true else { return }
+            guard attemptsLeft > 1 else {
+                self?.diagnostics.appendLog(script: "watch", level: "warn", message: "web player didn't take \(videoId)")
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                self?.resumeWeb(videoId: videoId, time: time, rate: rate, attemptsLeft: attemptsLeft - 1)
+            }
+        }
     }
 
     /// The queue replaces the ended video in the same player. With the setting off it plays in

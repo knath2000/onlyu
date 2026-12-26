@@ -69,7 +69,9 @@ final class BackgroundPlaybackKeeper {
     private var lifecycleGeneration = 0
     private var interruptionGeneration = 0
     private var enteredBackground = false
-    /// While Apple's player owns playback this keeper only tracks where the app is.
+    /// The page was told the app is leaving, and still has to hear that it is back.
+    private var pageToldLeaving = false
+    /// While the native player owns playback this keeper only tracks where the app is.
     var isNativeVideoActive: () -> Bool = { false }
 
     init(
@@ -165,6 +167,7 @@ final class BackgroundPlaybackKeeper {
         enteredBackground = false
         pauseGuard.disarm()
         guard !isNativeVideoActive() else { return }
+        pageToldLeaving = true
         Task { [weak self] in
             guard let self, !self.enteredBackground, self.lifecycleGeneration == generation else { return }
             let state = await self.evaluateNumber(Self.prepareDepartureJS)
@@ -194,8 +197,14 @@ final class BackgroundPlaybackKeeper {
         // Mute/pause the native player and ask the page to re-sync before WebKit returns.
         let wasBackground = enteredBackground
         enteredBackground = false
-        // The native player keeps its exclusive session, and the web video stays paused.
-        guard !isNativeVideoActive() else { return }
+        // The native player keeps its exclusive session, and the web video stays paused. It may
+        // have taken over while the app was away, from a page that still thinks it is.
+        let tellPage = pageToldLeaving
+        pageToldLeaving = false
+        guard !isNativeVideoActive() else {
+            if tellPage { webViewProvider()?.evaluateJavaScript(Self.enterForegroundJS, completionHandler: nil) }
+            return
+        }
         if wasBackground {
             nativeHandoff.didBecomeActive()
             webFallbackRemote.uninstall()
@@ -485,6 +494,7 @@ final class BackgroundPlaybackKeeper {
     func takeOverFromNative() {
         guard enteredBackground else { return }
         holdForNextVideo()
+        pageToldLeaving = true
         webViewProvider()?.evaluateJavaScript(Self.leaveForegroundJS(keepWeb: true), completionHandler: nil)
         webFallbackRemote.videoWillChange()
         webFallbackRemote.install()

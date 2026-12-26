@@ -322,7 +322,7 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
 {
   const page = makePage({ scrollY: 480 });
   const mini = page.run();
-  assert.equal(mini.version, '0.7.9');
+  assert.equal(mini.version, '0.7.10');
   assert.equal(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'miniplayer'), true);
 
   const committed = mini.enter();
@@ -340,6 +340,18 @@ function makePage({ hostname = 'm.youtube.com', path = '/watch', search = '?v=ab
   assert.equal(page.document.documentElement.classList.contains('onlyu-miniplayer'), false, 'card class removed');
   assert.deepEqual(page.player.minimizedCalls, [true, false], 'player restored');
   assert.equal(page.messages.some((m) => m.type === 'miniplayer' && m.state === 'closed'), true);
+}
+
+// --- 1b. A page native already shrank has lost `sticky-player`, and can still become the card ---
+{
+  const page = makePage();
+  const mini = page.run();
+  page.document.getElementById('player-container-id').className = 'player-container';
+  assert.equal(mini.enter().ok, true, 'the watch page\'s own player is found');
+  assert.equal(mini.isActive(), true);
+  mini.exit();
+  page.go('/');
+  assert.equal(mini.enter().ok, false, 'on Home such a container is only a feed preview');
 }
 
 // --- 2. The swipe API is gone; the chevron is the only entry point ------------------

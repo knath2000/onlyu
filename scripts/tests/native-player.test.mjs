@@ -49,6 +49,7 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
   const responses = {};
   const nodes = {};
   const rows = [];
+  const docListeners = {};
 
   const document = {
     head,
@@ -80,7 +81,7 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
       return null;
     },
     querySelectorAll: () => rows,
-    addEventListener() {},
+    addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
   };
   const window = {
     __onlyuRole: role,
@@ -118,6 +119,7 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
     api: window.__onlyuNativePlayer,
     window, messages, calls, layer, video, data, rect, classes, pressed, responses, nodes, rows,
     placed: () => top,
+    play: (target = video) => (docListeners.play || []).forEach((fn) => fn({ target })),
     button: () => document.querySelector('[data-onlyu-native-button="1"]'),
     tick: () => timers.filter(Boolean).forEach((fn) => fn()),
     sent: (action) => messages.filter((m) => m.type === 'nativePlayer' && m.action === action),
@@ -194,6 +196,7 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
   page.api.reportRect();
   assert.equal(page.sent('rect').length, 0);
   page.api.setState('active');
+  assert.deepEqual(page.calls, [['pause']], 'a reloaded page playing under native is paused');
   assert.equal(page.sent('rect').length, 1);
   page.tick();
   assert.equal(page.sent('rect').length, 1, 'unchanged');
@@ -349,6 +352,44 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
   assert.equal(page.api.fullscreen(), true, 'a repeat is still taken');
   assert.equal(page.sent('fullscreen').length, 1, 'one message per swipe');
   assert.equal(page.sent('fullscreen')[0].videoId, 'abcdefghijk');
+}
+
+// --- held: paused until the user answers, without position reports -------------------
+{
+  const page = makePage();
+  assert.equal(page.api.version, '0.6.0');
+  page.api.setState('held');
+  assert.deepEqual(page.calls, [['pause']], 'paused at once');
+  page.tick();
+  assert.equal(page.sent('rect').length, 0, 'no position reports');
+  assert.equal(page.api.fullscreen(), false);
+  page.button().fire('click');
+  assert.equal(page.sent('request').length, 0, 'the button waits too');
+
+  page.calls.length = 0;
+  page.play();
+  assert.deepEqual(page.calls, [['pause']], 'a play by the page is paused again');
+  page.play({});
+  assert.equal(page.calls.length, 1, 'other videos are left alone');
+
+  page.video.currentTime = 0;
+  page.video.readyState = 1;
+  assert.equal(JSON.parse(page.api.snapshot('abcdefghijk')).started, false);
+  page.video.readyState = 2;
+  assert.equal(JSON.parse(page.api.snapshot('abcdefghijk')).started, true, 'data is enough when held');
+
+  page.calls.length = 0;
+  assert.equal(page.api.restore('abcdefghijk', 77, true, 1.25), true);
+  assert.deepEqual(page.calls, [['player-seek', 77, true], ['seek', 77], ['play']], 'handed to the web player');
+  assert.equal(page.video.playbackRate, 1.25);
+  page.play();
+  assert.equal(page.calls.length, 3, 'and no longer held');
+
+  page.api.setState('held');
+  page.calls.length = 0;
+  page.api.restore('abcdefghijk', -1, true, -1);
+  assert.deepEqual(page.calls, [['play']], 'without a position YouTube\'s own is kept');
+  assert.equal(page.video.playbackRate, 1.25);
 }
 
 console.log('native-player.js harness: all checks passed');

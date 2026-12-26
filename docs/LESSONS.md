@@ -21,6 +21,7 @@ A summary as of 2026-12-25 (build 64; the table does not list every build after 
 | YouTube's fullscreen panel no longer drawn over the inline watch page (build 56) | Confirmed by the user; no log reviewed |
 | Playback carries through lock and unlock, inline and miniplayer (builds 57–58) | User reported it seemed to work; no log reviewed |
 | Pull-down on the title opens the native player's full screen (build 70) | Confirmed by the user; no log reviewed |
+| Native failure asks instead of switching to the web player (build 71) | User reported it works great; forced failures seen in the simulator only |
 
 Still to build: Phase 6 (hardening, diagnostics, polish). A native video player from direct file URLs was dropped; an HLS one is being checked (below). The sleep timer and Shorts hiding were removed from the plan.
 
@@ -59,10 +60,16 @@ Still to build: Phase 6 (hardening, diagnostics, polish). A native video player 
 - **Menus change the URL.** YouTube adds `#bottom-sheet` a few ms after the settings cog is clicked. Compare pages by origin, path and query, never `location.href`. The settings recovery cancelled itself this way, and its harness passed because it never changed the URL.
 
 - Seeking only the `<video>` element after a pause can be undone: YouTube's player put it back when play resumed. Tell `movie_player.seekTo` as well (build 65, seen in the simulator).
-- HLS from one cookie-free request works where direct file links did not. Ask only on a tap, never retry, and fall back to the web player.
+- HLS from one cookie-free request works where direct file links did not. Ask once per opened video and never retry unasked; since build 71 a failure asks the user rather than falling back.
 - **A native view over the video doesn't cover the page's gestures.** The pull-down on the title still reached YouTube, which asked for full screen on the paused web video underneath. Redirect the page's request rather than adding a second swipe gesture (build 70).
 
+- **A page paused under the native player can start again.** A reload loses the script's state and the page autoplays. Native sends the state again on `playing`, and `active` pauses too (build 71).
+- **YouTube drops `sticky-player` in a card-sized viewport,** so the miniplayer couldn't find the main player after a native failure. On `/watch`, fall back to the player in `#player-container-id` (build 71).
+
 ## Lessons: tools and testing
+
+- **Force failures to test them.** `ONLYU_NATIVE_FAIL=start|play|next` (Debug builds) showed bugs the harnesses missed (TESTING.md §45).
+- **`simctl spawn … defaults write` misses the app's container.** Change settings in the app instead.
 
 - **Compile a device-only test in; don't rely on a launch variable.** A variable lasts for that one launch, so the test vanishes when the app is opened from the home screen. `ONLYU_NATIVE_VIDEO_SPIKE=1 scripts/run-device.sh` now sets a compile condition.
 - **A Mac result doesn't prove the phone's.** The same request returned a stream on the Mac (Python and Swift) while the iPhone got the bot check.

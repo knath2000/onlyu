@@ -4,12 +4,12 @@ import UIKit
 import WebKit
 
 /// The native player: our own controls over an `AVPlayer` on the watch page or its miniplayer
-/// card. It starts by itself for each video (`NativeStartPolicy`) or from the button, with the
-/// web player as fallback. Page half: `Scripts/native-player.js`.
+/// card. It starts by itself for each video (`NativeStartPolicy`) or from the button. When it
+/// fails, playback stops and an alert asks what to do: the web player is never used without the
+/// user choosing it. Page half: `Scripts/native-player.js`.
 ///
-/// One cookie-free request is made per video, with no retries and no other client. The web
-/// video plays on until the stream is ready, and is left untouched if YouTube refuses. The
-/// stream address is never logged.
+/// One cookie-free request is made per video, another only when the user taps Try Again, and
+/// no other client. The stream address is never logged.
 @MainActor
 final class NativePlayer: NSObject, RemotePlaybackHandling {
     /// What the web player should do when native mode ends.
@@ -20,6 +20,32 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         case fromStart
         /// Another video, or no page: leave the web player alone.
         case none
+        /// Keep it paused until the failure alert is answered.
+        case held
+    }
+
+    /// Native playback that didn't work, until the user answers the alert.
+    struct Failure {
+        let id = UUID()
+        let videoId: String
+        let reason: String
+        /// Where to carry on. Nil: wherever YouTube has it.
+        var time: Double?
+        /// Nil: the web player's own.
+        let rate: Float?
+        let canRetry: Bool
+    }
+
+    /// Where a start picks up a video that native already played.
+    private struct Position {
+        var time: Double?
+        var rate: Float?
+        var playing = true
+    }
+
+    private struct Refusal: Error {
+        let reason: String
+        var isLive = false
     }
 
     private struct Source {
@@ -39,9 +65,10 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     var onRestoreFromPiP: (() -> Void)?
     /// The queue's next video: "" if it picks only then, nil if there is none.
     var queuedNext: (() -> String?)?
-    /// Before Apple's player takes over: the other native and lock screen paths stand down.
+    /// Before native plays or holds the page: the other native and lock screen paths stand down.
     var onActivate: (() -> Void)?
-    /// Native playback stopped while the app was off screen; the web player takes over.
+    /// Native playback ended while the app was off screen; the web player takes over. Not
+    /// called for a failure, which waits for the user.
     var onBackgroundExit: (() -> Void)?
     var onEnded: ((PlayerEvent) -> Void)?
     var onPlaying: ((PlayerEvent) -> Void)?
@@ -51,16 +78,28 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     var isCardShown: () -> Bool = { false }
     var onCardExpand: (() -> Void)?
     var onCardClose: (() -> Void)?
-    /// The next video didn't load, and the page is already on it.
-    var onSwitchFailed: (() -> Void)?
+    /// The alert's "Use Web Player": video, time (nil: YouTube's own) and speed.
+    var onUseWeb: ((String, Double?, Float?) -> Void)?
+    /// The alert's "Close Video".
+    var onCloseVideo: (() -> Void)?
     /// Native stopped by itself on the card: the page has to make its own.
     var onCardLost: (() -> Void)?
 
     private(set) var policy = NativeStartPolicy()
     private(set) var isActive = false
+    private(set) var failure: Failure?
+    private weak var alert: UIAlertController?
     var videoId: String? { source?.videoId }
     /// A stream is being requested or prepared.
     var isLoading: Bool { loadTask != nil }
+    /// Native plays, is about to, or waits for an answer: nothing else may start the web video.
+    var ownsPlayback: Bool { isActive || isLoading || failure != nil }
+    /// The loading cover waits for this video.
+    func isStarting(_ videoId: String) -> Bool { !isActive && isLoading && source?.videoId == videoId }
+    /// The web video of `videoId` has to stay paused, also after its page reloads.
+    func holdsPage(_ videoId: String) -> Bool {
+        failure?.videoId == videoId || (pageHeld && isStarting(videoId)) || (isActive && source?.videoId == videoId)
+    }
     /// The current video's stream is in the player.
     var isStreaming: Bool { isActive && player?.currentItem?.status == .readyToPlay }
     /// The page's suggestion, for "next" while the page itself may be asleep.
@@ -76,6 +115,15 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     /// Bumped on every request and exit, so a late answer for an earlier video is ignored.
     private var serial = 0
     private var loadTask: Task<Void, Never>?
+    private var deadlineTask: Task<Void, Never>?
+    /// The page was told to stay paused while native loads.
+    private var pageHeld = false
+    /// The player holds the current video's stream, not the previous one's.
+    private var hasStream = false
+    /// Where and when YouTube began the video behind the loading cover.
+    private var begun: (time: Double, at: Date)?
+    /// What the running start carries on from, in case it fails too.
+    private var retrying: Position?
 
     private var player: AVPlayer?
     private var surface: NativePlayerSurface?
@@ -122,7 +170,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         return URLSession(configuration: config)
     }()
 
-    private static let readyTimeout: TimeInterval = 12
+    /// For request, stream and page together. Below the queue's 15 s skip.
+    private static let startLimit: TimeInterval = 14
 
     init(webViewProvider: @escaping () -> WKWebView?,
          diagnostics: DiagnosticsStore,
@@ -134,6 +183,10 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         NotificationCenter.default.addObserver(
             self, selector: #selector(appDidEnterBackground),
             name: UIApplication.didEnterBackgroundNotification, object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(presentFailure),
+            name: UIApplication.didBecomeActiveNotification, object: nil
         )
     }
 
@@ -150,21 +203,17 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
 
     /// The button was tapped. `message.videoId` has been checked against the open video.
     func request(_ message: NativePlayerMessage) {
-        guard !isActive, loadTask == nil, let id = message.videoId, id.isYouTubeVideoID else { return }
+        guard !ownsPlayback, let id = message.videoId, id.isYouTubeVideoID else { return }
         updateRect(message)
         guard pageRect.width > 1 else {
             log("no player position for \(id)", level: "warn")
             return
         }
-        serial += 1
-        let serial = serial
         source = Source(videoId: id, title: message.title ?? "", channel: message.channel ?? "")
         remember(message)
         page("setState('loading')")
         log("requested \(id) at \(Int(message.time ?? 0))s")
-        loadTask = Task { [weak self] in
-            await self?.load(videoId: id, hl: message.hl, gl: message.gl, serial: serial)
-        }
+        begin(videoId: id, automatic: false, resume: nil)
     }
 
     private func remember(_ message: NativePlayerMessage) {
@@ -177,18 +226,84 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     func videoOpened() { policy.opened() }
 
     /// Starts for `videoId` if the rules allow. The page may still be loading: the request is
-    /// made at once, and the video is taken over once the web player has begun.
-    func autoStart(videoId: String) {
-        guard !isActive, loadTask == nil, videoId.isYouTubeVideoID,
-              UIApplication.shared.applicationState != .background,
+    /// made at once, and the video is taken over once the web player has it. `held` is for a
+    /// start without a loading cover, where the web video would otherwise be seen and heard.
+    func autoStart(videoId: String, held: Bool) {
+        guard !ownsPlayback, videoId.isYouTubeVideoID,
               policy.claim(videoId, enabled: Self.alwaysNative) else { return }
+        start(videoId: videoId, held: held, resume: nil)
+        log("requested \(videoId) (automatic)")
+    }
+
+    private func start(videoId: String, held: Bool, resume: Position?) {
+        source = Source(videoId: videoId, title: "", channel: "")
+        if held { holdForLoading() }
+        if UIApplication.shared.applicationState == .background { holdInBackground() }
+        begin(videoId: videoId, automatic: true, resume: resume)
+        if !held { noteBeginning(videoId: videoId) }
+    }
+
+    private func begin(videoId: String, automatic: Bool, resume: Position?) {
         serial += 1
         let serial = serial
-        source = Source(videoId: videoId, title: "", channel: "")
-        log("requested \(videoId) (automatic)")
+        begun = nil
+        retrying = resume
+        hasStream = false
+        startDeadline()
         loadTask = Task { [weak self] in
-            await self?.load(videoId: videoId, hl: self?.language, gl: self?.region, serial: serial, automatic: true)
+            await self?.load(videoId: videoId, serial: serial, automatic: automatic, resume: resume)
         }
+    }
+
+    private func startDeadline() {
+        let serial = serial
+        deadlineTask?.cancel()
+        deadlineTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.startLimit))
+            guard !Task.isCancelled, let self, serial == self.serial, !self.hasStream else { return }
+            self.fail("It took too long to load.", detail: "no start after \(Int(Self.startLimit)) s")
+        }
+    }
+
+    private func holdForLoading() {
+        onActivate?()
+        pageHeld = true
+        holdPage()
+    }
+
+    /// Also after the page reloaded, which forgets it.
+    func holdPage() { page("setState('\(isActive ? "active" : "held")')") }
+
+    /// The web video runs on, silent, behind the loading cover. Native starts where it did.
+    private func noteBeginning(videoId: String) {
+        let serial = serial
+        Task { [weak self] in
+            guard let (shot, message) = await self?.pageSnapshot(videoId: videoId, serial: serial, seconds: Self.startLimit,
+                                                                 until: { $0.started || $0.live }),
+                  shot.started, let self, serial == self.serial, !self.hasStream else { return }
+            self.begun = (message.time ?? 0, Date())
+        }
+    }
+
+    /// Undoes what played behind the cover, but not YouTube's jump to a remembered position.
+    private func startTime(page time: Double) -> Double {
+        guard let begun, time >= begun.time,
+              time - begun.time <= Date().timeIntervalSince(begun.at) * 2 + 1 else { return time }
+        return begun.time
+    }
+
+    /// The page's process died with native on this video. Native starts it again, rather than
+    /// the reloaded page playing it.
+    func pageLost(covered: Bool) {
+        guard let videoId = source?.videoId else { return }
+        let resume = isActive && hasStream
+            ? Position(time: position, rate: player?.defaultRate,
+                       playing: player?.timeControlStatus != .paused && !hasEnded)
+            : nil
+        exit(reason: "web-process-ended", resume: .none)
+        guard Self.alwaysNative else { return }
+        start(videoId: videoId, held: !covered, resume: resume)
+        log("requested \(videoId) (page reloaded)")
     }
 
     /// The page's answer about `videoId`, as soon as it has one.
@@ -240,43 +355,39 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
 
     // MARK: Loading
 
-    private func load(videoId: String, hl: String?, gl: String?, serial: Int, automatic: Bool = false) async {
+    private func load(videoId: String, serial: Int, automatic: Bool, resume: Position?) async {
         let startedAt = Date()
-        let manifest: URL?
+        let manifest: URL
         do {
-            manifest = try await requestManifest(videoId: videoId, hl: hl, gl: gl)
+            if forces("start"), resume == nil { throw Refusal(reason: "Forced for testing.") }
+            manifest = try await requestManifest(videoId: videoId)
         } catch {
             guard serial == self.serial else { return }
-            log("request failed: \(Self.describe(error))", level: "warn")
-            refuse("Couldn't reach YouTube for the native player", quietly: automatic)
+            // Only the page may know that this is a live stream.
+            var live = (error as? Refusal)?.isLive == true
+            if !live, error is Refusal {
+                let shot = await pageSnapshot(videoId: videoId, serial: serial, seconds: 3, until: { _ in true })
+                guard serial == self.serial else { return }
+                live = shot?.0.live == true
+            }
+            failRequest(error, live: live)
             return
         }
         guard serial == self.serial else { return }
-        guard let manifest else {
-            refuse("Native player isn't available for this video", quietly: automatic)
-            return
-        }
         let item = AVPlayerItem(url: manifest)
         let player = AVPlayer(playerItem: item)
         player.actionAtItemEnd = .pause
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
-        let deadline = Date().addingTimeInterval(Self.readyTimeout)
-        while item.status == .unknown, Date() < deadline {
-            try? await Task.sleep(for: .milliseconds(50))
-            guard serial == self.serial else { return }
-        }
-        guard item.status == .readyToPlay else {
-            log("stream not ready: \(item.error.map(Self.describe) ?? "timeout")", level: "warn")
-            refuse("The native player couldn't load this video", quietly: automatic)
-            return
-        }
+        guard await isReady(item, serial: serial) else { return }
         if automatic {
-            guard let (shot, message) = await pageSnapshot(videoId: videoId, serial: serial, seconds: 8,
-                                                           until: { $0.started || $0.live }),
-                  !shot.live else {
-                if serial == self.serial { refuse("", quietly: true) }
+            let answer = await pageSnapshot(videoId: videoId, serial: serial, seconds: pageHeld ? 5 : 8,
+                                            until: { $0.started || $0.live })
+            guard serial == self.serial else { return }
+            guard let (shot, message) = answer else {
+                fail("YouTube's page didn't load this video.", detail: "no page snapshot")
                 return
             }
+            guard !shot.live else { return failRequest(Refusal(reason: ""), live: true) }
             source?.title = message.title ?? ""
             source?.channel = message.channel ?? ""
             updateRect(message)
@@ -287,20 +398,54 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
             guard let text = result as? String,
                   let answer = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any],
                   answer["ok"] as? Bool == true else {
-                self.log("handover refused by the page", level: "warn")
-                self.refuse("Couldn't switch this video to the native player", quietly: automatic)
+                self.fail("YouTube's page didn't hand the video over.", detail: "handover refused by the page")
                 return
             }
+            // A held web video is paused because native asked, not the user.
+            let playing = self.pageHeld || (answer["playing"] as? Bool ?? true)
             self.activate(player: player, item: item,
-                          time: (answer["time"] as? NSNumber)?.doubleValue ?? 0,
-                          playing: answer["playing"] as? Bool ?? true,
-                          rate: (answer["rate"] as? NSNumber)?.floatValue ?? 1,
-                          startedAt: startedAt)
+                          time: resume?.time ?? self.startTime(page: (answer["time"] as? NSNumber)?.doubleValue ?? 0),
+                          playing: resume?.playing ?? playing,
+                          rate: resume?.rate ?? (answer["rate"] as? NSNumber)?.floatValue ?? 1,
+                          startedAt: startedAt, isRetry: resume != nil)
         }
     }
 
+    /// False once it failed or another video took over. The deadline ends an endless wait.
+    private func isReady(_ item: AVPlayerItem, serial: Int) async -> Bool {
+        while item.status == .unknown {
+            try? await Task.sleep(for: .milliseconds(50))
+            guard serial == self.serial else { return false }
+        }
+        guard item.status == .readyToPlay else {
+            fail("The video stream couldn't be loaded.",
+                 detail: "stream not ready: \(item.error.map(Self.describe) ?? "unknown")")
+            return false
+        }
+        return true
+    }
+
+    private func failRequest(_ error: Error, live: Bool) {
+        if live {
+            fail("The native player doesn't support live video.", detail: "live", canRetry: false)
+        } else if let refusal = error as? Refusal {
+            fail(refusal.reason, detail: "refused")
+        } else {
+            fail("YouTube couldn't be reached.", detail: "request failed: \(Self.describe(error))")
+        }
+    }
+
+    /// `ONLYU_NATIVE_FAIL=start|play|next` (Debug) makes that step fail, except after Try Again.
+    private func forces(_ step: String) -> Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment["ONLYU_NATIVE_FAIL"] == step
+        #else
+        return false
+        #endif
+    }
+
     /// The same request the phone test used: one `IOS_PRODUCER` call for an HLS manifest.
-    private func requestManifest(videoId: String, hl: String?, gl: String?) async throws -> URL? {
+    private func requestManifest(videoId: String) async throws -> URL {
         guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else {
             throw URLError(.badURL)
         }
@@ -315,8 +460,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
             "osVersion": "18.3.2.22D82",
             "userAgent": userAgent
         ]
-        client["hl"] = (hl?.isEmpty == false) ? hl : "en"
-        client["gl"] = (gl?.isEmpty == false) ? gl : "US"
+        client["hl"] = language ?? "en"
+        client["gl"] = region ?? "US"
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.httpBody = try JSONSerialization.data(withJSONObject: [
@@ -336,27 +481,122 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         let playability = json?["playabilityStatus"] as? [String: Any]
         let status = playability?["status"] as? String ?? "?"
         let reason = String((playability?["reason"] as? String ?? "-").prefix(120))
-        let wasBlocked = policy.blocked
-        policy.answered(http: http, status: status, reason: reason)
-        if policy.blocked, !wasBlocked {
-            log("YouTube refused this device; no automatic native player until next launch", level: "warn")
-        }
         let isLive = (json?["videoDetails"] as? [String: Any])?["isLive"] as? Bool ?? false
         let streaming = json?["streamingData"] as? [String: Any]
         let manifest = (streaming?["hlsManifestUrl"] as? String).flatMap { URL(string: $0) }
         let playable = http == 200 && status == "OK" && manifest != nil && !isLive
         log("response \(videoId) http=\(http) status=\(status) hls=\(manifest != nil ? 1 : 0) " +
             "live=\(isLive ? 1 : 0) reason=\(reason)", level: playable ? "info" : "warn")
-        return playable ? manifest : nil
+        guard playable, let manifest else {
+            let text = http != 200 ? "YouTube refused the request (\(http))."
+                : reason != "-" ? "YouTube's answer: \u{201C}\(reason)\u{201D}"
+                : "YouTube didn't offer a stream for this video."
+            throw Refusal(reason: text, isLive: isLive)
+        }
+        return manifest
     }
 
-    /// Nothing changed yet: the web video carries on.
-    private func refuse(_ message: String, quietly: Bool = false) {
-        loadTask = nil
-        source = nil
-        page("setState('idle')")
-        if !quietly { showMessage(message) }
+    // MARK: Failure
+
+    /// Everything that goes wrong ends here: playback stops and the user is asked. With the
+    /// setting off the web player is the user's choice already, so it carries on.
+    private func fail(_ reason: String, detail: String, canRetry: Bool = true) {
+        guard let source else { return }
+        log("failed (\(detail))", level: "error")
+        guard Self.alwaysNative else {
+            if isActive {
+                exit(reason: "failed", resume: hasStream ? .current : .fromStart)
+            } else {
+                let wasHeld = pageHeld
+                cancelLoading(reason: "failed")
+                if wasHeld { onUseWeb?(source.videoId, nil, nil) }
+            }
+            showMessage("\(reason) Using the web player.")
+            onStartResolved?()
+            return
+        }
+        let time: Double?
+        let rate: Float?
+        if isActive {
+            // A failed item can already have lost its position. A next video begins at 0.
+            time = hasStream ? (position > 0 ? position : model?.time ?? 0) : 0
+            rate = player?.defaultRate
+        } else {
+            time = retrying?.time ?? begun?.time
+            rate = retrying?.rate
+        }
+        let failure = Failure(videoId: source.videoId, reason: reason, time: time, rate: rate, canRetry: canRetry)
+        let readsPage = !isActive && retrying?.time == nil
+        self.failure = failure
+        if isActive {
+            exit(reason: "failed", resume: .held)
+        } else {
+            onActivate?()
+            stopLoading()
+            if UIApplication.shared.applicationState == .background { PlaybackAudioSession.restoreForeground() }
+            holdPage()
+        }
+        if readsPage {
+            page("snapshot('\(failure.videoId)')") { [weak self] result in
+                guard let self, self.failure?.id == failure.id, let text = result as? String,
+                      let body = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any],
+                      let time = (body["time"] as? NSNumber)?.doubleValue else { return }
+                self.failure?.time = self.startTime(page: time)
+            }
+        }
         onStartResolved?()
+        presentFailure()
+    }
+
+    /// Shows the alert over whatever is on screen, once the app is in front.
+    @objc private func presentFailure() {
+        guard let failure, alert == nil, UIApplication.shared.applicationState == .active else { return }
+        guard var top = webViewProvider()?.window?.rootViewController else { return presentFailureLater(failure) }
+        while let presented = top.presentedViewController { top = presented }
+        // Full screen or a sheet may still be on its way out.
+        guard !top.isBeingDismissed, !top.isBeingPresented, top.view.window != nil else {
+            return presentFailureLater(failure)
+        }
+        let alert = UIAlertController(title: "The native player couldn\u{2019}t play this video", message: failure.reason, preferredStyle: .alert)
+        func add(_ title: String, _ style: UIAlertAction.Style, _ action: @escaping (NativePlayer, Failure) -> Void) {
+            alert.addAction(UIAlertAction(title: title, style: style) { [weak self] _ in
+                guard let self, let current = self.failure, current.id == failure.id else { return }
+                self.log("failure answered: \(title)")
+                self.failure = nil
+                self.alert = nil
+                action(self, current)
+            })
+        }
+        add("Use Web Player", .default) { player, failure in
+            player.onUseWeb?(failure.videoId, failure.time, failure.rate)
+        }
+        if failure.canRetry { add("Try Again", .default) { $0.retry($1) } }
+        add("Close Video", .cancel) { player, _ in player.onCloseVideo?() }
+        self.alert = alert
+        top.present(alert, animated: true)
+    }
+
+    private func presentFailureLater(_ failure: Failure) {
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard let self, self.failure?.id == failure.id else { return }
+            self.presentFailure()
+        }
+    }
+
+    private func retry(_ failure: Failure) {
+        start(videoId: failure.videoId, held: true, resume: Position(time: failure.time, rate: failure.rate))
+        log("requested \(failure.videoId) (try again)")
+        showMessage("Trying the native player again\u{2026}")
+    }
+
+    /// Another video opened, or this one closed.
+    func clearFailure() {
+        guard failure != nil else { return }
+        failure = nil
+        alert?.dismiss(animated: false)
+        alert = nil
+        page("setState('idle')")
     }
 
     private func showMessage(_ text: String) {
@@ -383,16 +623,17 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     // MARK: Active
 
     private func activate(player: AVPlayer, item: AVPlayerItem, time: Double, playing: Bool,
-                          rate: Float, startedAt: Date) {
-        loadTask = nil
+                          rate: Float, startedAt: Date, isRetry: Bool) {
         guard let webView = webViewProvider(), let parent = Self.viewController(of: webView) else {
-            log("no view to show the player in", level: "error")
-            source = nil
-            page("restore('\(videoId ?? "")',\(time),\(playing),\(rate))")
-            onStartResolved?()
+            fail("The player couldn't be shown.", detail: "no view to show the player in")
             return
         }
+        let serial = serial
+        loadTask = nil
+        deadlineTask?.cancel()
         isActive = true
+        hasStream = true
+        pageHeld = false
         hasEnded = false
         resumeAfterInterruption = false
         onActivate?()
@@ -433,6 +674,9 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         self.container = container
         pageParent = parent
         surface.attach(player)
+        let away = UIApplication.shared.applicationState == .background
+        // As in `appDidEnterBackground`: attached, iOS would pause it.
+        if away { surface.playerLayer.player = nil }
         observe(player: player, item: item)
         nowPlaying.attach(.native, self)
         page("setState('active')")
@@ -452,6 +696,21 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         if isCardShown() { setCard(true) }
         reportPlaying()
         onStartResolved?()
+        if away {
+            // Long enough for its audio to keep the app running.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(3))
+                if let self, serial == self.serial { self.releaseBackground() }
+            }
+        } else {
+            releaseBackground()
+        }
+        if forces("play"), !isRetry {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(8))
+                if let self, serial == self.serial { self.failed("forced for testing") }
+            }
+        }
     }
 
     private func reportPlaying() {
@@ -477,6 +736,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         likeTask?.cancel()
         policy.opened()
         _ = policy.claim(videoId, enabled: Self.alwaysNative)
+        hasStream = false
+        startDeadline()
         holdInBackground()
         player.pause()
         removeItemObservers()
@@ -499,17 +760,21 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     }
 
     private func loadNext(videoId: String, serial: Int) async {
-        let manifest = try? await requestManifest(videoId: videoId, hl: language, gl: region)
-        guard serial == self.serial else { return }
-        guard let manifest, let player else { return switchFailed("no stream") }
+        let manifest: URL
+        do {
+            if forces("next") { throw Refusal(reason: "Forced for testing.") }
+            manifest = try await requestManifest(videoId: videoId)
+        } catch {
+            guard serial == self.serial else { return }
+            failRequest(error, live: (error as? Refusal)?.isLive == true)
+            return
+        }
+        guard serial == self.serial, let player else { return }
         let item = AVPlayerItem(url: manifest)
         player.replaceCurrentItem(with: item)
-        let deadline = Date().addingTimeInterval(Self.readyTimeout)
-        while item.status == .unknown, Date() < deadline {
-            try? await Task.sleep(for: .milliseconds(50))
-            guard serial == self.serial else { return }
-        }
-        guard item.status == .readyToPlay else { return switchFailed("not ready") }
+        guard await isReady(item, serial: serial) else { return }
+        hasStream = true
+        deadlineTask?.cancel()
         observe(item: item)
         player.play()
         publish()
@@ -534,13 +799,6 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         publish()
         reportPlaying()
         loadDetails(serial: serial)
-    }
-
-    private func switchFailed(_ detail: String) {
-        log("next video failed: \(detail)", level: "warn")
-        loadTask = nil
-        exit(reason: "switch-failed", resume: .none)
-        onSwitchFailed?()
     }
 
     private func holdInBackground() {
@@ -913,9 +1171,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
 
     private func failed(_ detail: String) {
         guard isActive else { return }
-        log("failed \(detail)", level: "error")
-        exit(reason: "failed", resume: .current)
-        showMessage("Native playback stopped; back to the web player")
+        fail("The video stream stopped working.", detail: detail)
     }
 
     private func interrupted(_ note: Notification) {
@@ -953,8 +1209,9 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     /// until the app returns. Picture in Picture needs it attached.
     @objc private func appDidEnterBackground() {
         if loadTask != nil, !isActive {
-            cancelLoading(reason: "background")
-            onStartResolved?()
+            // iOS pauses the web video now; native starts when its stream is there.
+            holdInBackground()
+            holdForLoading()
             return
         }
         guard isActive, let surface, !surface.isPiPActive, player?.isExternalPlaybackActive != true else { return }
@@ -964,11 +1221,19 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
 
     // MARK: Exit
 
-    private func cancelLoading(reason: String) {
+    private func stopLoading() {
         serial += 1
         loadTask?.cancel()
         loadTask = nil
+        deadlineTask?.cancel()
+        pageHeld = false
+        retrying = nil
         source = nil
+        releaseBackground()
+    }
+
+    private func cancelLoading(reason: String) {
+        stopLoading()
         page("setState('idle')")
         log("request cancelled (\(reason))")
     }
@@ -986,7 +1251,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         let playing = resume == .fromStart || (!hasEnded && player.timeControlStatus != .paused)
         let rate = player.defaultRate
         log("exit (\(reason)) at \(Int(position))s")
-        let cardLost = model?.isCard == true && (reason == "failed" || reason == "switch-failed")
+        let cardLost = model?.isCard == true && reason == "failed"
 
         player.pause()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
@@ -1007,6 +1272,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         seekTarget = nil
         loadTask?.cancel()
         loadTask = nil
+        deadlineTask?.cancel()
+        hasStream = false
         releaseBackground()
         removeItemObservers()
         controlObservation = nil
@@ -1030,7 +1297,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
 
         let away = UIApplication.shared.applicationState == .background
         // The session goes back before the web video is asked to play.
-        if away {
+        if away, resume != .held {
             PlaybackAudioSession.returnToMixableActive()
             onBackgroundExit?()
         } else {
@@ -1041,6 +1308,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
             page("restore('\(source.videoId)',\(time),\(playing),\(rate))")
         case .none:
             page("setState('idle')")
+        case .held:
+            holdPage()
         }
         if cardLost { onCardLost?() }
     }

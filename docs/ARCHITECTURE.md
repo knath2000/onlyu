@@ -517,21 +517,32 @@ Only repeating timers rest; taps, media events, observers, ad-block dialogs and 
 
 `App/NativePlayer.swift` plays one video at a time in an `AVPlayer`, on the watch page or its
 miniplayer card. Since build 68 it starts by itself; the button in the video's top row
-(`native-player.js`) remains for when it didn't, and the web player is the fallback.
+(`native-player.js`) remains for a video on the web player. Since build 71 the web player is only
+used when the user chooses it.
 
 - **When it starts** (`Features/NativeStartPolicy.swift`, tested in `scripts/tests/queue`): the
   "Always use native player" setting (on by default), once per opened video, never for Shorts (they
-  play in the browse view) or live streams. A bot check, 403 or 429 stops automatic starts until the
-  next launch; there is no workaround. The request goes out as the page loads; the video is taken
-  over once the web player has begun, at its position, and the loading cover waits up to 3 s more.
+  play in the browse view). A refusal concerns that video only; the next one is tried once too. There
+  is no workaround for a bot check, 403 or 429. The request goes out as the page loads; the video is
+  taken over once the web player has it, from where YouTube began it. The loading cover stays until
+  native starts or fails. Request, stream and page share one limit of 14 s, below the queue's 15 s
+  skip. Without a cover (miniplayer, off screen) the page is `held` first, so it isn't heard.
+- **When it fails** (build 71; `fail()`): playback stops, the page is set to `held`, and an alert
+  gives the reason with **Use Web Player** (this video, from where native stopped), **Try Again**
+  (one new request, same position; not offered for live video) and **Close Video**. Off screen the
+  alert waits for `didBecomeActive`, so a next video that fails on a locked phone is silent until
+  then. `failure` is cleared when another video opens or this one closes. While it is set, the queue
+  probe answers `ready` (or `failed` if YouTube says the video is unavailable, which skips it). With
+  the setting off there is no alert: the web player carries on.
+- **Page process crash:** native starts the video again at its position when the page reloads.
 - **Next video** (queue, next/previous, autoplay, or a suggestion tapped under the player): the same
   `AVPlayer` gets the new stream without waiting for the page, which then follows, muted and paused.
-  If the stream doesn't come, the web player plays it.
+  If the stream doesn't come, the alert is shown.
 - **Miniplayer:** the player moves from the page's scroll view onto the watch web view itself
   (play/pause, close, tap to expand; the existing drag moves it). The page's card mode isn't used.
-- **Request:** one cookie-free `IOS_PRODUCER` call, then its `hlsManifestUrl`. No retries, no other
-  client. A request serial drops late answers. The stream address is never logged.
-- **Switch:** the web video plays until the stream is ready, then `handover()` pauses it with
+- **Request:** one cookie-free `IOS_PRODUCER` call, then its `hlsManifestUrl`. No retries of
+  its own, no other client. A request serial drops late answers. The stream address is never logged.
+- **Switch:** the web video plays (silently, behind the cover) until the stream is ready, then `handover()` pauses it with
   `__onlyuBg.remotePause()` and reports time, playing state and speed.
 - **View:** `NativePlayerSurface` (an `AVPlayerLayer` and its `AVPictureInPictureController`) under
   `NativePlayerOverlay` (SwiftUI controls; UIKit taps, hold and swipes), with `NativeScrubber`
@@ -553,10 +564,10 @@ miniplayer card. Since build 68 it starts by itself; the button in the video's t
 - **Back:** `restore()` tells `movie_player.seekTo` as well as the video element. Moving only the
   element was undone by YouTube as soon as play resumed (seen in the simulator).
 - **Ends native mode:** "Use web player" in settings (web resumes, and stays for that video);
-  opening another video from browse (the new one starts afresh); closing the video or an ended web
-  process; a failure (web resumes). With the setting off, the next video plays in the web player.
+  opening another video from browse (the new one starts afresh); closing the video; a failure (the
+  alert). With the setting off, the next video plays in the web player.
 - **Queue:** native reports `playing` and `ended`, and answers the coordinator's probe.
-- **While active:** `BackgroundPlaybackKeeper` skips the pause guard, audio handoff, web resume,
+- **While active, loading or waiting for an answer:** `BackgroundPlaybackKeeper` skips the pause guard, audio handoff, web resume,
   web lock screen controls, interruption and route handling; `NativePlayer` handles the last two.
   `nativeAudio` messages are ignored. The audio session is exclusive, and restored on exit.
 - **Full screen (build 67):** title and channel on top; under the scrubber like, dislike, comments,
@@ -566,8 +577,8 @@ miniplayer card. Since build 68 it starts by itself; the button in the video's t
   screen and open the page's panel (Save is a row of its overflow menu). In landscape a pinch fills
   the screen or fits the picture again.
 - **Picture in Picture:** starts by button, or by itself on leaving the app; returning to the app ends it.
-- **Lock:** the player is detached from its layer except in Picture in Picture or AirPlay. If native mode ends
-  off screen, `takeOverFromNative()` gives the page its background cycle and lock screen controls.
+- **Lock:** the player is detached from its layer except in Picture in Picture or AirPlay. A native start
+  off screen leaves it detached. If native mode ends off screen other than by failing, `takeOverFromNative()` gives the page its background cycle and lock screen controls.
 
 ## 11. Failure modes to design for
 

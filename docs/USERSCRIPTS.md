@@ -632,6 +632,12 @@ stop/prevent, no overlay div, negative tests for autoplay/CC/gear portal childre
 pause button and its glyph, YouTube play button (event untouched), open-menu guard, drag,
 outside-card tap, inactive tap, click fallback and touch fallback with click dedupe.
 
+### 6.0c Changes in v0.7.10 (build 71) — card after a native failure
+
+YouTube drops `sticky-player` from the player container in a card-sized viewport, so a page that
+native shrank first (its own player was on the card and failed) answered `no-player` and showed a
+cropped page. On `/watch` the container's player is now found without that class.
+
 ### 6.0b Changes in v0.7.8 (build 59) — less repeated work
 
 - The chevron asks `fullscreen.js` to place the row only when it was just created, moved, or has not been placed.
@@ -1142,3 +1148,10 @@ address is never logged. This depends on `movie_player`'s `loadModule('captions'
 v0.5.1 (build 70): `fullscreen()`, asked by `fullscreen.js` (§3.13). While active it posts
 `action:"fullscreen"` (at most one per 600 ms) and returns true, and native opens its own full screen.
 Otherwise it returns false and the web player behaves as before.
+
+v0.6.0 (build 71): `setState("held")`. The web video is paused at once and on every later `play`, as
+while active, but no position is reported and the button and `fullscreen()` do nothing. Native uses it
+while loading without a cover, and after a failure until the user answers the alert. `snapshot()` counts
+a held video with data as started. `restore()` returns to `idle`; a negative time or rate leaves the
+page's own. A page reload loses the state, so native sends it (or `active`) again when the page
+reports `playing`; `active` therefore pauses the web video too.

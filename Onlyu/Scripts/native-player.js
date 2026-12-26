@@ -2,14 +2,14 @@
 // Injection: document end, top frame. Active on the watch web view only.
 // Spec: docs/USERSCRIPTS.md §11. Native side: App/NativePlayer.swift.
 //
-// The page half of the optional native player: the "native player" button in the video's top
-// row, the hand-over of the current video to the native player and back, and the video's details
-// (chapters, preview frames, suggestion) for that player's controls. The web player stays
-// the default, and nothing is requested from YouTube until the button is tapped.
+// The page half of the native player, which is the default: the "native player" button in the
+// video's top row, the hand-over of the current video to the native player and back, and the
+// video's details (chapters, preview frames, suggestion) for that player's controls. The web
+// video is only used when the user chooses it, so it can also be held paused meanwhile.
 (function () {
   'use strict';
 
-  var VERSION = '0.5.1';
+  var VERSION = '0.6.0';
   var SCRIPT = 'native-player';
   var BUTTON_ATTR = 'data-onlyu-native-button';
   var LAYER_SELECTOR = '[data-onlyu-top-controls="1"]';
@@ -40,7 +40,8 @@
     return;
   }
 
-  // 'idle' (web player), 'loading' (stream requested) or 'active' (Apple's player shows).
+  // 'idle' (web player), 'loading' (stream requested by the button), 'active' (the native player
+  // shows) or 'held' (paused while native loads, or until the user answers its failure alert).
   var state = 'idle';
   var reportTimer = null;
   var lastRect = '';
@@ -264,9 +265,11 @@
   }
 
   function setState(next) {
-    state = next === 'loading' || next === 'active' ? next : 'idle';
+    state = next === 'loading' || next === 'active' || next === 'held' ? next : 'idle';
     if (reportTimer !== null) { clearInterval(reportTimer); reportTimer = null; }
     lastRect = '';
+    // Also when active: a page that reloaded under the native player is playing again.
+    if (state === 'active' || state === 'held') { pauseWeb(); }
     if (state === 'active') {
       reportRect();
       reportTimer = setInterval(reportRect, REPORT_MS);
@@ -305,17 +308,20 @@
     if (videoIdNow() !== videoId || !video || (data.video_id && data.video_id !== videoId)) { return null; }
     var payload = message('snapshot');
     payload.live = isLive();
-    payload.started = video.readyState >= 2 && (!video.paused || video.currentTime > 0);
+    // A held video never plays, so having data is as far as it gets.
+    payload.started = video.readyState >= 2 && (state === 'held' || !video.paused || video.currentTime > 0);
     return JSON.stringify(payload);
   }
 
-  // While the native player shows, the web video stays paused: a video it loads by itself
-  // (the next one, say) would otherwise play underneath.
-  function holdPaused(event) {
+  function pauseWeb() {
     var bg = window.__onlyuBg;
-    if (state === 'active' && event && event.target === mainVideo() && bg && typeof bg.remotePause === 'function') {
-      bg.remotePause();
-    }
+    if (mainVideo() && bg && typeof bg.remotePause === 'function') { bg.remotePause(); }
+  }
+
+  // While the native player shows or the page is held, the web video stays paused: a video it
+  // loads by itself (the next one, say) would otherwise play underneath.
+  function holdPaused(event) {
+    if ((state === 'active' || state === 'held') && event && event.target === mainVideo()) { pauseWeb(); }
   }
   document.addEventListener('play', holdPaused, true);
 

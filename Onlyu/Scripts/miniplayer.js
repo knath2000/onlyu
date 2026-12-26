@@ -159,7 +159,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.7.9';
+  var VERSION = '0.7.10';
 
   // Rests while this web view is covered (page-idle.js).
   function every(fn, ms) {
@@ -272,6 +272,11 @@
     );
     for (var i = 0; i < candidates.length; i++) {
       if (!isPreview(candidates[i])) { return candidates[i]; }
+    }
+    // When native shrank the page before card mode (its player failed on the card), YouTube has
+    // dropped `sticky-player` for the small viewport.
+    if (location.pathname === '/watch') {
+      return document.querySelector('#player-container-id #movie_player');
     }
     return null;
   }
