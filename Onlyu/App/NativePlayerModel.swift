@@ -1,0 +1,185 @@
+import Observation
+import UIKit
+
+struct VideoChapter: Decodable, Equatable {
+    var title: String
+    /// Seconds.
+    var start: Double
+}
+
+/// YouTube's preview sheets: a grid of small frames, one every `interval` seconds.
+struct VideoStoryboard: Decodable, Equatable {
+    var width: Int
+    var height: Int
+    var columns: Int
+    var rows: Int
+    var count: Int
+    var interval: Double
+    /// Sheet address with `$M` for the sheet number.
+    var url: String
+
+    /// The sheet and the frame's rectangle in it for a position.
+    func frame(at time: Double, duration: Double) -> (url: URL, rect: CGRect)? {
+        guard width > 0, height > 0, columns > 0, rows > 0, count > 0 else { return nil }
+        let step = interval > 0 ? interval : duration / Double(count)
+        guard step > 0, time.isFinite else { return nil }
+        let index = min(count - 1, max(0, Int(time / step)))
+        let perSheet = columns * rows
+        guard let sheet = URL(string: url.replacingOccurrences(of: "$M", with: String(index / perSheet))) else { return nil }
+        let cell = index % perSheet
+        return (sheet, CGRect(x: (cell % columns) * width, y: (cell / columns) * height,
+                              width: width, height: height))
+    }
+}
+
+struct VideoSuggestion: Decodable, Equatable {
+    var id: String
+    var title: String
+}
+
+/// What `native-player.js` `details()` reads from the page's own data.
+struct VideoDetails: Decodable, Equatable {
+    var videoId: String
+    var chapters: [VideoChapter]
+    var storyboard: VideoStoryboard?
+    var upNext: VideoSuggestion?
+    var likeState: String?
+}
+
+struct VideoQuality: Equatable {
+    /// The short side, as YouTube labels it.
+    var height: Int
+    var size: CGSize
+}
+
+/// What the overlay does. `NativePlayer` answers.
+@MainActor
+protocol NativePlayerControls: AnyObject {
+    func togglePlay()
+    func skip(by seconds: Double)
+    func beginScrub()
+    func scrub(to time: Double)
+    func endScrub(at time: Double)
+    func holdFast(_ held: Bool)
+    func previousVideo()
+    func nextVideo()
+    func cancelUpNext()
+    func minimise()
+    func togglePiP()
+    func toggleFullscreen()
+    func setFullscreen(_ fullscreen: Bool)
+    func toggleCaptions()
+    func toggleAutoplay()
+    func showSheet(_ sheet: NativePlayerSheet)
+    func setSpeed(_ speed: Float)
+    func setQuality(_ height: Int)
+    func selectCaption(_ index: Int?)
+    func selectAudio(_ index: Int)
+    func setLoop(_ loop: Bool)
+    func setLocked(_ locked: Bool)
+    func useWebPlayer()
+}
+
+enum NativePlayerSheet { case settings, captions, chapters }
+
+/// State shared by the inline and full screen views of the native player.
+@MainActor
+@Observable
+final class NativePlayerModel {
+    static let autoplayKey = "onlyu.native.autoplay"
+    static let captionsOnKey = "onlyu.native.captions.on"
+    static let captionsLanguageKey = "onlyu.native.captions.language"
+
+    var time: Double = 0
+    var duration: Double = 0
+    var buffered: Double = 0
+    var isPlaying = false
+    var isBuffering = false
+    var hasEnded = false
+    var controlsVisible = true
+    var isLocked = false
+    var isFullscreen = false
+    var isPiP = false
+    var pipPossible = false
+    var insets = UIEdgeInsets.zero
+    var showsRemaining = false
+    var chapters: [VideoChapter] = []
+    var storyboard: VideoStoryboard?
+    var upNext: VideoSuggestion?
+    /// Seconds left before autoplay moves on.
+    var countdown: Int?
+    var qualities: [VideoQuality] = []
+    /// 0 is Auto.
+    var quality = 0
+    var speed: Float = 1
+    var captions: [String] = []
+    var caption: Int?
+    var audioTracks: [String] = []
+    var audioTrack = 0
+    var loops = false
+    var autoplay = UserDefaults.standard.object(forKey: NativePlayerModel.autoplayKey) as? Bool ?? true
+    var scrubTime: Double?
+    var preview: UIImage?
+    /// Signed total of the last double taps.
+    var skipFeedback = 0
+    var isFast = false
+
+    private var hideTask: Task<Void, Never>?
+    private var sheets: [URL: CGImage] = [:]
+    private var loadingSheets: Set<URL> = []
+    private let session = URLSession(configuration: .ephemeral)
+
+    var position: Double { scrubTime ?? time }
+
+    var chapter: VideoChapter? {
+        chapters.last { $0.start <= position + 0.25 }
+    }
+
+    /// Shows the controls, and hides them after 3 seconds of playback.
+    func showControls() {
+        controlsVisible = true
+        scheduleHide()
+    }
+
+    func hideControls() {
+        hideTask?.cancel()
+        controlsVisible = false
+    }
+
+    func scheduleHide() {
+        hideTask?.cancel()
+        hideTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, let self else { return }
+            if self.isPlaying, self.scrubTime == nil { self.controlsVisible = false }
+        }
+    }
+
+    func updatePreview(at time: Double) {
+        guard let frame = storyboard?.frame(at: time, duration: duration) else {
+            preview = nil
+            return
+        }
+        if let sheet = sheets[frame.url] {
+            preview = sheet.cropping(to: frame.rect).map { UIImage(cgImage: $0) }
+            return
+        }
+        guard !loadingSheets.contains(frame.url) else { return }
+        loadingSheets.insert(frame.url)
+        let url = frame.url
+        Task { [weak self] in
+            guard let self else { return }
+            let data = try? await self.session.data(from: url).0
+            self.loadingSheets.remove(url)
+            guard let image = data.flatMap({ UIImage(data: $0)?.cgImage }) else { return }
+            self.sheets[url] = image
+            if let time = self.scrubTime { self.updatePreview(at: time) }
+        }
+    }
+
+    static func clock(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.isFinite ? seconds : 0))
+        let (h, m, s) = (total / 3600, total / 60 % 60, total % 60)
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
+    }
+}

@@ -408,6 +408,10 @@ final class BrowserController: NSObject {
         }
         nativePlayer.onBackgroundExit = { [weak self] in self?.backgroundKeeper.takeOverFromNative() }
         nativePlayer.onEnded = { [weak self] event in self?.nativeVideoEnded(event) }
+        nativePlayer.onMinimise = { [weak self] in self?.enterMiniplayer() }
+        nativePlayer.onNext = { [weak self] in self?.remoteNext() }
+        nativePlayer.onPrevious = { [weak self] position in self?.remotePrevious(position: position) }
+        nativePlayer.onRestoreFromPiP = { [weak self] in self?.expandWatch(source: "pip-restore") }
         backgroundKeeper.isNativeVideoActive = { [weak self] in self?.nativePlayer.isActive == true }
         nativeVideoSpike = NativeVideoSpike(
             webViewProvider: { [weak self] in self?.watchWebView },
@@ -2126,6 +2130,11 @@ extension BrowserController {
         guard watchPresentation != .hidden else { return }
         diagnostics.appendLog(script: "queue", level: "info",
                               message: "remote-control: previous received at \(Int(position))s")
+        // Past the first seconds, "previous" restarts in place rather than through the web player.
+        if nativePlayer.isActive, nativePlayer.currentPosition > 3 {
+            nativePlayer.remoteRestart()
+            return
+        }
         if onQueuePrevious?(position) == true { return }
         if nativePlayer.isActive {
             nativePlayer.remoteRestart()

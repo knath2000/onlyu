@@ -732,3 +732,27 @@ refusal were not tried there.
 play and lock screen background play. No Diagnostics log was reviewed. Which rows were run beyond
 that was not reported, so queue advance, PiP, AirPlay, headphones, calls, the refusal message,
 cellular and later days (39.c–39.h) are still open. This does not close §38.
+
+## 40. Native player controls, YouTube style (build 66)
+
+Stage 1 of the native-player plan (PLAN.md). Start it with the same button as §39. The "Web player"
+capsule is gone: it is now **Use web player** in settings.
+
+**Seen in the iOS 27.3 simulator:** inline and upright full screen with their controls, chapters on
+the scrubber, settings and the quality list, scrubbing, and the chevron to the miniplayer with the
+position kept. Lock, PiP, AirPlay, calls, headphones, captions, autoplay, next/previous, landscape,
+double tap, hold and preview thumbnails were not tried there.
+
+| # | Check | Pass |
+| --- | --- | --- |
+| 40.a | Tap, double tap left and right (several times), hold | Controls toggle; ±10 s adds up; 2x while held |
+| 40.b | Drag the red bar; tap the chapter pill and the time | Preview shows; the page doesn't scroll; chapters jump; time remaining shows |
+| 40.c | CC, then settings: quality, speed, audio track, loop, lock controls, Use web player | Each applies; playback isn't interrupted by quality |
+| 40.d | Swipe up, turn the phone, swipe down | Full screen upright, landscape, back inline; no restart |
+| 40.e | PiP button; leave the app while playing; return | PiP starts both ways; returning shows the watch view |
+| 40.f | Lock while playing, and while in PiP | Audio continues as in build 65 |
+| 40.g | Next, previous, and let a video end with autoplay on and off | Next opens in the web player; a countdown shows with autoplay on |
+| 40.h | AirPlay, headphones unplugged, a call | As in §39 |
+
+**Phone result (build 66, 2026-12-25):** reported as looking great. Which rows were run was not
+reported and no Diagnostics log was reviewed, so 40.a–40.h are still open.

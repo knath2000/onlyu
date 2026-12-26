@@ -24,6 +24,7 @@ A summary as of 2026-12-25 (build 64; the table does not list every build after 
 Still to build: Phase 6 (hardening, diagnostics, polish). A native video player from direct file URLs was dropped; an HLS one is being checked (below). The sleep timer and Shorts hiding were removed from the plan.
 
 - **Optional native player (build 65, 2026-12-25):** a button on the watch page switches that video to Apple's player at the same position. On the phone, the player, background play and lock screen background play were reported working. Queue advance, PiP, AirPlay, calls, headphones, cellular and later days are not recorded (TESTING.md §39).
+- **Own controls (build 66):** moving a hosting controller between parents needs its view removed from the old hierarchy first; without that, entering full screen crashed (seen in the simulator).
 
 ## Lessons: iOS and WebKit
 

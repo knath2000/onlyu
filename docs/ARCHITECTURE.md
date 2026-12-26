@@ -513,26 +513,39 @@ Only repeating timers rest; taps, media events, observers, ad-block dialogs and 
 - On `didEnterBackgroundNotification` (Phase 3): activate the audio session, take a `beginBackgroundTask`, call `window.__onlyuBg.resume()` with short retries, end the task when done or when the system expiration handler fires.
 - On `willEnterForegroundNotification`: end any pending background task, refresh diagnostics, and optionally re-activate the audio session.
 
-## Optional native player (build 65)
+## Optional native player (build 65; own controls since build 66)
 
-`App/NativePlayer.swift` shows Apple's player for one video, only after the user taps the button that
+`App/NativePlayer.swift` plays one video in an `AVPlayer`, only after the user taps the button that
 `native-player.js` puts in the video's top row. The web player stays the default.
 
 - **Request:** one cookie-free `IOS_PRODUCER` call, then its `hlsManifestUrl`. No retries, no other
   client. A request serial drops late answers. The stream address is never logged.
 - **Switch:** the web video plays until the stream is ready, then `handover()` pauses it with
-  `__onlyuBg.remotePause()` and reports time, playing state and speed. `AVPlayerViewController` is a
-  child controller whose view sits in the watch web view's `scrollView`, so it scrolls with the page.
+  `__onlyuBg.remotePause()` and reports time, playing state and speed.
+- **View:** `NativePlayerSurface` (an `AVPlayerLayer` and its `AVPictureInPictureController`) under
+  `NativePlayerOverlay` (SwiftUI controls; UIKit taps, hold and swipes), with `NativeScrubber`
+  (a `UIControl`, so dragging doesn't scroll the page). The container sits in the watch web view's
+  `scrollView` and scrolls with the page. `NativePlayerModel` holds the shared state.
+- **Full screen:** the same container moves into `NativeFullscreenController` (presented over the
+  page, so the web view stays in the window), and back. It must leave the old view hierarchy before
+  its hosting controller is re-parented, or UIKit throws.
+- **Details:** `details(videoId)` supplies chapters, preview sheets, the suggestion and like state
+  from the page's own data. Only data about the open video is returned.
+- **Controls:** quality is a ceiling (`preferredMaximumResolution`); captions and audio tracks are
+  the stream's own media selections (auto-generated captions aren't among them). Autoplay (remembered,
+  on by default) moves on 5 s after the end when the queue didn't. Next and previous use
+  `remoteNext()` / `remotePrevious()`; past 3 s, previous restarts in place.
 - **Back:** `restore()` tells `movie_player.seekTo` as well as the video element. Moving only the
   element was undone by YouTube as soon as play resumed (seen in the simulator).
-- **Ends native mode:** the Web player button and minimise or a tab change (web resumes); another
-  video, the page moving to one, a closed watch page or an ended web process (native stops); a
-  failure (web resumes); the end of a video when the queue has a next one (`ended` goes to
-  `QueueCoordinator`, which plays it in the web player).
+- **Ends native mode:** "Use web player" in settings, the chevron (then the page's miniplayer) or a
+  tab change (web resumes); another video, the page moving to one, a closed watch page or an ended
+  web process (native stops); a failure (web resumes); the end of a video when the queue has a next
+  one (`ended` goes to `QueueCoordinator`, which plays it in the web player).
 - **While active:** `BackgroundPlaybackKeeper` skips the pause guard, audio handoff, web resume,
   web lock screen controls, interruption and route handling; `NativePlayer` handles the last two.
   `nativeAudio` messages are ignored. The audio session is exclusive, and restored on exit.
-- **Lock:** the player is detached from its view except in Picture in Picture. If native mode ends
+- **Picture in Picture:** starts by button, or by itself on leaving the app; returning to the app ends it.
+- **Lock:** the player is detached from its layer except in Picture in Picture or AirPlay. If native mode ends
   off screen, `takeOverFromNative()` gives the page its background cycle and lock screen controls.
 
 ## 11. Failure modes to design for

@@ -45,6 +45,8 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
   const rect = { left: 0, top: 60, width: 393, height: 221 };
   const classes = new Set();
   let top = 0;
+  const pressed = new Set();
+  const responses = {};
 
   const document = {
     head,
@@ -52,7 +54,14 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
     createElement: element,
     createElementNS: (ns, tag) => element(tag),
     getElementById(id) {
-      if (id === 'movie_player') return { getVideoData: () => data, seekTo: (t, ahead) => calls.push(['player-seek', t, ahead]) };
+      if (id === 'movie_player') {
+        return {
+          getVideoData: () => data,
+          seekTo: (t, ahead) => calls.push(['player-seek', t, ahead]),
+          getWatchNextResponse: () => responses.next,
+          getPlayerResponse: () => responses.player,
+        };
+      }
       if (id === 'player-container-id') return { getBoundingClientRect: () => ({ ...rect }) };
       return head.children.find((c) => c.id === id) || null;
     },
@@ -60,6 +69,9 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
       if (selector === '[data-onlyu-top-controls="1"]') return layer;
       if (selector === '[data-onlyu-native-button="1"]') {
         return layer.children.find((c) => c.getAttribute('data-onlyu-native-button') === '1') || null;
+      }
+      if (/button-view-model button$/.test(selector)) {
+        return pressed.has(selector.split('-')[0]) ? { getAttribute: () => 'true' } : null;
       }
       if (/video/.test(selector)) return video;
       return null;
@@ -93,7 +105,7 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
   vm.runInNewContext(code, context, { filename: 'native-player.js' });
   return {
     api: window.__onlyuNativePlayer,
-    window, messages, calls, layer, video, data, rect, classes,
+    window, messages, calls, layer, video, data, rect, classes, pressed, responses,
     placed: () => top,
     button: () => document.querySelector('[data-onlyu-native-button="1"]'),
     tick: () => timers.filter(Boolean).forEach((fn) => fn()),
@@ -186,6 +198,46 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
   assert.equal(page.button().getAttribute('aria-busy'), 'true');
   page.button().fire('click');
   assert.equal(page.sent('request').length, 0, 'no second request while loading');
+}
+
+// --- details come only from data about the open video -----------------------------
+{
+  const chapter = (title, ms) => ({ chapterRenderer: { title: { runs: [{ text: title }] }, timeRangeStartMillis: ms } });
+  const next = (id) => ({
+    currentVideoEndpoint: { watchEndpoint: { videoId: id } },
+    playerOverlays: { markersMap: [{ value: { chapters: [chapter('Two', 61000), chapter('One', 0)] } }] },
+    contents: {
+      autoplay: { autoplayVideo: { watchEndpoint: { videoId: 'nextvideo01' } } },
+      rows: [{ lockupViewModel: { contentId: 'nextvideo01', metadata: { lockupMetadataViewModel: { title: { content: 'Next title' } } } } }],
+    },
+  });
+  const spec = 'https://i.ytimg.com/sb/x/storyboard3_L$L/$N.jpg?sqp=a|48#27#100#10#10#0#default#rs$A'
+    + '|160#90#113#5#5#10000#M$M#rs$B|320#180#113#3#3#10000#M$M#rs$C';
+  const playerResponse = (id) => ({ videoDetails: { videoId: id }, storyboards: { playerStoryboardSpecRenderer: { spec } } });
+
+  const page = makePage();
+  page.responses.next = next('abcdefghijk');
+  page.responses.player = playerResponse('abcdefghijk');
+  page.pressed.add('like');
+  const details = JSON.parse(page.api.details('abcdefghijk'));
+  assert.deepEqual(details.chapters, [{ title: 'One', start: 0 }, { title: 'Two', start: 61 }]);
+  assert.deepEqual(details.storyboard, {
+    width: 160, height: 90, count: 113, columns: 5, rows: 5, interval: 10,
+    url: 'https://i.ytimg.com/sb/x/storyboard3_L1/M$M.jpg?sqp=a&sigh=rs$B',
+  });
+  assert.deepEqual(details.upNext, { id: 'nextvideo01', title: 'Next title' });
+  assert.equal(details.likeState, 'like');
+
+  // The player still describes the previous video: the page's first data is used if it matches.
+  page.responses.next = next('previousone');
+  page.responses.player = playerResponse('previousone');
+  page.pressed.clear();
+  const stale = JSON.parse(page.api.details('abcdefghijk'));
+  assert.deepEqual([stale.chapters, stale.storyboard, stale.upNext, stale.likeState], [[], null, null, 'none']);
+  page.window.ytInitialData = next('abcdefghijk');
+  assert.equal(JSON.parse(page.api.details('abcdefghijk')).chapters.length, 2);
+
+  assert.equal(page.api.details('another-id'), null, 'the page is not on that video');
 }
 
 console.log('native-player.js harness: all checks passed');

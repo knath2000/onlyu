@@ -3,12 +3,13 @@
 // Spec: docs/USERSCRIPTS.md §11. Native side: App/NativePlayer.swift.
 //
 // The page half of the optional native player: the "native player" button in the video's top
-// row, and the hand-over of the current video to Apple's player and back. The web player stays
+// row, the hand-over of the current video to the native player and back, and the video's details
+// (chapters, preview frames, suggestion) for that player's controls. The web player stays
 // the default, and nothing is requested from YouTube until the button is tapped.
 (function () {
   'use strict';
 
-  var VERSION = '0.1.0';
+  var VERSION = '0.2.0';
   var SCRIPT = 'native-player';
   var BUTTON_ATTR = 'data-onlyu-native-button';
   var LAYER_SELECTOR = '[data-onlyu-top-controls="1"]';
@@ -304,8 +305,135 @@
     return true;
   }
 
+  // ===========================================================================
+  // Chapters, preview frames, suggestion and like state, from the page's own data
+  // ===========================================================================
+
+  // Every value stored under `key`, anywhere in the tree.
+  function collect(node, key, out) {
+    if (!node || typeof node !== 'object') { return out; }
+    for (var name in node) {
+      if (!Object.prototype.hasOwnProperty.call(node, name)) { continue; }
+      if (name === key) { out.push(node[name]); } else { collect(node[name], key, out); }
+    }
+    return out;
+  }
+
+  function textOf(value) {
+    if (!value) { return ''; }
+    if (value.simpleText || value.content) { return String(value.simpleText || value.content); }
+    return (value.runs || []).map(function (run) { return run.text || ''; }).join('');
+  }
+
+  // The player's answer, or the one the page loaded with; only if it is about this video.
+  function response(method, initial, idOf, videoId) {
+    var candidates = [];
+    try {
+      var player = document.getElementById('movie_player');
+      if (player && typeof player[method] === 'function') { candidates.push(player[method]()); }
+    } catch (e) {}
+    candidates.push(window[initial]);
+    for (var i = 0; i < candidates.length; i++) {
+      try { if (candidates[i] && idOf(candidates[i]) === videoId) { return candidates[i]; } } catch (e) {}
+    }
+    return null;
+  }
+
+  function chaptersOf(next) {
+    var list = [];
+    var seen = {};
+    function add(title, start) {
+      if (!title || !isFinite(start) || start < 0 || seen[start]) { return; }
+      seen[start] = true;
+      list.push({ title: title, start: start });
+    }
+    collect(next.playerOverlays, 'chapterRenderer', []).forEach(function (chapter) {
+      add(textOf(chapter.title), Number(chapter.timeRangeStartMillis) / 1000);
+    });
+    if (!list.length) {
+      // Only the creator's chapters; "key moments" lists are not chapters.
+      (next.engagementPanels || []).forEach(function (panel) {
+        var section = panel && panel.engagementPanelSectionListRenderer;
+        if (!section || !/description-chapters/.test(String(section.targetId || section.panelIdentifier || ''))) { return; }
+        collect(section, 'macroMarkersListItemRenderer', []).forEach(function (item) {
+          var watch = item.onTap && item.onTap.watchEndpoint;
+          if (watch) { add(textOf(item.title), Number(watch.startTimeSeconds || 0)); }
+        });
+      });
+    }
+    return list.sort(function (a, b) { return a.start - b.start; });
+  }
+
+  // "base|w#h#count#cols#rows#intervalMs#name#sigh|..." one entry per size.
+  function storyboardOf(data) {
+    var renderer = data && data.storyboards && data.storyboards.playerStoryboardSpecRenderer;
+    if (!renderer || !renderer.spec) { return null; }
+    var parts = String(renderer.spec).split('|');
+    var best = null;
+    for (var i = 1; i < parts.length; i++) {
+      var f = parts[i].split('#');
+      // Only the sizes spread over numbered sheets; up to 200 px wide is enough for a preview.
+      if (f.length < 8 || f[6].indexOf('$M') < 0) { continue; }
+      var level = { index: i - 1, width: Number(f[0]), height: Number(f[1]), count: Number(f[2]),
+        columns: Number(f[3]), rows: Number(f[4]), interval: Number(f[5]) / 1000, name: f[6], sigh: f[7] };
+      if (!best || (level.width <= 200 && level.width > best.width)) { best = level; }
+    }
+    if (!best) { return null; }
+    var url = parts[0].replace('$L', String(best.index)).replace('$N', best.name);
+    return { width: best.width, height: best.height, count: best.count, columns: best.columns,
+      rows: best.rows, interval: best.interval, url: url + '&sigh=' + best.sigh };
+  }
+
+  function upNextOf(next, videoId) {
+    var autoplay = collect(next.contents, 'autoplayVideo', [])[0];
+    var id = autoplay && autoplay.watchEndpoint && autoplay.watchEndpoint.videoId;
+    if (!id || id === videoId) { return null; }
+    var title = '';
+    collect(next.contents, 'lockupViewModel', []).some(function (row) {
+      if (row.contentId !== id) { return false; }
+      var meta = row.metadata && row.metadata.lockupMetadataViewModel;
+      title = textOf(meta && meta.title);
+      return true;
+    });
+    return { id: id, title: title };
+  }
+
+  function likeState() {
+    function pressed(selector) {
+      var button = document.querySelector(selector);
+      return !!button && button.getAttribute('aria-pressed') === 'true';
+    }
+    if (pressed('like-button-view-model button')) { return 'like'; }
+    if (pressed('dislike-button-view-model button')) { return 'dislike'; }
+    return 'none';
+  }
+
+  // JSON for native, or null if the page is not on this video.
+  function details(videoId) {
+    if (videoIdNow() !== videoId) { return null; }
+    try {
+      var next = response('getWatchNextResponse', 'ytInitialData', function (r) {
+        return r.currentVideoEndpoint.watchEndpoint.videoId;
+      }, videoId);
+      var data = response('getPlayerResponse', 'ytInitialPlayerResponse', function (r) {
+        return r.videoDetails.videoId;
+      }, videoId);
+      return JSON.stringify({
+        videoId: videoId,
+        chapters: next ? chaptersOf(next) : [],
+        storyboard: storyboardOf(data),
+        upNext: next ? upNextOf(next, videoId) : null,
+        likeState: likeState()
+      });
+    } catch (e) {
+      log('warn', 'details threw (' + e + ')');
+      return null;
+    }
+  }
+
   window.__onlyuNativePlayer = {
     version: VERSION,
+    details: details,
     setState: setState,
     handover: handover,
     restore: restore,
