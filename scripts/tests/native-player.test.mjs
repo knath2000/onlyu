@@ -337,4 +337,18 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
     { language: 'en', name: 'English (auto-generated)' });
 }
 
+// --- a full screen request from the page is passed on while active --------------------
+{
+  const page = makePage();
+  assert.equal(page.api.fullscreen(), false, 'the web player keeps its own full screen');
+  page.api.setState('loading');
+  assert.equal(page.api.fullscreen(), false);
+  assert.equal(page.sent('fullscreen').length, 0);
+  page.api.setState('active');
+  assert.equal(page.api.fullscreen(), true);
+  assert.equal(page.api.fullscreen(), true, 'a repeat is still taken');
+  assert.equal(page.sent('fullscreen').length, 1, 'one message per swipe');
+  assert.equal(page.sent('fullscreen')[0].videoId, 'abcdefghijk');
+}
+
 console.log('native-player.js harness: all checks passed');

@@ -81,6 +81,8 @@
 // v0.3.5: YouTube could be left believing it was fullscreen (it never heard the end of native
 //         fullscreen) and drew its fullscreen panel over the title and comments. That state is
 //         now reset when the video is really inline, and the panel is hidden by CSS.
+// v0.3.9: while the native player is active, a fullscreen request (YouTube's pull-down on the
+//         title) opens that player's full screen; iOS's would show the paused web video.
 // v0.3.8: the row has a fifth button, "native player" (native-player.js), after the chevron.
 // v0.3.6: the top row is not placed again while nothing changed (same portal, children, inline
 //         styles and player size, all buttons present, no element added or removed), and the
@@ -88,7 +90,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3.8';
+  var VERSION = '0.3.9';
 
   // Rests while this web view is covered (page-idle.js).
   function every(fn, ms) {
@@ -237,8 +239,21 @@
     } catch (e) { return false; }
   }
 
+  // True when the native player (native-player.js) is showing and takes the request. The web
+  // video is left alone, and YouTube's own fullscreen state is put back.
+  function nativePlayerTakesFullscreen() {
+    try {
+      var native = window.__onlyuNativePlayer;
+      if (!native || typeof native.fullscreen !== 'function' || native.fullscreen() !== true) { return false; }
+    } catch (e) { return false; }
+    log('info', 'fullscreen: handed to the native player');
+    scheduleReconcile('native-player');
+    return true;
+  }
+
   function enterNativeFullscreen(video) {
     if (!video) { return false; }
+    if (nativePlayerTakesFullscreen()) { return true; }
     allowPiP(video);
     try {
       if (typeof video.webkitEnterFullscreen === 'function') {
@@ -536,6 +551,23 @@
 
   // Refuse YouTube's programmatic exit of PiP while Onlyu's PiP is active.
   if (window.HTMLVideoElement && HTMLVideoElement.prototype) {
+    // YouTube may call the video's own method instead of the Fullscreen API.
+    ['webkitEnterFullscreen', 'webkitEnterFullScreen'].forEach(function (name) {
+      try {
+        var proto = HTMLVideoElement.prototype;
+        var original = proto[name];
+        if (typeof original !== 'function') { return; }
+        Object.defineProperty(proto, name, {
+          configurable: true, writable: true,
+          value: function () {
+            if (nativePlayerTakesFullscreen()) { return undefined; }
+            return original.apply(this, arguments);
+          }
+        });
+      } catch (e) {
+        log('warn', 'fullscreen: ' + name + ' patch failed (' + e + ')');
+      }
+    });
     try {
       var videoProto = HTMLVideoElement.prototype;
       originalSetPM = videoProto.webkitSetPresentationMode;
@@ -545,6 +577,7 @@
             logSuppressed('webkitSetPresentationMode("inline")', this);
             return undefined;
           }
+          if (mode === 'fullscreen' && nativePlayerTakesFullscreen()) { return undefined; }
           var result = originalSetPM.apply(this, arguments);
           if (mode === 'picture-in-picture') {
             // Arm the guard now; the 'PiP started' log comes from the mode-change event so it

@@ -2129,6 +2129,10 @@ extension BrowserController {
             guard watchPresentation == .fullscreen, pendingWatch == nil,
                   message.videoId == currentWatchVideoId else { return }
             nativePlayer.request(message)
+        case "fullscreen":
+            // The page asked for full screen (the pull-down on the title, TESTING.md §44).
+            guard watchPresentation == .fullscreen, message.videoId == nativePlayer.videoId else { return }
+            nativePlayer.setFullscreen(true)
         case "rect":
             if message.videoId == nativePlayer.videoId { nativePlayer.updateRect(message) }
         default:

@@ -20,6 +20,7 @@ A summary as of 2026-12-25 (build 64; the table does not list every build after 
 | Opening the player's settings menu no longer leaves the video paused (build 48) | Confirmed by the user; no log reviewed |
 | YouTube's fullscreen panel no longer drawn over the inline watch page (build 56) | Confirmed by the user; no log reviewed |
 | Playback carries through lock and unlock, inline and miniplayer (builds 57–58) | User reported it seemed to work; no log reviewed |
+| Pull-down on the title opens the native player's full screen (build 70) | Confirmed by the user; no log reviewed |
 
 Still to build: Phase 6 (hardening, diagnostics, polish). A native video player from direct file URLs was dropped; an HLS one is being checked (below). The sleep timer and Shorts hiding were removed from the plan.
 
@@ -59,6 +60,7 @@ Still to build: Phase 6 (hardening, diagnostics, polish). A native video player 
 
 - Seeking only the `<video>` element after a pause can be undone: YouTube's player put it back when play resumed. Tell `movie_player.seekTo` as well (build 65, seen in the simulator).
 - HLS from one cookie-free request works where direct file links did not. Ask only on a tap, never retry, and fall back to the web player.
+- **A native view over the video doesn't cover the page's gestures.** The pull-down on the title still reached YouTube, which asked for full screen on the paused web video underneath. Redirect the page's request rather than adding a second swipe gesture (build 70).
 
 ## Lessons: tools and testing
 

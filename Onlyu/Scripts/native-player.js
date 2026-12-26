@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.5.0';
+  var VERSION = '0.5.1';
   var SCRIPT = 'native-player';
   var BUTTON_ATTR = 'data-onlyu-native-button';
   var LAYER_SELECTOR = '[data-onlyu-top-controls="1"]';
@@ -237,6 +237,20 @@
     var payload = message('request');
     log('info', 'native player tapped at ' + Math.round(payload.time) + 's');
     post(payload);
+  }
+
+  var lastFullscreenAt = 0;
+
+  // fullscreen.js asks this before opening iOS's player, which would show the paused web video
+  // (the pull-down on the title, §44). True means the native player takes the request.
+  function fullscreen() {
+    if (state !== 'active') { return false; }
+    var now = Date.now();
+    if (now - lastFullscreenAt >= 600) {
+      lastFullscreenAt = now;
+      post(message('fullscreen'));
+    }
+    return true;
   }
 
   function reportRect() {
@@ -633,6 +647,7 @@
     rate: rate,
     openPanel: openPanel,
     setState: setState,
+    fullscreen: fullscreen,
     snapshot: snapshot,
     autoCaptions: autoCaptions,
     handover: handover,

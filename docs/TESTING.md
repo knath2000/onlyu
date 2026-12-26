@@ -822,3 +822,27 @@ as well, another language, seeking far, speed changes, the miniplayer, PiP.
 | 43.e | Use web player afterwards | The web player's caption setting is as it was before |
 
 The miniplayer, PiP and AirPlay show no automatic captions.
+
+## 44. Swipe down on the title opens our full screen (build 70)
+
+With the native player showing, the pull-down on the title opened iOS's full screen on the paused
+web video (a frozen picture). It now does what the expand button does.
+
+**Phone (2026-12-25):** reported as working. Which rows below were run is not recorded, and no
+Diagnostics log was reviewed.
+
+**Seen in the iOS 27.3 simulator:** the fault on build 69 (`webkitEnterFullscreen requested …
+paused=true`); on build 70 the swipe opening our full screen, paused and playing; a normal page
+after collapsing, and the swipe working again; scrolling, the expand button and swipe up on the
+video; with the web player, the swipe opening iOS's player, which played. YouTube only reacted to
+the swipe after the web player had been used on that video (Use web player, then the native
+button), not on one the native player started by itself; why is not known.
+
+| # | Check | Pass |
+| --- | --- | --- |
+| 44.a | Swipe down on the title while playing | Our full screen; keeps playing |
+| 44.b | The same while paused | Our full screen, still paused; Play works |
+| 44.c | Collapse | Normal page, nothing over the title; the swipe works again |
+| 44.d | Scroll, expand button, swipe up on the video | As before |
+| 44.e | Use web player, then swipe down | iOS's player, and it plays |
+

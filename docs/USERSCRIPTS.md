@@ -430,6 +430,10 @@ Reduced main-thread work during playback while keeping the PiP button and spacin
 
 `placeTopControls` returns early while the portal, its parent, its children, their inline styles and the player size are the same as after the last pass, the autoplay, CC and settings buttons are all in it, and no element has been added to or removed from the page. Text-only mutations (the time display) do not count. Forced scans, navigation and resize always do the full pass, and a press in the player marks the row changed. The changed mark is cleared only by a pass that rescans (at most every 2 s), so a re-rendered button is not forgotten. The hit test now runs only after a pass that found or moved a control, or through `__onlyuTopControls.hitTest()`, so a logged `hit test` line can date from when the row was hidden.
 
+### 3.13 The native player takes full screen (v0.3.9, build 70)
+
+YouTube's pull-down on the title asks for full screen (`requestFullscreen`) while the native player covers the video. iOS's player then opened on the paused web video, frozen. Every way in (`requestFullscreen`, `__onlyuFs.enterFullscreen`, the video's `webkitEnterFullscreen` / `webkitEnterFullScreen`, and `webkitSetPresentationMode('fullscreen')`) now asks `__onlyuNativePlayer.fullscreen()` first. When it returns true the web video is left alone, `document.fullscreenElement` stays null and YouTube's fullscreen state is reset (§3.11). Logged as `fullscreen: handed to the native player`.
+
 ## 4. `ui-cleanup.js` — injected at document end, all frames
 
 Goal: remove web-only clutter that breaks the "native app" feel. None of this is playback-critical.
@@ -1134,3 +1138,7 @@ while loading (call again). The script wraps `XMLHttpRequest.open` and keeps the
 player's own `/api/timedtext` answers (`kind=asr`, not translated) for the last three videos. The
 address is never logged. This depends on `movie_player`'s `loadModule('captions')` and
 `getOption`/`setOption('captions', 'track')`, which YouTube doesn't document.
+
+v0.5.1 (build 70): `fullscreen()`, asked by `fullscreen.js` (§3.13). While active it posts
+`action:"fullscreen"` (at most one per 600 ms) and returns true, and native opens its own full screen.
+Otherwise it returns false and the web player behaves as before.

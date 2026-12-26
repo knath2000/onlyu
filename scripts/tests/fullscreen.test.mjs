@@ -189,7 +189,6 @@ class FakeVideo extends FakeVideoElement {
     this.exitFullscreenCalls = 0;
   }
   get webkitPresentationMode() { return this._mode; }
-  webkitEnterFullscreen() { this.fullscreenCalls += 1; }
   webkitExitFullscreen() { this.exitFullscreenCalls += 1; }
 }
 FakeVideoElement.prototype.webkitSetPresentationMode = function (mode) {
@@ -197,6 +196,10 @@ FakeVideoElement.prototype.webkitSetPresentationMode = function (mode) {
   this._mode = mode;
   return undefined;
 };
+
+// On the prototype, as in WebKit, so the script's patches are the ones called.
+FakeVideoElement.prototype.webkitEnterFullscreen = function () { this.fullscreenCalls += 1; };
+FakeVideoElement.prototype.webkitEnterFullScreen = function () { this.fullscreenCalls += 1; };
 
 const mainVideo = new FakeVideo();
 
@@ -456,7 +459,7 @@ const logs = () => messages.filter((m) => m.type === 'log').map((m) => m.message
 
 // --- install -------------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.3.8'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'fullscreen' && m.version === '0.3.9'),
   'scriptInstalled posted'
 );
 
@@ -1356,6 +1359,54 @@ leaving = false; // back in the app
   for (let i = 1; i < boxes.length; i++) {
     assert.ok(boxes[i].left >= boxes[i - 1].left + boxes[i - 1].width, boxes[i].kind + ' does not overlap ' + boxes[i - 1].kind);
   }
+}
+
+// --- the native player takes full screen (v0.3.9, §44) ------------------------------
+{
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const routes = {
+    'requestFullscreen': () => new FakeElement('div').requestFullscreen(),
+    'fs.enterFullscreen': () => window.__onlyuFs.enterFullscreen(),
+    'webkitEnterFullscreen': () => mainVideo.webkitEnterFullscreen(),
+    'webkitEnterFullScreen': () => mainVideo.webkitEnterFullScreen(),
+    'webkitSetPresentationMode': () => mainVideo.webkitSetPresentationMode('fullscreen'),
+  };
+  mainVideo._mode = 'inline';
+  location.pathname = '/watch';
+  await wait(1600);
+  let active = true;
+  let asked = 0;
+  window.__onlyuNativePlayer = { fullscreen: () => { asked += 1; return active; } };
+
+  for (const [name, request] of Object.entries(routes)) {
+    mainVideo.fullscreenCalls = 0;
+    mainVideo.nativeSetPMCalls.length = 0;
+    asked = 0;
+    fauxCalls.length = 0;
+    ytFullscreen = true;
+    await request();
+    assert.equal(asked, 1, name + ': the native player is asked once');
+    assert.equal(mainVideo.fullscreenCalls, 0, name + ': the web video is not sent to iOS full screen');
+    assert.equal(mainVideo.nativeSetPMCalls.length, 0, name + ': its presentation mode is untouched');
+    assert.equal(document.fullscreenElement, null, name + ': no fullscreen element');
+    await wait(400);
+    assert.deepEqual(fauxCalls.map((c) => c.value), [false], name + ": YouTube's fullscreen state is reset");
+  }
+
+  active = false;
+  for (const [name, request] of Object.entries(routes)) {
+    mainVideo.fullscreenCalls = 0;
+    mainVideo.nativeSetPMCalls.length = 0;
+    await request();
+    if (name === 'webkitSetPresentationMode') {
+      assert.deepEqual(mainVideo.nativeSetPMCalls, ['fullscreen'], name + ': web player as before');
+    } else {
+      assert.equal(mainVideo.fullscreenCalls, 1, name + ': web player as before');
+    }
+    mainVideo._mode = 'inline';
+    fire(winListeners, 'webkitendfullscreen', mainVideo);
+  }
+  delete window.__onlyuNativePlayer;
 }
 
 console.log('fullscreen.js harness: all checks passed');
