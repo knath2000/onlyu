@@ -28,6 +28,8 @@ struct ScriptLoader {
         Module(name: "native-audio", injectionTime: .atDocumentStart, forMainFrameOnly: true),
         Module(name: "fullscreen", injectionTime: .atDocumentStart, forMainFrameOnly: false),
         Module(name: "ui-cleanup", injectionTime: .atDocumentEnd, forMainFrameOnly: false),
+        // Reports when YouTube's header scrolls away, for the blur behind the status bar.
+        Module(name: "top-bar", injectionTime: .atDocumentEnd, forMainFrameOnly: true),
         Module(name: "queue-bridge", injectionTime: .atDocumentEnd, forMainFrameOnly: false),
         // Long-lived watch document lifecycle: SPA navigation, readiness stages, autoplay,
         // and hidden-page silence (`window.__onlyuWatch`, watch role only).

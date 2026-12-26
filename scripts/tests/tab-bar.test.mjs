@@ -109,8 +109,9 @@ function makeTab(cls, label, selected, loc) {
 }
 
 let tabs = [];
-function makePage({ role = 'browse', hostname = 'm.youtube.com', pathname = '/', withBar = true, pageIdle } = {}) {
+function makePage({ role = 'browse', hostname = 'm.youtube.com', pathname = '/', withBar = true, withApp = true, linkWorks = true, pageIdle } = {}) {
   const messages = [];
+  const timers = [];
   const location = { hostname, pathname, search: '', href: 'https://' + hostname + pathname };
   tabs = [];
   const items = [];
@@ -129,7 +130,7 @@ function makePage({ role = 'browse', hostname = 'm.youtube.com', pathname = '/',
   const bar = new El('ytm-pivot-bar-renderer', { role: 'tablist', class: 'frosted-glass' }, items);
   const app = new El('ytm-app', {}, [bar]);
   const head = new El('head');
-  const body = new El('body', {}, [app]);
+  const body = new El('body', {}, withApp ? [app] : []);
   const document = {
     documentElement: body,
     head,
@@ -144,7 +145,16 @@ function makePage({ role = 'browse', hostname = 'm.youtube.com', pathname = '/',
       }
       return null;
     },
-    createElement(tag) { return new El(tag); },
+    createElement(tag) {
+      const el = new El(tag);
+      el.style = {};
+      el.remove = () => { el.parentElement.children = el.parentElement.children.filter((c) => c !== el); };
+      // Like YouTube's router: only a link inside its app element is followed in place.
+      if (tag === 'a') {
+        el.click = () => { if (linkWorks && el.closest('ytm-app')) location.pathname = el.getAttribute('href'); };
+      }
+      return el;
+    },
     querySelector(sel) { return body.querySelector(sel) || head.querySelector(sel); },
     querySelectorAll(sel) { return body.querySelectorAll(sel); },
     addEventListener() {}
@@ -155,7 +165,7 @@ function makePage({ role = 'browse', hostname = 'm.youtube.com', pathname = '/',
     document,
     top: null,
     URL,
-    setTimeout: () => 1,
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return 1; },
     setInterval: () => 1,
     clearTimeout() {},
     clearInterval() {},
@@ -171,7 +181,7 @@ function makePage({ role = 'browse', hostname = 'm.youtube.com', pathname = '/',
   }
   vm.runInNewContext(code, win, { filename: 'tab-bar.js' });
   return {
-    win, messages, document, location, bar, tabs, items,
+    win, messages, timers, app, document, location, bar, tabs, items,
     states() { return messages.filter((m) => m.type === 'tabState'); },
     logs() { return messages.filter((m) => m.type === 'log').map((m) => m.message); }
   };
@@ -186,8 +196,8 @@ function makePage({ role = 'browse', hostname = 'm.youtube.com', pathname = '/',
   const initial = page.states().at(-1);
   assert.equal(initial.active, 'home');
   assert.equal(initial.avatarURL, 'https://yt3.ggpht.com/avatar=s88');
-  assert.ok(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'tab-bar' && m.version === '0.1.1'));
-  assert.ok(page.win.__onlyuTabs && page.win.__onlyuTabs.version === '0.1.1');
+  assert.ok(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'tab-bar' && m.version === '0.1.2'));
+  assert.ok(page.win.__onlyuTabs && page.win.__onlyuTabs.version === '0.1.2');
   assert.equal(page.win.__onlyuTabs.role, 'browse');
 }
 
@@ -207,9 +217,30 @@ function makePage({ role = 'browse', hostname = 'm.youtube.com', pathname = '/',
   assert.equal(page.win.__onlyuTabs.select('subs'), true, 'subs alias accepted');
 }
 
-// 3. Missing pivot item: returns false and logs a warning (watch page has no pivot bar)
+// 3. No pivot bar (Shorts): every tab is reached through a link inside YouTube's app
 {
-  const page = makePage({ withBar: false });
+  for (const [key, expected] of [['home', '/'], ['subscriptions', '/feed/subscriptions'], ['you', '/feed/you']]) {
+    const page = makePage({ pathname: '/shorts/abc', withBar: false });
+    const before = page.app.children.length;
+    assert.equal(page.win.__onlyuTabs.select(key), true, 'select ' + key);
+    assert.equal(page.location.pathname, expected);
+    const href = page.location.href;
+    page.timers.filter((t) => t.ms === 1500).forEach((t) => t.fn());
+    assert.equal(page.location.href, href, 'no page load once the link worked');
+    assert.equal(page.app.children.length, before, 'the link is removed');
+  }
+  const stuck = makePage({ pathname: '/shorts/abc', withBar: false, linkWorks: false });
+  assert.equal(stuck.win.__onlyuTabs.select('home'), true);
+  stuck.timers.filter((t) => t.ms === 1500).forEach((t) => t.fn());
+  assert.equal(stuck.location.href, '/', 'loads the page when the link does nothing');
+  const same = makePage({ pathname: '/shorts/abc', withBar: false });
+  assert.equal(same.win.__onlyuTabs.select('shorts'), true);
+  assert.equal(same.location.pathname, '/shorts/abc', 'Shorts on Shorts stays put');
+}
+
+// 3b. Page not ready (no app element): returns false and logs a warning
+{
+  const page = makePage({ withBar: false, withApp: false });
   assert.equal(page.win.__onlyuTabs.select('shorts'), false);
   assert.ok(page.logs().some((m) => /pivot item not found/.test(m)));
   assert.equal(page.states().at(-1).active, 'home', 'falls back to route /');

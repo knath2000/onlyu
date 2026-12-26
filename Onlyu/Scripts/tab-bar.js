@@ -7,11 +7,12 @@
 //  - Browse role: reports the selected tab (and the signed-in avatar URL) to native as
 //    `tabState`, and exposes `window.__onlyuTabs.select(key)`, which clicks YouTube's real
 //    pivot-bar item so navigation stays in YouTube's SPA router (no hard page reload).
+//    Shorts has no pivot bar, so there it follows a link inside YouTube's app instead (v0.1.2).
 //  - Watch role: the watch page has no pivot bar; native switches tabs from its own bar.
 (function () {
   'use strict';
 
-  var VERSION = '0.1.1';
+  var VERSION = '0.1.2';
 
   // Rests while this web view is covered (page-idle.js).
   function every(fn, ms) {
@@ -62,6 +63,8 @@
     subscriptions: 'pivot-subs',
     you: 'pivot-you'
   };
+  var TAB_PATH = { home: '/', shorts: '/shorts', subscriptions: '/feed/subscriptions', you: '/feed/you' };
+  var LINK_FALLBACK_MS = 1500;
   var TAB_KEYS = ['home', 'shorts', 'subscriptions', 'you'];
 
   function normalizeTab(key) {
@@ -195,12 +198,36 @@
     } catch (e) {}
   }
 
+  // For pages without a pivot bar (Shorts). YouTube's router follows a link inside its app
+  // element without a page load; a link directly in the body would load the page again.
+  function followLink(name) {
+    var app = document.querySelector('ytm-app');
+    if (!app) { return false; }
+    var from = String(location.pathname || '');
+    if (name === 'shorts' && /^\/shorts\b/.test(from)) { return true; }
+    var link = document.createElement('a');
+    link.setAttribute('href', TAB_PATH[name]);
+    link.setAttribute('aria-hidden', 'true');
+    link.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;';
+    app.appendChild(link);
+    fireClick(link);
+    log('info', 'tab select ' + name + ' through a link (no pivot bar)');
+    setTimeout(function () {
+      try { link.remove(); } catch (e) {}
+      if (String(location.pathname || '') !== from) { return; }
+      log('warn', 'tab select ' + name + ': the link did nothing; loading the page');
+      location.href = TAB_PATH[name];
+    }, LINK_FALLBACK_MS);
+    return true;
+  }
+
   function selectTab(key) {
     var name = normalizeTab(key);
     if (!isBrowse || !name) { return false; }
     var before = readState();
     var el = findTabElement(name);
     if (!el) {
+      try { if (followLink(name)) { return true; } } catch (e) {}
       log('warn', 'tab select ' + name + ': pivot item not found (pivot=' +
         (document.querySelector('ytm-pivot-bar-renderer') ? 'yes' : 'no') + ')');
       return false;

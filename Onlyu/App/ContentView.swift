@@ -19,13 +19,15 @@ struct ContentView: View {
                 model.selectTab(tab)
             }
         }
-        // Respect the top safe area so YouTube's own header (search, menus, back button)
-        // starts below the status bar / Dynamic Island like the native app. Horizontal edges
+        // Respect the top safe area so videos and YouTube's own header start below the status
+        // bar / Dynamic Island. BrowserController extends only the browse web view up behind
+        // the status bar, for the blur while scrolling (BrowseTopView). Horizontal edges
         // stay edge-to-edge; the native bottom tab bar occupies the bottom safe area region
         // and paints its background down behind the home indicator (docs/ARCHITECTURE.md §3).
         .ignoresSafeArea(.container, edges: [.horizontal])
-        // Black behind the status bar, matching the forced-dark page (no flash/bright band).
-        .background(Color.black.ignoresSafeArea())
+        // YouTube's dark page color (#0F0F0F) behind the status bar, so it meets the header
+        // without a seam where the browse web view doesn't reach (before iOS 26).
+        .background(Color(red: 15 / 255, green: 15 / 255, blue: 15 / 255).ignoresSafeArea())
         .preferredColorScheme(.dark)
         .sheet(isPresented: $model.isQueuePresented) {
             QueuePanelView(

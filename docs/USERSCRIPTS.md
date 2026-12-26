@@ -982,7 +982,7 @@ start by `WebViewConfigurationBuilder`, "browse" or "watch"; falls back to URL p
 
 Supports the native pinned bottom bar (`OnlyuTabBar.swift`) mirroring YouTube's Home / Shorts /
 Subscriptions / You pivot bar on every page, including the watch view (which has no pivot bar of
-its own on m.youtube.com). Version `0.1.0`.
+its own on m.youtube.com). Version `0.1.2`.
 
 - **Hides YouTube's pivot bar in both roles** with `<style id="onlyu-tabbar-style">`:
   `ytm-pivot-bar-renderer { opacity: 0 !important; pointer-events: none !important; }` and
@@ -1000,8 +1000,10 @@ its own on m.youtube.com). Version `0.1.0`.
   - Exposes `window.__onlyuTabs.select(key)` (`subs` alias accepted): finds the real
     `.pivot-<class>[role="tab"]` element and calls `.click()`, so YouTube's own handler does an
     SPA navigation with no reload. Logs `tab select <key> (was <old>)`; if the selection did not
-    move after 700 ms it retries the click on the outer `ytm-pivot-bar-item-renderer`; logs a
-    warning when no pivot item exists.
+    move after 700 ms it retries the click on the outer `ytm-pivot-bar-item-renderer`.
+  - Shorts has no pivot bar (v0.1.2). There `select()` clicks a temporary link inside `ytm-app`, which
+    YouTube's router follows without a page load, and loads the page if the address hasn't changed
+    after 1.5 s. Without `ytm-app` it returns false and logs a warning.
 - **Watch role:** hides any pivot bar, never posts `tabState`; `select()` returns false because
   the browse view owns navigation. The watch top-left logo is handled by `watch-router.js`.
 - Off-host and sub-frames post only `scriptInstalled`. Harness:
@@ -1044,6 +1046,20 @@ On the watch role it:
 - With `window.__onlyuWatchPerf` (`ONLYU_WATCH_PERF=1` at launch), logs
   `watch-lifecycle perf <event> …` timestamps to Diagnostics, including `perf router-ready`.
 - Harness: `node scripts/tests/watch-lifecycle.test.mjs Onlyu/Scripts/watch-lifecycle.js`.
+
+---
+
+## 8d. `top-bar.js` — injected at document end, top YouTube frame only
+
+Tells native when to blur the area behind the status bar (docs/ARCHITECTURE.md §3). Browse role on
+YouTube hosts only; elsewhere it posts just `scriptInstalled`. Version `0.1.0`.
+
+- YouTube slides `#header-bar` away on scroll by adding the class `out`, and names the page kind in
+  `data-mode` on the element inside it. A MutationObserver on the header follows both.
+- Posts `{ type: "topBar", visible, mode }` on a change only. With no header it reports visible, so the
+  solid color stays.
+- YouTube can replace the header, so it is looked up again every second and on `yt-navigate-finish`.
+- Harness: `node scripts/tests/top-bar.test.mjs Onlyu/Scripts/top-bar.js`.
 
 ---
 

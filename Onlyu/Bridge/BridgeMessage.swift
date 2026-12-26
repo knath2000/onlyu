@@ -27,6 +27,9 @@ enum BridgeMessage: Equatable {
     case watchExit
     /// Browse pivot-bar selection + avatar URL reported by `tab-bar.js`.
     case tabState(active: String?, avatarURL: String?)
+    /// YouTube's header on the browse page slid in or away, or changed mode, e.g. "searching" or
+    /// "shorts" (`top-bar.js`).
+    case topBar(visible: Bool, mode: String)
     /// A page (watch logo/home link) asked native to switch to a tab, e.g. `home`.
     case tabSelect(tab: String)
     /// Native AVPlayer audio-handoff spike (`native-audio.js`): URL candidate + playback sync.
@@ -101,6 +104,9 @@ enum BridgeMessage: Equatable {
                 active: dictionary["active"] as? String,
                 avatarURL: dictionary["avatarURL"] as? String
             )
+        case "topBar":
+            self = .topBar(visible: dictionary["visible"] as? Bool ?? true,
+                           mode: dictionary["mode"] as? String ?? "")
         case "tabSelect":
             self = .tabSelect(tab: dictionary["tab"] as? String ?? "")
         case "nativeAudio":

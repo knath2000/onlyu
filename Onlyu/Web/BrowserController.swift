@@ -40,6 +40,11 @@ final class HomeLoadingCoverView: UIView {
         var views: [UIView] { [thumb, avatar, title1, title2, meta] }
     }
 
+    /// Height of the status bar area the cover also fills; the skeleton starts below it.
+    var topInset: CGFloat = 0 {
+        didSet { if topInset != oldValue { setNeedsLayout() } }
+    }
+
     private let skeletonContainer = UIView()
     private let headerTitle = UIView()
     private let headerIcons: [UIView] = (0..<2).map { _ in UIView() }
@@ -74,7 +79,7 @@ final class HomeLoadingCoverView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        skeletonContainer.frame = bounds
+        skeletonContainer.frame = bounds.inset(by: UIEdgeInsets(top: topInset, left: 0, bottom: 0, right: 0))
         let w = bounds.width
         let pad: CGFloat = 12
 
@@ -116,6 +121,71 @@ final class HomeLoadingCoverView: UIView {
 
     func endLoading() {
         SkeletonStyle.stopPulse(on: skeletonContainer.layer)
+    }
+}
+
+/// Behind the status bar on the browse page: YouTube's header color while its header shows, and
+/// a blur over the feed that fades out just below once the header has scrolled away.
+private final class BrowseTopView: UIView {
+    /// How far the blur reaches below the status bar.
+    static let fade: CGFloat = 20
+
+    /// YouTube's header while its search box is open (#212121).
+    private static let searchColor = UIColor(red: 33 / 255, green: 33 / 255, blue: 33 / 255, alpha: 1)
+
+    private let solid = UIView()
+    private let blur = UIVisualEffectView()
+    private let blurMask = GradientView()
+    private let dim = GradientView()
+    private var headerVisible = true
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        solid.backgroundColor = SkeletonStyle.surfaceColor
+        blurMask.set([(UIColor.black, 0), (.black, 0.5), (.clear, 1)])
+        blur.mask = blurMask
+        dim.set([(SkeletonStyle.surfaceColor.withAlphaComponent(0.7), 0),
+                 (SkeletonStyle.surfaceColor.withAlphaComponent(0), 1)])
+        dim.alpha = 0
+        for view in [blur, dim, solid] { addSubview(view) }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        for view in [blur, dim] { view.frame = bounds }
+        blurMask.frame = blur.bounds
+        solid.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - Self.fade))
+    }
+
+    /// About as long as YouTube's own header animation.
+    func setHeader(visible: Bool, mode: String) {
+        // At once, like the page's own change.
+        switch mode {
+        case "searching": solid.backgroundColor = Self.searchColor
+        case "shorts": solid.backgroundColor = .black
+        default: solid.backgroundColor = SkeletonStyle.surfaceColor
+        }
+        guard visible != headerVisible else { return }
+        headerVisible = visible
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
+            self.solid.alpha = visible ? 1 : 0
+            self.dim.alpha = visible ? 0 : 1
+            // Animating the effect: a partly transparent blur view doesn't draw properly.
+            self.blur.effect = visible ? nil : UIBlurEffect(style: .systemUltraThinMaterialDark)
+        }
+    }
+
+    private final class GradientView: UIView {
+        override class var layerClass: AnyClass { CAGradientLayer.self }
+
+        func set(_ stops: [(color: UIColor, location: Double)]) {
+            guard let gradient = layer as? CAGradientLayer else { return }
+            gradient.colors = stops.map(\.color.cgColor)
+            gradient.locations = stops.map { NSNumber(value: $0.location) }
+        }
     }
 }
 
@@ -299,11 +369,18 @@ final class BrowserController: NSObject {
     /// Browse web view (home/search/channel...). Kept for compatibility with BrowserModel.
     let webView: WKWebView
     private(set) var watchWebView: WKWebView?
+    /// How far the browse web view reaches up under the status bar.
+    private var browseTopInset: CGFloat = 0
+    private let browseTopView = BrowseTopView()
+    /// Black above a full-screen video, where the browse web view would otherwise show.
+    private let topStrip = UIView()
 
     enum WatchPresentation { case hidden, fullscreen, miniplayer }
     private(set) var watchPresentation: WatchPresentation = .hidden {
         didSet {
             guard watchPresentation != oldValue else { return }
+            let usesCard = watchPresentation == .miniplayer || oldValue == .miniplayer
+            updateTopStrip(duration: usesCard && watchPresentation != .hidden ? 0.24 : 0)
             if watchPresentation != .miniplayer { endCardDrag() }
             cardPan?.isEnabled = watchPresentation == .miniplayer
             updatePageIdle()
@@ -564,8 +641,12 @@ final class BrowserController: NSObject {
 
         rootView.backgroundColor = .black
         webView.frame = rootView.bounds
-        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         rootView.addSubview(webView)
+        webView.addSubview(browseTopView)
+        topStrip.backgroundColor = .black
+        topStrip.alpha = 0
+        topStrip.isUserInteractionEnabled = false
+        rootView.addSubview(topStrip)
         rootView.onLayout = { [weak self] in self?.layoutWebViews() }
 
         nowPlaying.onNext = { [weak self] in self?.remoteNext() }
@@ -679,6 +760,7 @@ final class BrowserController: NSObject {
         // KVO on `url` also follows YouTube's in-page navigation.
         homeURLObservation = webView.observe(\.url, options: [.initial, .new]) { [weak self] _, _ in
             self?.updateHomeRefreshAvailability()
+            self?.layoutBrowseWebView()
         }
     }
 
@@ -1225,6 +1307,7 @@ final class BrowserController: NSObject {
         cover.frame = rootView.bounds
         if cover.superview !== rootView { rootView.addSubview(cover) }
         rootView.bringSubviewToFront(cover)
+        updateTopStrip()
     }
 
     private func hideWatchCover(animated: Bool, completion: (() -> Void)? = nil) {
@@ -1233,6 +1316,7 @@ final class BrowserController: NSObject {
         guard cover.superview != nil else { completion?(); return }
         guard animated else {
             cover.removeFromSuperview()
+            updateTopStrip()
             completion?()
             return
         }
@@ -1242,6 +1326,7 @@ final class BrowserController: NSObject {
             // A new open may have re-shown the same cover while this fade was in flight.
             if cover.alpha == 0 {
                 cover.removeFromSuperview()
+                self.updateTopStrip()
                 completion?()
             }
         })
@@ -1787,8 +1872,55 @@ final class BrowserController: NSObject {
         diagnostics.appendLog(script: "watch", level: "info", message: "dismissed (\(source); retained)")
     }
 
+    /// Lets the browse page scroll up behind the status bar while its header stays below it
+    /// (docs/ARCHITECTURE.md §3). Only the browse web view leaves `rootView`'s bounds, so
+    /// videos, the miniplayer and their covers keep their coordinates.
+    private func layoutBrowseWebView() {
+        var inset: CGFloat = 0
+        if #available(iOS 26.0, *) {
+            // Google's sign-in pages stay below the status bar. There is no URL yet at launch.
+            let host = webView.url?.host ?? "youtube.com"
+            if host == "youtube.com" || host.hasSuffix(".youtube.com") {
+                inset = rootView.window?.safeAreaInsets.top ?? 0
+            }
+        }
+        let bounds = rootView.bounds
+        let frame = CGRect(x: 0, y: -inset, width: bounds.width, height: bounds.height + inset)
+        if webView.frame != frame { webView.frame = frame }
+        browseTopView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: inset + BrowseTopView.fade)
+        browseTopView.isHidden = inset == 0
+        topStrip.frame = CGRect(x: 0, y: -inset, width: bounds.width, height: inset)
+        guard inset != browseTopInset else { return }
+        let scrollView = webView.scrollView
+        // The same content stays in place on screen.
+        let offsetY = scrollView.contentOffset.y - (inset - browseTopInset)
+        browseTopInset = inset
+        scrollView.contentInset.top = inset
+        scrollView.verticalScrollIndicatorInsets.top = inset
+        if #available(iOS 26.0, *) {
+            webView.obscuredContentInsets = UIEdgeInsets(top: inset, left: 0, bottom: 0, right: 0)
+            // iOS and WebKit each cover this area with a solid band; `browseTopView` draws the blur.
+            scrollView.topEdgeEffect.isHidden = true
+            // Private, so checked first; without it the band stays. KVC finds the underscored
+            // setter from the plain key.
+            if webView.responds(to: NSSelectorFromString("_setShouldSuppressTopColorExtensionView:")) {
+                webView.setValue(true, forKey: "shouldSuppressTopColorExtensionView")
+            }
+        }
+        scrollView.contentOffset.y = offsetY
+        homeCover.topInset = inset
+    }
+
+    private func updateTopStrip(duration: TimeInterval = 0) {
+        let covered = watchPresentation == .fullscreen || watchCover?.superview != nil
+        rootView.bringSubviewToFront(topStrip)
+        UIView.animate(withDuration: duration, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.topStrip.alpha = covered ? 1 : 0
+        }
+    }
+
     private func layoutWebViews() {
-        webView.frame = rootView.bounds
+        layoutBrowseWebView()
         guard let wv = watchWebView else { return }
         switch watchPresentation {
         case .fullscreen:
@@ -2049,6 +2181,8 @@ extension BrowserController: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         if let load = homeLoad(for: navigation) { pollHomeFeed(load) }
+        // A new document starts with its header showing.
+        if webView === self.webView { browseTopView.setHeader(visible: true, mode: "") }
         if webView === watchWebView {
             // A prewarm navigation that commits after it was cancelled/superseded must never
             // clear the target's pending-commit guard or reset its request.
@@ -2222,6 +2356,8 @@ extension BrowserController: WKScriptMessageHandler {
             }
         case .watchExit:
             dismissWatch(source: "watch-back")
+        case let .topBar(visible, mode):
+            if !fromWatch { browseTopView.setHeader(visible: visible, mode: mode) }
         case let .tabState(active, avatarURL):
             if !fromWatch { onTabState?(active, avatarURL) }
         case let .tabSelect(tab):

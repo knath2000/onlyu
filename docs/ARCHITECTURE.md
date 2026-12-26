@@ -33,7 +33,7 @@ Onlyu is a **web-native wrapper**: YouTube's mobile website is the entire produc
 │                                                                               │
 │ Injected (page world, all frames)                                              │
 │   documentStart: page-idle.js → codec-guard.js → adblock.js → background.js → watch-audio-gate.js → native-audio.js → fullscreen.js │
-│   documentEnd:   ui-cleanup.js → queue-bridge.js → watch-lifecycle.js → miniplayer.js → watch-router.js → tab-bar.js │
+│   documentEnd:   ui-cleanup.js → top-bar.js → queue-bridge.js → watch-lifecycle.js → miniplayer.js → watch-router.js → tab-bar.js │
 │                                                                               │
 │ Native services (added in later phases)                                        │
 │   QueueStore · Diagnostics                                                    │
@@ -75,6 +75,12 @@ These settings live in `Onlyu/Web/WebViewConfigurationBuilder.swift`. Do not cha
 
 **Layout / safe areas (v0.3.1).** `ContentView` lays the web view out inside the top safe area and ignores only the bottom and horizontal edges (`.ignoresSafeArea(.container, edges: [.bottom, .horizontal])`), with a full-screen black background behind the status bar. YouTube's mobile page assumes browser chrome sits below the status bar and does not pad its own header, so starting the web view below the top inset is what keeps YouTube's search row, menus and back button below the status bar / Dynamic Island like the native app. Because the web view no longer extends under the status bar, `scrollView.contentInsetAdjustmentBehavior` stays `.never`.
 
+**Behind the status bar (build 78).** On iOS 26 and later, `layoutBrowseWebView()` extends only the browse web view up under the status bar, on YouTube hosts. `obscuredContentInsets` keeps YouTube's fixed elements below the status bar while the feed scrolls behind it. `rootView`, the watch web view, the miniplayer and their covers keep the coordinates described above; `topStrip` paints the status bar area black while a video is full screen. `BrowseTopView` draws the area: the header's color while the header shows (`#212121` for the open search box, black for Shorts), a blur over the feed once it has scrolled away. `top-bar.js` reports which.
+
+- The page can't draw there itself: WebKit clips fixed elements to the area below the inset.
+- Two system layers would cover the feed with a solid band, so both are off: UIKit's `topEdgeEffect`, and WebKit's color extension view through the private `_setShouldSuppressTopColorExtensionView:` (set by KVC after a `responds(to:)` check). If that setter goes away, the band returns in place of the blur; nothing else breaks.
+- Before iOS 26 the web view stays below the status bar, over the page's `#0F0F0F`.
+
 **Pull to refresh (build 50).** `BrowserController` sets a native `UIRefreshControl` on the browse web view's scroll view and calls `reload()` on pull. It is attached only on Home (`m.youtube.com`, path `/`, no `#fragment` such as an open menu's `#bottom-sheet`), tracked by observing `webView.url`, so other pages and menus cannot be reloaded by accident. A full reload is used because clicking YouTube's Home tab does not refresh the feed (TESTING.md 8.12a). Videos play in `watchWebView`, so the miniplayer is unaffected.
 
 **Home loading skeleton (build 76).** App launch and pull-to-refresh both show `HomeLoadingCoverView`, a skeleton of the feed with no spinner. The refresh control is kept only for its gesture; its spinner is clear. The cover is a subview of the browse web view, so the miniplayer and videos stay above it. It goes away once a `/watch` link takes up space on the page (checked every 150 ms from `didCommit`), because `didFinish` can come before YouTube draws the feed. It also ends 3 s after `didFinish` without videos, on a failed load, on leaving Home, and after 10 s.
@@ -99,11 +105,12 @@ Scripts are plain `.js` files in `Onlyu/Scripts/`, copied into the bundle as res
 | 3c | `native-video.js` (Phase 0 spike, **dormant**) | document end | top frame | Only injected with `ONLYU_NATIVE_VIDEO_SPIKE=1` after the Phase 0 no-go. Hybrid native video overlay: player rect, hide web video pixels, pause/mute, restore web; `window.__onlyuNativeVideo` |
 | 4 | `fullscreen.js` | document start | all | Make `requestFullscreen` route to `video.webkitEnterFullscreen()`; expose PiP helpers |
 | 5 | `ui-cleanup.js` | document end | all | CSS/JS cleanup: banners, feed ads, dark theme |
+| 5b | `top-bar.js` | document end | top frame only | Browse role: report whether YouTube's header shows, and its mode, for the blur behind the status bar (`topBar`) |
 | 6 | `queue-bridge.js` | document end | all | Inject "Play next/last in queue" into YouTube's three-dot video menu, report watch-player events/navigation, expose `window.__onlyuQueue` (top YouTube frame only) |
 | 6b | `watch-lifecycle.js` | document end | top frame only | Retained watch document lifecycle (watch role only): report SPA-router readiness (`watchShell` settle `ready` + strong `router` signal) and route id changes (`watchRoute`); `window.__onlyuWatch.navigate(id, token)` SPA-navigates via a synthetic `/watch` anchor, `attach(id, token)` arms a hard-loaded route, `suspend()` keeps a hidden retained page silent; reports `watchStage` (`route`/`ui`/`playing`/`frame`/`failed`, or `boot-stalled` when a full load has a player but no app after 3 s) and performs one-shot autoplay nudges while the target route/player data settle |
 | 7 | `miniplayer.js` | document end | top frame only | Miniplayer (Stage 2): enters card mode inside the watch web view (viewport-filling CSS, in-player chevron, pause/play/close/tap-to-expand controls), posts `miniplayer active` (native shrinks the watch web view to the card frame over the untouched browse web view), expand/close post `action:"expand"|"close"`; exposes `window.__onlyuMini` |
 | 8 | `watch-router.js` | document end | top frame only | Stage 2 router: browse `/watch` link taps → `openWatch` with optional title/thumbnail metadata for the native loading cover; watch back → `watchExit`; watch home link/logo button → `tabSelect home` |
-| 9 | `tab-bar.js` | document end | top frame only | Native bottom tab bar support: hide YouTube's pivot bar with opacity/pointer-events (keeping its layout so the avatar image lazy-loads), report selected tab + avatar URL (`tabState`), expose `window.__onlyuTabs.select(key)` clicking YouTube's real pivot tab for SPA navigation |
+| 9 | `tab-bar.js` | document end | top frame only | Native bottom tab bar support: hide YouTube's pivot bar with opacity/pointer-events (keeping its layout so the avatar image lazy-loads), report selected tab + avatar URL (`tabState`), expose `window.__onlyuTabs.select(key)` clicking YouTube's real pivot tab for SPA navigation. Shorts has no pivot bar, so there it follows a link inside `ytm-app` (build 79) |
 
 `WebViewConfigurationBuilder` adds one tiny bootstrap `WKUserScript` before the modules (`window.__onlyuMediaPolicy = { version: 1, hardwareDecodeRequired: bool }`). It is not a separate module: it only tells `codec-guard.js` whether WebKit is already enforcing hardware decode.
 
@@ -142,6 +149,7 @@ All payloads are plain objects with a `type` string. Unknown types are ignored (
 | `watchRoute` | `{ videoId, href }` | The watch document's `/watch?v=` id changed (initial or SPA) | Keeps `currentWatchVideoId` aligned without a native page load |
 | `watchExit` | `{}` | Watch back control (`watch-router.js`) | Dismisses the watch presentation to browse (document retained) |
 | `tabState` | `{ active: "home" \| "shorts" \| "subscriptions" \| "you" \| null, avatarURL: string? }` | Browse pivot-bar selection / avatar changed (`tab-bar.js`) | Native `OnlyuTabBar` highlight + You avatar |
+| `topBar` | `{ visible: bool, mode: string }` | YouTube's browse header slid in or away, or changed mode (`browse`, `searching`, `shorts`, …) (`top-bar.js`) | `BrowseTopView`: solid color or blur |
 | `tabSelect` | `{ tab: "home" }` | Watch top-left logo or `/` link tapped (`watch-router.js`) | Same path as tapping the native tab: miniplayer + browse tab switch |
 
 ### Native → page

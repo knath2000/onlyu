@@ -1,6 +1,6 @@
 # What has been achieved and learned
 
-A summary as of 2026-12-25 (build 64; the table does not list every build after 48). Task detail is in [PLAN.md](PLAN.md), manual checks in [TESTING.md](TESTING.md), script specs in [USERSCRIPTS.md](USERSCRIPTS.md). Update this file when a stage lands or something surprising turns up.
+A summary as of 2026-12-26 (build 79; the table does not list every build after 48). Task detail is in [PLAN.md](PLAN.md), manual checks in [TESTING.md](TESTING.md), script specs in [USERSCRIPTS.md](USERSCRIPTS.md). Update this file when a stage lands or something surprising turns up.
 
 ## Achieved
 
@@ -25,6 +25,8 @@ A summary as of 2026-12-25 (build 64; the table does not list every build after 
 | Thumbnail previews no longer play or contact YouTube (build 72) | User reported it looks great; no log reviewed; requests checked in a desktop browser only |
 | Native requests are logged with network and address details, to explain bot blocks (build 73) | User reported it looks great for now; no log reviewed; no block explained yet |
 | Native videos are reported to YouTube's history (build 77) | User reported it worked great; no log reviewed |
+| The feed blurs behind the status bar, with no seam above the header (build 78) | User reported it worked great; no log reviewed |
+| The app's tabs work from Shorts (build 79) | User reported it worked great; no log reviewed |
 
 Still to build: Phase 6 (hardening, diagnostics, polish). A native video player from direct file URLs was dropped; an HLS one is being checked (below). The sleep timer and Shorts hiding were removed from the plan.
 
@@ -46,6 +48,8 @@ Still to build: Phase 6 (hardening, diagnostics, polish). A native video player 
 - **WebKit itself pauses video on background entry.** `WKContentView _applicationDidEnterBackground` interrupts media with video (seen in WebKit's source), so resuming afterwards always leaves a gap. Build 55 skips that call while an inline video plays; the user confirmed on the phone that it worked (no Diagnostics log reviewed).
 - **A native video player needs its own lock handling** (in the HLS test, not yet checked on the phone). iOS pauses an `AVPlayer` whose layer is attached when the app leaves, so detach the layer and reattach on return. `didBecomeActive` must not deactivate the audio session the player owns, and the web fallback must not take the lock screen for the paused web video.
 - **One owner for the lock screen.** Two classes installing remote commands conflicted; `NowPlayingCenter` is now the only one. In PiP, and with Control Center pulled over the open app, the controls are still WebKit's.
+- **The page can't draw behind the status bar.** With `obscuredContentInsets`, content scrolls under it but WebKit clips fixed elements to below the inset, so a blur in page CSS never shows there. Native draws it, and the page only reports whether the header is showing (build 78).
+- **Two system layers paint a solid band there:** UIKit's `scrollView.topEdgeEffect`, which has a public switch, and WebKit's color extension view, which needs the private `_setShouldSuppressTopColorExtensionView:`. Hiding only one leaves the band. If Apple removes the private one, the band returns and nothing else should break (build 78).
 - **Hardware VP9 works.** iOS 26.2+ decodes it in WebKit's GPU process even though the app-process check says otherwise. Hiding VP9 capped quality at 1080p; only AV1 is hidden.
 
 ## Lessons: YouTube
@@ -71,6 +75,8 @@ Still to build: Phase 6 (hardening, diagnostics, polish). A native video player 
 - **The mobile feed preview reuses `#movie_player`** (inside `ytm-video-preview`), so an id whitelist is not enough to tell it from the real player (build 72).
 - **Refusing `play()` doesn't stop the traffic.** A preview still requests stream, stats and captions. Removing `inlinePlaybackEndpoint` and `inlinePlayerData` from the feed data does, seen in a desktop browser at phone size (build 72).
 - **The paused web player still reports.** On leaving a video it sends a last watch report with its own early position, which would undo the progress native reported (build 77).
+
+- **Shorts has no pivot bar,** so there is no tab to click. A temporary link inside `ytm-app` is followed by YouTube's router without a page load (build 79, seen in the simulator).
 
 ## Lessons: tools and testing
 
@@ -104,6 +110,8 @@ Plan a stage, add logging where the cause is unknown, build with harness cases, 
 
 - Videos whose page offers no direct audio link have no native audio handoff (build 64): a short gap is possible when locking from fullscreen or PiP.
 - HLS native playback is not yet shown to be dependable (PLAN.md, "HLS re-check").
+- With a three-dot menu open, YouTube's dimming stops below the status bar, leaving a faint edge there (build 78).
+- The status bar blur needs iOS 26; earlier versions only get the matching color.
 - Native watch history (build 77) waits while the page sleeps behind a locked screen, and is lost if the app is closed before it wakes. It relies on undocumented YouTube addresses.
 - Fullscreen and PiP are outside the pause guard: locking there still switches players or resumes after a pause, so a short dip is possible.
 - Whether iOS pauses PiP on lock, and whether a PiP window was visible when WebKit reported PiP, are not proven (build 57). The `PiP pause` lines log `mode=`, `pipElement=` and `pipWanted=`.

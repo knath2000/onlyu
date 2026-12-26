@@ -1030,3 +1030,44 @@ Signed out, whether History shows them can't be checked. Not tried there: lock, 
 
 **Phone result (build 77, 2026-12-26):** the user reported it worked great. Which rows were run was not reported,
 and no Diagnostics log was reviewed.
+
+## 52. Status bar blur (build 78)
+
+iOS 26 or later. Before that there is no blur, only the matching color.
+
+| # | Steps | Expected |
+|---|---|---|
+| 52.a | Open Home | Status bar, header and topic chips are one color, no seam |
+| 52.b | Scroll down | The header slides away; the feed runs up behind the clock, blurred, fading out just below it |
+| 52.c | Scroll up a little | The solid header returns, with no feed showing above it |
+| 52.d | Tap the status bar while scrolled | Back to the top, first video fully visible |
+| 52.e | Pull to refresh | The skeleton and the new feed start below the status bar |
+| 52.f | Open search | The status bar area matches the lighter search header |
+| 52.g | Open, minimise, expand and close a video | Black above the full-screen video; the feed never shows there |
+| 52.h | Open Shorts | Black up to the top |
+| 52.i | Turn the phone sideways and back while scrolled | The blur goes and comes back |
+| 52.j | Scroll fast through a long feed | Smooth |
+| 52.k | Subscriptions, You, a playlist, Google sign-in | Nothing hidden under the status bar |
+
+Seen in the iOS 27.3 simulator (signed out): 52.a to 52.i, and a channel page. Not tried there: 52.j, 52.k.
+
+**Phone result (build 79, which includes this, 2026-12-26):** the user reported it worked great. Which rows were run was not reported,
+and no Diagnostics log was reviewed.
+
+## 53. Leaving Shorts with the tab bar (build 79)
+
+YouTube's Shorts page has no bottom bar of its own, so the app's tabs did nothing there.
+
+| # | Steps | Expected |
+|---|---|---|
+| 53.a | Open Shorts, tap Home | Home opens; the Short's sound stops |
+| 53.b | Swipe through a few Shorts, tap Home | Same |
+| 53.c | From Shorts, tap Subscriptions, then You | Each opens |
+| 53.d | Tap Shorts while on Shorts | Nothing changes |
+| 53.e | With the miniplayer open, go to Shorts and back Home | The miniplayer stays |
+
+Seen in the iOS 27.3 simulator (signed out): 53.a, 53.b and 53.d. For 53.c, You opened, and Subscriptions opened but
+was empty, as it also was from Home. Not tried there: 53.e.
+
+**Phone result (build 79, 2026-12-26):** the user reported it worked great. Which rows were run was not reported,
+and no Diagnostics log was reviewed.

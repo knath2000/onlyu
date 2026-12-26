@@ -44,6 +44,7 @@ run watch-audio-gate node scripts/tests/watch-audio-gate.test.mjs Onlyu/Scripts/
 run miniplayer node scripts/tests/miniplayer.test.mjs Onlyu/Scripts/miniplayer.js
 run watch-router node scripts/tests/watch-router.test.mjs Onlyu/Scripts/watch-router.js
 run tab-bar node scripts/tests/tab-bar.test.mjs Onlyu/Scripts/tab-bar.js
+run top-bar node scripts/tests/top-bar.test.mjs Onlyu/Scripts/top-bar.js
 if command -v swiftc >/dev/null 2>&1; then
   run queue scripts/tests/queue/run.sh
 else

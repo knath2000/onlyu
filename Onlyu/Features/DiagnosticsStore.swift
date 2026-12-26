@@ -110,6 +110,8 @@ final class DiagnosticsStore: ObservableObject {
         case .watchExit:
             Log.log(script: "watch", level: "debug", message: "watchExit")
 
+        case .topBar:
+            break
         case let .tabState(active, avatarURL):
             Log.log(script: "tabs", level: "debug", message: "tabState active=\(active ?? "-") avatar=\(avatarURL == nil ? "-" : "yes")")
 
