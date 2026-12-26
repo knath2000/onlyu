@@ -45,6 +45,27 @@ struct VideoDetails: Decodable, Equatable {
     var upNext: VideoSuggestion?
     var likeState: String?
     var counts: VideoCounts?
+    var autoCaption: AutoCaption?
+}
+
+/// YouTube's automatic track, which the stream doesn't carry; its lines come from the page.
+struct AutoCaption: Decodable, Equatable {
+    var language: String
+    var name: String
+}
+
+/// One line of automatic captions: `[start, end, text]`, in seconds.
+struct CaptionCue: Decodable, Equatable {
+    var start: Double
+    var end: Double
+    var text: String
+
+    init(from decoder: Decoder) throws {
+        var values = try decoder.unkeyedContainer()
+        start = try values.decode(Double.self)
+        end = try values.decode(Double.self)
+        text = try values.decode(String.self)
+    }
 }
 
 /// As YouTube's own buttons show them; empty when they show none.
@@ -123,6 +144,9 @@ final class NativePlayerModel {
     var isLandscape = false
     /// The miniplayer card: only play, pause and close.
     var isCard = false
+    /// Lines of the automatic track while it is on, and the ones showing now.
+    var cues: [CaptionCue] = []
+    var captionText = ""
     var alwaysNative = UserDefaults.standard.object(forKey: NativeStartPolicy.settingKey) as? Bool ?? true
     /// Landscape only: the picture fills the screen, cropped.
     var isZoomed = false
@@ -180,6 +204,8 @@ final class NativePlayerModel {
         counts = VideoCounts(likes: "", comments: "")
         captions = []
         caption = nil
+        cues = []
+        captionText = ""
         audioTracks = []
         audioTrack = 0
         qualities = []

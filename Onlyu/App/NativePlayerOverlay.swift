@@ -34,6 +34,7 @@ struct NativePlayerOverlay: View {
             if model.isBuffering, !shown { spinner.allowsHitTesting(false) }
             if model.skipFeedback != 0 { skipFeedback }
             if model.isFast { fastPill }
+            if !model.captionText.isEmpty { captions(shown: shown) }
 
             if shown, model.scrubTime == nil {
                 centre
@@ -71,6 +72,24 @@ struct NativePlayerOverlay: View {
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
         .animation(.easeInOut(duration: 0.15), value: model.controlsVisible)
+    }
+
+    /// Automatic captions; the stream's own are drawn by the player itself. They move up
+    /// while the controls are showing.
+    private func captions(shown: Bool) -> some View {
+        VStack {
+            Spacer(minLength: 0)
+            Text(model.captionText)
+                .font(.system(size: model.isFullscreen ? 17 : 13, weight: .medium))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 4))
+                .padding(.horizontal, 16)
+                .padding(.bottom, shown ? (model.isFullscreen ? 116 : 62) : (model.isFullscreen ? 24 : 16))
+        }
+        .padding(edges)
+        .allowsHitTesting(false)
     }
 
     private var edges: EdgeInsets {

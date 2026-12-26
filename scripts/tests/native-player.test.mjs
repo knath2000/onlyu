@@ -99,6 +99,11 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
     addEventListener() {},
     scrollTo: () => calls.push(['top']),
   };
+  window.XMLHttpRequest = class {
+    loads = [];
+    open() {}
+    addEventListener(type, fn) { this.loads.push(fn); }
+  };
   window.window = window;
   window.top = window;
   const context = {
@@ -297,6 +302,39 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
   assert.equal(shot.title, 'A title');
   page.data.video_id = 'zzzzzzzzzzz';
   assert.equal(page.api.snapshot('abcdefghijk'), null, 'the player still has the previous video');
+}
+
+// --- auto-generated captions, read from the player's own request --------------------
+{
+  const page = makePage();
+  assert.equal(page.api.autoCaptions('another-id'), null);
+  assert.equal(page.api.autoCaptions('abcdefghijk'), null, 'nothing loaded yet');
+  const load = (url, events) => {
+    const request = new page.window.XMLHttpRequest();
+    request.open('GET', url);
+    request.status = 200;
+    request.responseType = '';
+    request.responseText = JSON.stringify({ events });
+    for (const fn of request.loads) fn();
+  };
+  load('/api/timedtext?v=abcdefghijk&lang=en', [{ tStartMs: 0, dDurationMs: 1000, segs: [{ utf8: 'manual' }] }]);
+  load('/api/timedtext?v=abcdefghijk&kind=asr&tlang=fr', [{ tStartMs: 0, dDurationMs: 1000, segs: [{ utf8: 'translated' }] }]);
+  assert.equal(page.api.autoCaptions('abcdefghijk'), null, 'only the spoken, automatic track');
+  load('/api/timedtext?v=abcdefghijk&kind=asr&lang=en', [
+    { tStartMs: 1000, dDurationMs: 4000, segs: [{ utf8: 'hello' }, { utf8: ' there' }] },
+    { tStartMs: 2000, segs: [{ utf8: '\n' }] },
+    { tStartMs: 3000, dDurationMs: 2000, segs: [{ utf8: 'again' }] },
+  ]);
+  assert.deepEqual(JSON.parse(page.api.autoCaptions('abcdefghijk')), [[1, 5, 'hello there'], [3, 5, 'again']]);
+  page.responses.player = {
+    videoDetails: { videoId: 'abcdefghijk' },
+    captions: { playerCaptionsTracklistRenderer: { captionTracks: [
+      { languageCode: 'de', name: { runs: [{ text: 'German' }] } },
+      { languageCode: 'en', kind: 'asr', name: { runs: [{ text: 'English (auto-generated)' }] } },
+    ] } },
+  };
+  assert.deepEqual(JSON.parse(page.api.details('abcdefghijk')).autoCaption,
+    { language: 'en', name: 'English (auto-generated)' });
 }
 
 console.log('native-player.js harness: all checks passed');

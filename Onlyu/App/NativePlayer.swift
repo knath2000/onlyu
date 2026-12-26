@@ -91,6 +91,10 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     private var likeTask: Task<Void, Never>?
     private var captionGroup: AVMediaSelectionGroup?
     private var captionOptions: [AVMediaSelectionOption] = []
+    private var autoCaption: AutoCaption?
+    /// The stream's own tracks have been listed.
+    private var hasTracks = false
+    private var cueTask: Task<Void, Never>?
     private var audioGroup: AVMediaSelectionGroup?
     private var audioOptions: [AVMediaSelectionOption] = []
     /// Where the last seek is heading, so quick double taps add up.
@@ -480,6 +484,9 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         source = Source(videoId: videoId, title: "", channel: "")
         hasEnded = false
         seekTarget = nil
+        stopCues()
+        autoCaption = nil
+        hasTracks = false
         captionGroup = nil
         captionOptions = []
         audioGroup = nil
@@ -606,11 +613,10 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
             self.captionOptions = legible.map {
                 AVMediaSelectionGroup.mediaSelectionOptions(from: $0.options, withoutMediaCharacteristics: [.containsOnlyForcedSubtitles])
             } ?? []
-            model.captions = self.captionOptions.map(\.displayName)
             // Captions are off unless the viewer turned them on before.
             self.player?.appliesMediaSelectionCriteriaAutomatically = false
-            self.applyCaption(UserDefaults.standard.bool(forKey: NativePlayerModel.captionsOnKey)
-                              ? self.preferredCaption() : nil)
+            self.hasTracks = true
+            self.listCaptions()
 
             self.audioGroup = audible
             self.audioOptions = audible?.options ?? []
@@ -623,9 +629,18 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         }
     }
 
-    /// The remembered language, then the phone's, then the first.
+    /// The stream's tracks, then the automatic one. Both arrive in their own time.
+    private func listCaptions() {
+        guard hasTracks, let model else { return }
+        model.captions = captionOptions.map(\.displayName) + (autoCaption.map { [$0.name] } ?? [])
+        applyCaption(UserDefaults.standard.bool(forKey: NativePlayerModel.captionsOnKey)
+                     ? model.caption ?? preferredCaption() : nil)
+    }
+
+    /// The remembered language, then the phone's, then the first. The stream's own tracks are
+    /// preferred to the automatic one.
     private func preferredCaption() -> Int? {
-        guard !captionOptions.isEmpty else { return nil }
+        guard !captionOptions.isEmpty else { return autoCaption == nil ? nil : 0 }
         let wanted = [UserDefaults.standard.string(forKey: NativePlayerModel.captionsLanguageKey),
                       Locale.preferredLanguages.first].compactMap { $0 }
         for tag in wanted {
@@ -639,10 +654,48 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     }
 
     private func applyCaption(_ index: Int?) {
-        guard let group = captionGroup else { return }
         let option = index.flatMap { captionOptions.indices.contains($0) ? captionOptions[$0] : nil }
-        player?.currentItem?.select(option, in: group)
-        model?.caption = option == nil ? nil : index
+        if let group = captionGroup { player?.currentItem?.select(option, in: group) }
+        let automatic = autoCaption != nil && index == captionOptions.count
+        model?.caption = option != nil || automatic ? index : nil
+        if automatic {
+            loadCues()
+        } else {
+            stopCues()
+        }
+    }
+
+    private func stopCues() {
+        cueTask?.cancel()
+        cueTask = nil
+        model?.cues = []
+        model?.captionText = ""
+    }
+
+    private func loadCues() {
+        guard cueTask == nil, model?.cues.isEmpty == true else { return }
+        let serial = serial
+        cueTask = Task { [weak self] in
+            for _ in 0..<24 {
+                guard let self, serial == self.serial, let videoId = self.videoId,
+                      videoId.isYouTubeVideoID else { return }
+                let answer = await self.pageText("autoCaptions('\(videoId)')")
+                guard !Task.isCancelled, serial == self.serial else { return }
+                if let data = answer?.data(using: .utf8),
+                   let cues = try? JSONDecoder().decode([CaptionCue].self, from: data) {
+                    self.model?.cues = cues
+                    self.log("auto captions: \(cues.count) lines")
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { return }
+            }
+            guard let self, serial == self.serial else { return }
+            self.log("auto captions didn't load", level: "warn")
+            self.cueTask = nil
+            self.model?.caption = nil
+            self.showMessage("Auto-generated captions aren't available; try the web player")
+        }
     }
 
     /// Chapters, preview frames and the suggestion, read from the page. It may lag behind the
@@ -664,6 +717,10 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
                 if let upNext = details.upNext { model.upNext = upNext }
                 if let like = details.likeState { model.likeState = like }
                 if let counts = details.counts { model.counts = counts }
+                if let automatic = details.autoCaption, self.autoCaption == nil {
+                    self.autoCaption = automatic
+                    self.listCaptions()
+                }
                 if model.storyboard != nil, model.upNext != nil {
                     self.log("details: chapters=\(model.chapters.count) previews=1 upNext=1")
                     return
@@ -791,6 +848,13 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         let ranges = player.currentItem?.loadedTimeRanges.map(\.timeRangeValue) ?? []
         let buffered = ranges.map { $0.end.seconds }.filter(\.isFinite).max() ?? 0
         if model.buffered != buffered { model.buffered = buffered }
+        if !model.cues.isEmpty {
+            // Two lines at most, as YouTube rolls them.
+            let now = model.time
+            let text = model.cues.filter { $0.start <= now && now < $0.end }.suffix(2)
+                .map(\.text).joined(separator: "\n")
+            if model.captionText != text { model.captionText = text }
+        }
     }
 
     private func controlChanged() {
@@ -933,6 +997,9 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         detailsTask?.cancel()
         tracksTask?.cancel()
         likeTask?.cancel()
+        stopCues()
+        autoCaption = nil
+        hasTracks = false
         captionGroup = nil
         captionOptions = []
         audioGroup = nil

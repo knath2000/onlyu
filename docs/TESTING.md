@@ -802,3 +802,23 @@ countdown on screen, live videos, a refusal from YouTube, a failed next video, t
 
 **Phone result (build 68, 2026-12-25):** reported as "that worked great". Which rows were run was
 not reported and no Diagnostics log was reviewed, so 42.a–42.h are still open.
+
+## 43. Auto-generated captions (build 69)
+
+Stage 4 of the native-player plan. The captions button (or the gear's Captions row) offers the
+automatic track when a video has one.
+
+**Seen in the iOS 27.3 simulator (signed out, English):** the page loading the text while its video
+was paused; turning captions on; lines following the video; the choice carrying to the next video;
+full screen with and without controls; turning them off. Not tried: a video with its own captions
+as well, another language, seeking far, speed changes, the miniplayer, PiP.
+
+| # | Check | Pass |
+| --- | --- | --- |
+| 43.a | Turn captions on for a video with only automatic ones | Lines match the speech, also after seeking and at 2x |
+| 43.b | Open the next video | Captions come on by themselves |
+| 43.c | Turn them off; open another video | Stay off |
+| 43.d | A video with its own captions | Those are offered first; the automatic track is last |
+| 43.e | Use web player afterwards | The web player's caption setting is as it was before |
+
+The miniplayer, PiP and AirPlay show no automatic captions.

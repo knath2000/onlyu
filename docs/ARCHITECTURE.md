@@ -543,9 +543,13 @@ miniplayer card. Since build 68 it starts by itself; the button in the video's t
 - **Details:** `details(videoId)` supplies chapters, preview sheets, the suggestion and like state
   from the page's own data. Only data about the open video is returned.
 - **Controls:** quality is a ceiling (`preferredMaximumResolution`); captions and audio tracks are
-  the stream's own media selections (auto-generated captions aren't among them). Autoplay (remembered,
+  the stream's own media selections, plus YouTube's automatic captions (build 69, below). Autoplay (remembered,
   on by default) moves on 5 s after the end when the queue didn't. Next and previous use
   `remoteNext()` / `remotePrevious()`; past 3 s, previous restarts in place.
+- **Auto-generated captions:** the stream doesn't carry them. Choosing the track makes native ask
+  `autoCaptions(id)`, which turns it on in the paused web player, reads the answer to the player's
+  own `timedtext` request, and puts the player's setting back. Native draws the lines itself, so
+  they don't appear in Picture in Picture or AirPlay. The stream's own tracks come first.
 - **Back:** `restore()` tells `movie_player.seekTo` as well as the video element. Moving only the
   element was undone by YouTube as soon as play resumed (seen in the simulator).
 - **Ends native mode:** "Use web player" in settings (web resumes, and stays for that video);

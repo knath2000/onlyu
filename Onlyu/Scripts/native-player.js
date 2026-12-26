@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.0';
+  var VERSION = '0.5.0';
   var SCRIPT = 'native-player';
   var BUTTON_ATTR = 'data-onlyu-native-button';
   var LAYER_SELECTOR = '[data-onlyu-top-controls="1"]';
@@ -512,6 +512,95 @@
     return true;
   }
 
+  // ===========================================================================
+  // Auto-generated captions, which the stream doesn't carry
+  // ===========================================================================
+
+  // The page's player fetches them with what YouTube asks for, so its own answer is read.
+  // Only the latest videos' lines are kept, and the address is never logged.
+  var cues = {};
+  var cueOrder = [];
+  var captionsBefore = null;
+
+  // [start, end, text] in seconds, from the "json3" form. Rolling lines overlap.
+  function cuesOf(text) {
+    var out = [];
+    (JSON.parse(text).events || []).forEach(function (event) {
+      var line = (event.segs || []).map(function (seg) { return seg.utf8 || ''; }).join('').replace(/\s+/g, ' ').trim();
+      if (!line) { return; }
+      var start = Number(event.tStartMs || 0) / 1000;
+      out.push([start, start + Number(event.dDurationMs || 0) / 1000, line]);
+    });
+    return out;
+  }
+
+  function keepCaptions(url, request) {
+    try {
+      var id = url.match(/[?&]v=([A-Za-z0-9_-]{6,20})/);
+      if (!id || !/[?&]kind=asr(&|$)/.test(url) || /[?&]tlang=/.test(url) || request.status !== 200) { return; }
+      var type = request.responseType;
+      var list = cuesOf(type === '' || type === 'text' ? request.responseText
+        : type === 'json' ? JSON.stringify(request.response) : '');
+      if (!list.length) { return; }
+      if (!cues[id[1]]) { cueOrder.push(id[1]); }
+      cues[id[1]] = list;
+      while (cueOrder.length > 3) { delete cues[cueOrder.shift()]; }
+    } catch (e) { log('warn', 'captions unreadable (' + e.name + ')'); }
+  }
+
+  (function watchCaptionRequests() {
+    var xhr = window.XMLHttpRequest;
+    if (!xhr || !xhr.prototype || !xhr.prototype.open) { return; }
+    var open = xhr.prototype.open;
+    xhr.prototype.open = function (method, url) {
+      var address = String(url);
+      if (address.indexOf('/api/timedtext') >= 0) {
+        var request = this;
+        request.addEventListener('load', function () { keepCaptions(address, request); });
+      }
+      return open.apply(this, arguments);
+    };
+  })();
+
+  function autoTrackOf(data) {
+    var renderer = data && data.captions && data.captions.playerCaptionsTracklistRenderer;
+    var tracks = (renderer && renderer.captionTracks) || [];
+    for (var i = 0; i < tracks.length; i++) {
+      if (tracks[i].kind === 'asr') {
+        return { language: tracks[i].languageCode || '', name: textOf(tracks[i].name) || 'Auto-generated' };
+      }
+    }
+    return null;
+  }
+
+  // The lines as JSON, or null while they load; native asks again. The first call turns the
+  // track on in the paused web player, and the player's own setting is put back afterwards.
+  function autoCaptions(videoId) {
+    if (videoIdNow() !== videoId) { return null; }
+    var player = document.getElementById('movie_player');
+    var usable = player && typeof player.getOption === 'function' && typeof player.setOption === 'function';
+    if (cues[videoId]) {
+      if (usable && captionsBefore && captionsBefore.id === videoId) {
+        try { player.setOption('captions', 'track', captionsBefore.track); } catch (e) {}
+        captionsBefore = null;
+      }
+      return JSON.stringify(cues[videoId]);
+    }
+    if (!usable) { return null; }
+    try {
+      if (typeof player.loadModule === 'function') { player.loadModule('captions'); }
+      var track = (player.getOption('captions', 'tracklist', { includeAsr: true }) || []).filter(function (t) {
+        return t.kind === 'asr';
+      })[0];
+      if (!track) { return null; }
+      var current = player.getOption('captions', 'track') || {};
+      if (!captionsBefore || captionsBefore.id !== videoId) { captionsBefore = { id: videoId, track: current }; }
+      // Already on, but loaded before this script could read it: off, and on again next time.
+      player.setOption('captions', 'track', current.kind === 'asr' ? {} : track);
+    } catch (e) { log('warn', 'captions threw (' + e.name + ')'); }
+    return null;
+  }
+
   // JSON for native, or null if the page is not on this video.
   function details(videoId) {
     if (videoIdNow() !== videoId) { return null; }
@@ -528,7 +617,8 @@
         storyboard: storyboardOf(data),
         upNext: next ? upNextOf(next, videoId) : null,
         likeState: likeState(),
-        counts: counts()
+        counts: counts(),
+        autoCaption: autoTrackOf(data)
       });
     } catch (e) {
       log('warn', 'details threw (' + e + ')');
@@ -544,6 +634,7 @@
     openPanel: openPanel,
     setState: setState,
     snapshot: snapshot,
+    autoCaptions: autoCaptions,
     handover: handover,
     restore: restore,
     ensureButton: ensureButton,

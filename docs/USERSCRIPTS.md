@@ -1127,3 +1127,10 @@ v0.4.0, for starting by itself: `snapshot(id)` returns the button's message plus
 main video is paused again (a video the page loads by itself must not play underneath).
 `restore()` also unmutes, since a video that started behind the loading cover looks muted to
 YouTube's player.
+
+v0.5.0, for auto-generated captions: `details().autoCaption` (`{language, name}` when the video has
+an `asr` track) and `autoCaptions(id)`, which returns `[[start, end, text]]` in seconds, or null
+while loading (call again). The script wraps `XMLHttpRequest.open` and keeps the lines from the
+player's own `/api/timedtext` answers (`kind=asr`, not translated) for the last three videos. The
+address is never logged. This depends on `movie_player`'s `loadModule('captions')` and
+`getOption`/`setOption('captions', 'track')`, which YouTube doesn't document.
