@@ -320,6 +320,27 @@ function makePage({ role = 'watch', pathname = '/', search = '', hostname = 'm.y
   assert.equal(page.messages.filter((m) => m.type === 'watchShell' && m.state === 'router').length, 1, 'router signal emitted once');
 }
 
+// 8b. m.youtube.com fires `state-navigateend` on window, not the yt-* events. On the prewarmed
+//     home page it proves the router is up; on a watch page it changes nothing.
+{
+  const shells = (page, state) => page.messages.filter((m) => m.type === 'watchShell' && m.state === state);
+  const home = makePage({ role: 'watch', pathname: '/', search: '' });
+  home.fireWindow('state-navigateend');
+  assert.equal(shells(home, 'ready').length, 1, 'state-navigateend reports ready');
+  assert.equal(shells(home, 'router').length, 1, 'state-navigateend reports router');
+  assert.equal(shells(home, 'router')[0].reason, 'state-navigateend');
+  assert.equal(shells(home, 'router')[0].href, 'https://m.youtube.com/');
+  home.fireWindow('state-navigateend');
+  home.doc.fire('yt-navigate-finish');
+  assert.equal(shells(home, 'ready').length, 1, 'ready not repeated');
+  assert.equal(shells(home, 'router').length, 1, 'router not repeated');
+
+  const watch = makePage({ role: 'watch', pathname: '/watch', search: '?v=DIRECTVID12' });
+  watch.fireWindow('state-navigateend');
+  assert.equal(shells(watch, 'router').length, 0, 'a watch page sends no router signal for it');
+  assert.equal(watch.win.__onlyuWatch.state().routerReady, false);
+}
+
 // 9. SPA navigation that updates the URL without firing yt-navigate-finish / yt-page-data-updated
 //    still emits route, ui, playing, and frame promptly (does not stall until the 6s native cap).
 {

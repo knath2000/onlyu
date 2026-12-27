@@ -1013,7 +1013,7 @@ its own on m.youtube.com). Version `0.1.2`.
 
 ## 8c. `watch-lifecycle.js` — injected at document end, top YouTube frame only
 
-Retained watch-document lifecycle (v0.3.0). Passive on browse/off-host/sub-frames (marker only).
+Retained watch-document lifecycle (v0.3.1). Passive on browse/off-host/sub-frames (marker only).
 On the watch role it:
 
 - Reports `{ type: "watchShell", state: "ready", reason, href }` when YouTube's router is usable
@@ -1023,6 +1023,10 @@ On the watch role it:
   signal already fired earlier. Native prewarm readiness requires this `router` signal; direct
   watch hard-loads keep the `ready` attach/fallback behaviour. `state()` exposes both `spaReady`
   and `routerReady`.
+  m.youtube.com fires `state-navigateend` on `window`; neither `yt-*` event was seen there on
+  2026-12-26. It sends both signals, but only on a page that isn't `/watch` (the prewarmed home
+  page). A directly loaded video keeps its settle timer and half-built-page check, and routes are
+  still found by polling, because a late event can belong to the previous page.
   Reports route changes as `{ type: "watchRoute", videoId, href }`.
 - Exposes `window.__onlyuWatch.navigate(id, token)` — same-document navigation via a synthetic
   `/watch?v=` anchor; replaying the current id seeks to 0 and calls `playVideo()`. If the URL has

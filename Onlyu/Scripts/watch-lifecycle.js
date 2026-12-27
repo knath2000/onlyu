@@ -13,7 +13,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3.0';
+  var VERSION = '0.3.1';
   var SCRIPT = 'watch-lifecycle';
   var VIDEO_ID_RE = /^[A-Za-z0-9_-]{6,20}$/;
   var HARD_FALLBACK_MS = 2600;
@@ -521,6 +521,15 @@
     if (pending) { onRouteReadyForPending(pending, reason || 'page-data'); }
   }
 
+  // The router event m.youtube.com fires (no yt-* ones were seen, 2026-12-26). It only vouches for the
+  // prewarmed home page: a directly loaded video keeps its settle timer and boot check, and
+  // routes are left to polling, since a late event can belong to the previous page.
+  function handleStateNavigateEnd() {
+    if (isWatchRoute()) { return; }
+    markSpaReady('state-navigateend');
+    markRouterReady('state-navigateend');
+  }
+
   function handleMediaEvent(event) {
     var target = event && event.target;
     if (!isMainVideo(target)) { return; }
@@ -563,6 +572,7 @@
   registerOn(window, 'yt-navigate-finish', function () { handleRouteFinish('window'); }, true);
   registerOn(document, 'yt-page-data-updated', function () { handlePageDataUpdated('page-data'); }, true);
   registerOn(window, 'yt-page-data-updated', function () { handlePageDataUpdated('page-data'); }, true);
+  registerOn(window, 'state-navigateend', handleStateNavigateEnd, true);
   registerOn(document, 'play', handleMediaEvent, true);
   registerOn(document, 'playing', handleMediaEvent, true);
   registerOn(document, 'loadeddata', handleMediaEvent, true);

@@ -1183,3 +1183,29 @@ reopening inside the retained page worked. The prewarm timed out after 10 s, in 
 opening a video from a finished prewarm was not seen. The user then said the changes look good; no phone result is recorded.
 
 Mac: `scripts/tests/browser/run.sh`, also part of `scripts/test-scripts.sh`.
+
+## 57. Prewarm reaches ready (build 84, `watch-lifecycle.js` 0.3.1, 2026-12-26)
+
+The hidden page now counts YouTube's `state-navigateend` as proof that its router works. Before, every prewarm timed out.
+
+| # | Steps on the phone | Go |
+|---|---|---|
+| 57.a | Launch, wait 5 s, open Diagnostics | `Watch prewarm: ready`, `prewarm ready in Nms` |
+| 57.b | Then open the first video | `prewarm=ready`, `route via retained watch page`, no `document load`; it plays with sound |
+| 57.c | Launch and tap a video at once | It opens normally |
+
+**Seen in the iOS 27.3 simulator (signed in):** every launch left to finish was ready in 1.7 to 2.9 s. First videos opened
+inside the prewarmed page and played, as did a second one after closing the first. A tap while it was loading logged
+`prewarm cancelled (user-open)` and loaded the video normally.
+
+Time from tap to `ready`, a different video each time:
+
+| Opened | ms |
+|---|---|
+| Prewarmed | 250, 305, 379, 501, 693, 1968, 7691 |
+| Prewarm off | 1535, 2330, 3833, 9259 |
+
+The few long waits happen both ways and are not explained. Native playback from a prewarmed page was seen once (the 7691 ms
+one); YouTube's bot check then sent the later videos to the web player, which took over as intended. Sound was not checked.
+
+The user said the result looks great and asked for it on the phone; the rows above stay open until there is a phone result.
