@@ -631,7 +631,7 @@ final class NativeAudioHandoff: RemotePlaybackHandling {
             let time = (duration.isFinite && duration > 0) ? duration : lastWebTime
             // The web player plays the last moment, so its own `ended` drives the queue or
             // YouTube autoplay.
-            let payload = "{\"videoId\":\(jsString(videoId ?? "")),\"time\":\(time),\"playing\":true,\"finish\":true,\"rate\":\(lastWebRate)}"
+            let payload = "{\"videoId\":\(JSLiteral.string(videoId ?? "")),\"time\":\(time),\"playing\":true,\"finish\":true,\"rate\":\(lastWebRate)}"
             evaluate("(function(){try{var a=window.__onlyuNativeAudio;" +
                 "if(a&&a.handoffReturn)a.handoffReturn(\(payload));}catch(e){}})()")
         } else {
@@ -950,7 +950,7 @@ final class NativeAudioHandoff: RemotePlaybackHandling {
     private func evaluateHandoffReturn(time: Double, playing: Bool, rate: Double) {
         let safeTime = time.isFinite ? max(0, time) : 0
         let safeRate = rate.isFinite && rate > 0 ? rate : 1
-        let payload = "{\"videoId\":\(jsString(videoId ?? "")),\"time\":\(safeTime),\"playing\":\(playing ? "true" : "false"),\"rate\":\(safeRate)}"
+        let payload = "{\"videoId\":\(JSLiteral.string(videoId ?? "")),\"time\":\(safeTime),\"playing\":\(playing ? "true" : "false"),\"rate\":\(safeRate)}"
         evaluate("(function(){try{var a=window.__onlyuNativeAudio;" +
             "if(a&&a.handoffReturn)a.handoffReturn(\(payload));}catch(e){}})()")
     }
@@ -1125,21 +1125,21 @@ final class NativeAudioHandoff: RemotePlaybackHandling {
     // MARK: JS evaluation / logging
 
     private func setPagePrepared(_ flag: Bool, reason: String? = nil, videoId: String? = nil) {
-        let reasonJS = jsString(reason ?? "")
-        let videoIdJS = jsString(videoId ?? "")
+        let reasonJS = JSLiteral.string(reason ?? "")
+        let videoIdJS = JSLiteral.string(videoId ?? "")
         evaluate("(function(){try{var a=window.__onlyuNativeAudio;" +
             "if(a&&a.setPrepared)a.setPrepared(\(flag ? "true" : "false"),\(reasonJS),\(videoIdJS));}catch(e){}})()")
     }
 
     private func acceptPageHandoff(videoId: String, prepared: Bool) {
-        let videoIdJS = jsString(videoId)
+        let videoIdJS = JSLiteral.string(videoId)
         evaluate("(function(){try{var a=window.__onlyuNativeAudio;" +
             "if(a&&a.handoffAccepted)a.handoffAccepted({videoId:\(videoIdJS),prepared:\(prepared ? "true" : "false")});}catch(e){}})()")
     }
 
     private func rejectPageHandoff(videoId: String, reason: String) {
-        let videoIdJS = jsString(videoId)
-        let reasonJS = jsString(reason)
+        let videoIdJS = JSLiteral.string(videoId)
+        let reasonJS = JSLiteral.string(reason)
         evaluate("(function(){try{var a=window.__onlyuNativeAudio;" +
             "if(a&&a.handoffRejected)a.handoffRejected({videoId:\(videoIdJS),reason:\(reasonJS)});}catch(e){}})()")
     }
@@ -1173,12 +1173,6 @@ final class NativeAudioHandoff: RemotePlaybackHandling {
 
     private func evaluate(_ script: String) {
         webViewProvider()?.evaluateJavaScript(script, completionHandler: nil)
-    }
-
-    private func jsString(_ value: String) -> String {
-        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
-              let array = String(data: data, encoding: .utf8) else { return "\"\"" }
-        return String(array.dropFirst().dropLast())
     }
 
     private func fmt(_ value: Double) -> String {

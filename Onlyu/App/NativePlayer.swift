@@ -60,13 +60,6 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         var playing = true
     }
 
-    private struct Refusal: Error {
-        let reason: String
-        var isLive = false
-        /// A bot check, 403 or 429.
-        var isBlock = false
-    }
-
     private struct Source {
         let videoId: String
         var title: String
@@ -76,6 +69,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     private let webViewProvider: () -> WKWebView?
     private let diagnostics: DiagnosticsStore
     private let nowPlaying: NowPlayingCenter
+    private let streamRequest: NativeStreamRequest
 
     /// The chevron, after native has ended.
     var onMinimise: (() -> Void)?
@@ -124,8 +118,6 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     static var alwaysNative: Bool {
         UserDefaults.standard.object(forKey: NativeStartPolicy.settingKey) as? Bool ?? true
     }
-    private var language: String?
-    private var region: String?
     private var itemObservers: [NSObjectProtocol] = []
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
     private var source: Source?
@@ -198,18 +190,6 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     /// The heights above 1080p the page has for a video.
     var highResOffers: ((String) async -> [Int])?
 
-    private let session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
-        config.urlCredentialStorage = nil
-        config.urlCache = nil
-        config.timeoutIntervalForRequest = 10
-        config.timeoutIntervalForResource = 15
-        return URLSession(configuration: config)
-    }()
-
     /// For request, stream and page together. Below the queue's 15 s skip.
     private static let startLimit: TimeInterval = 14
 
@@ -219,7 +199,9 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         self.webViewProvider = webViewProvider
         self.diagnostics = diagnostics
         self.nowPlaying = nowPlaying
+        streamRequest = NativeStreamRequest(diagnostics: diagnostics)
         super.init()
+        streamRequest.log = { [weak self] in self?.log($0, level: $1) }
         NotificationCenter.default.addObserver(
             self, selector: #selector(appDidEnterBackground),
             name: UIApplication.didEnterBackgroundNotification, object: nil
@@ -261,8 +243,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     }
 
     private func remember(_ message: NativePlayerMessage) {
-        if let hl = message.hl, !hl.isEmpty { language = hl }
-        if let gl = message.gl, !gl.isEmpty { region = gl }
+        if let hl = message.hl, !hl.isEmpty { streamRequest.language = hl }
+        if let gl = message.gl, !gl.isEmpty { streamRequest.region = gl }
     }
 
     // MARK: Starting by itself
@@ -405,15 +387,15 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         let manifest: URL
         do {
             if resume == nil {
-                if forces("start") { throw Refusal(reason: "Forced for testing.") }
-                if forces("block") { throw Refusal(reason: "Forced bot check for testing.", isBlock: true) }
+                if forces("start") { throw NativeStreamRefusal(reason: "Forced for testing.") }
+                if forces("block") { throw NativeStreamRefusal(reason: "Forced bot check for testing.", isBlock: true) }
             }
-            manifest = try await requestManifest(videoId: videoId, trigger: trigger)
+            manifest = try await streamRequest.manifest(videoId: videoId, trigger: trigger)
         } catch {
             guard serial == self.serial else { return }
             // Only the page may know that this is a live stream.
-            var live = (error as? Refusal)?.isLive == true
-            if !live, error is Refusal {
+            var live = (error as? NativeStreamRefusal)?.isLive == true
+            if !live, error is NativeStreamRefusal {
                 let shot = await pageSnapshot(videoId: videoId, serial: serial, seconds: 3, until: { _ in true })
                 guard serial == self.serial else { return }
                 live = shot?.0.live == true
@@ -435,7 +417,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
                 fail("YouTube's page didn't load this video.", detail: "no page snapshot")
                 return
             }
-            guard !shot.live else { return failRequest(Refusal(reason: ""), live: true) }
+            guard !shot.live else { return failRequest(NativeStreamRefusal(reason: ""), live: true) }
             source?.title = message.title ?? ""
             source?.channel = message.channel ?? ""
             updateRect(message)
@@ -476,7 +458,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     private func failRequest(_ error: Error, live: Bool) {
         if live {
             fail("The native player doesn't support live video.", detail: "live", cause: .live)
-        } else if let refusal = error as? Refusal {
+        } else if let refusal = error as? NativeStreamRefusal {
             fail(refusal.reason, detail: refusal.isBlock ? "blocked" : "refused",
                  cause: refusal.isBlock ? .blocked : .other)
         } else {
@@ -492,95 +474,6 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         #else
         return false
         #endif
-    }
-
-    /// The same request the phone test used: one `IOS_PRODUCER` call for an HLS manifest.
-    private func requestManifest(videoId: String, trigger: NativeRequestLog.Trigger) async throws -> URL {
-        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else {
-            throw URLError(.badURL)
-        }
-        let version = "0.147.945"
-        let userAgent = "com.google.ios.youtubeproducer/\(version) (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
-        var client: [String: Any] = [
-            "clientName": "IOS_PRODUCER",
-            "clientVersion": version,
-            "deviceMake": "Apple",
-            "deviceModel": "iPhone16,2",
-            "osName": "iPhone",
-            "osVersion": "18.3.2.22D82",
-            "userAgent": userAgent
-        ]
-        client["hl"] = language ?? "en"
-        client["gl"] = region ?? "US"
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "context": ["client": client],
-            "videoId": videoId,
-            "contentCheckOk": true,
-            "racyCheckOk": true
-        ] as [String: Any])
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue("92", forHTTPHeaderField: "X-YouTube-Client-Name")
-        request.setValue(version, forHTTPHeaderField: "X-YouTube-Client-Version")
-
-        let metrics = RequestMetrics()
-        let sentAt = Date()
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request, delegate: metrics)
-        } catch {
-            if !(error is CancellationError), (error as? URLError)?.code != .cancelled {
-                let (entry, recent) = record(metrics, sentAt: sentAt, trigger: trigger, result: .error)
-                log("response \(videoId) failed \(entry.connection) trigger=\(trigger.rawValue) " +
-                    "last10m=\(recent) result=error", level: "warn")
-            }
-            throw error
-        }
-        let http = (response as? HTTPURLResponse)?.statusCode ?? 0
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        let playability = json?["playabilityStatus"] as? [String: Any]
-        let status = playability?["status"] as? String ?? "?"
-        let reason = String((playability?["reason"] as? String ?? "-").prefix(120))
-        let isLive = (json?["videoDetails"] as? [String: Any])?["isLive"] as? Bool ?? false
-        let streaming = json?["streamingData"] as? [String: Any]
-        let manifest = (streaming?["hlsManifestUrl"] as? String).flatMap { URL(string: $0) }
-        let playable = http == 200 && status == "OK" && manifest != nil && !isLive
-        let result = NativeRequestLog.classify(http: http, status: status, reason: reason)
-        let (entry, recent) = record(metrics, sentAt: sentAt, trigger: trigger, result: result,
-                                     http: http, status: status == "?" ? nil : status)
-        log("response \(videoId) http=\(http) status=\(status) hls=\(manifest != nil ? 1 : 0) " +
-            "live=\(isLive ? 1 : 0) \(entry.connection) trigger=\(trigger.rawValue) last10m=\(recent) " +
-            "result=\(result.rawValue) reason=\(reason)", level: playable ? "info" : "warn")
-        guard playable, let manifest else {
-            let text = http != 200 ? "YouTube refused the request (\(http))."
-                : reason != "-" ? "YouTube's answer: \u{201C}\(reason)\u{201D}"
-                : "YouTube didn't offer a stream for this video."
-            throw Refusal(reason: text, isLive: isLive, isBlock: result.isBlock)
-        }
-        return manifest
-    }
-
-    /// Keeps the request in the log that survives relaunch. Also returns how many requests
-    /// were made in the 10 minutes before this one.
-    private func record(_ metrics: RequestMetrics, sentAt: Date, trigger: NativeRequestLog.Trigger,
-                        result: NativeRequestLog.Outcome, http: Int? = nil,
-                        status: String? = nil) -> (NativeRequestLog.Entry, Int) {
-        let connection = metrics.connection
-        let address = NativeRequestLog.address(connection?.localAddress)
-        let network = diagnostics.network.state
-        let entry = NativeRequestLog.Entry(
-            date: sentAt, trigger: trigger,
-            network: connection?.isCellular == true ? "cellular" : network.kind,
-            ip: address.ip, tag: address.tag, proto: connection?.networkProtocolName,
-            vpn: network.vpn, proxy: connection?.isProxyConnection == true,
-            reused: connection?.isReusedConnection == true,
-            result: result, http: http, status: status, duration: Date().timeIntervalSince(sentAt))
-        let recent = diagnostics.requestLog.count(within: 600, of: sentAt)
-        diagnostics.requestLog.add(entry)
-        return (entry, recent)
     }
 
     // MARK: Failure
@@ -850,12 +743,12 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     private func loadNext(videoId: String, serial: Int) async {
         let manifest: URL
         do {
-            if forces("next") { throw Refusal(reason: "Forced for testing.") }
-            if forces("block") { throw Refusal(reason: "Forced bot check for testing.", isBlock: true) }
-            manifest = try await requestManifest(videoId: videoId, trigger: .next)
+            if forces("next") { throw NativeStreamRefusal(reason: "Forced for testing.") }
+            if forces("block") { throw NativeStreamRefusal(reason: "Forced bot check for testing.", isBlock: true) }
+            manifest = try await streamRequest.manifest(videoId: videoId, trigger: .next)
         } catch {
             guard serial == self.serial else { return }
-            failRequest(error, live: (error as? Refusal)?.isLive == true)
+            failRequest(error, live: (error as? NativeStreamRefusal)?.isLive == true)
             return
         }
         guard serial == self.serial, let player else { return }
@@ -1850,24 +1743,6 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         let text = ns.localizedDescription
             .replacingOccurrences(of: "https?://\\S+", with: "<url>", options: .regularExpression)
         return "\(ns.domain)#\(ns.code) \"\(text)\""
-    }
-}
-
-/// The connection a request went over, which URLSession only tells its delegate.
-private final class RequestMetrics: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    private let lock = NSLock()
-    private var collected: URLSessionTaskTransactionMetrics?
-
-    var connection: URLSessionTaskTransactionMetrics? {
-        lock.lock()
-        defer { lock.unlock() }
-        return collected
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
-        lock.lock()
-        defer { lock.unlock() }
-        collected = metrics.transactionMetrics.last
     }
 }
 

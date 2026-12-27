@@ -856,18 +856,12 @@ final class NativeVideoSpike {
         return items.map(\.name).sorted().joined(separator: ",")
     }
 
-    private func jsStringLiteral(_ value: String) -> String {
-        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
-              let array = String(data: data, encoding: .utf8) else { return "\"\"" }
-        return String(array.dropFirst().dropLast())
-    }
-
     /// Ask the page's own JS context to fetch a media URL with page cookies/headers and
     /// report the result asynchronously over the bridge (`nativeVideo`/`urlProbe`).
     private func triggerPageFetchProbe(_ format: Format) {
         guard let wv = webViewProvider(), let url = URL(string: format.url) else { return }
         let script = "(function(){try{var n=window.__onlyuNativeVideo;" +
-            "if(n&&n.probeMediaURL)return n.probeMediaURL(\(jsStringLiteral(format.url)));" +
+            "if(n&&n.probeMediaURL)return n.probeMediaURL(\(JSLiteral.string(format.url)));" +
             "return 'missing';}catch(e){return 'error';}})()"
         log("page fetch probe trigger itag=\(format.itag) kind=\(format.kind) host=\(url.host ?? "-") " +
             "len=\(format.url.count) keys=[\(urlKeys(format.url))]")

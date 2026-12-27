@@ -1,344 +1,5 @@
-import Network
 import UIKit
 import WebKit
-
-/// Colors and pulse shared by the loading skeletons.
-private enum SkeletonStyle {
-    static let surfaceColor = UIColor(red: 0x0F / 255.0, green: 0x0F / 255.0, blue: 0x0F / 255.0, alpha: 1)
-    static let boneColor = UIColor(red: 0x24 / 255.0, green: 0x24 / 255.0, blue: 0x24 / 255.0, alpha: 1)
-    static let subtleBoneColor = UIColor(red: 0x1A / 255.0, green: 0x1A / 255.0, blue: 0x1A / 255.0, alpha: 1)
-    private static let pulseKey = "onlyu.skeleton.pulse"
-
-    static func startPulse(on layer: CALayer) {
-        stopPulse(on: layer)
-        let pulse = CABasicAnimation(keyPath: "opacity")
-        pulse.fromValue = 0.55
-        pulse.toValue = 1.0
-        pulse.duration = 0.95
-        pulse.autoreverses = true
-        pulse.repeatCount = .infinity
-        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        // Survives a trip to the background while loading.
-        pulse.isRemovedOnCompletion = false
-        layer.add(pulse, forKey: pulseKey)
-    }
-
-    static func stopPulse(on layer: CALayer) {
-        layer.removeAnimation(forKey: pulseKey)
-    }
-}
-
-/// Shown over the browse web view while Home loads (app launch and pull-to-refresh): a skeleton
-/// of the feed.
-final class HomeLoadingCoverView: UIView {
-    private struct Card {
-        let thumb = UIView()
-        let avatar = UIView()
-        let title1 = UIView()
-        let title2 = UIView()
-        let meta = UIView()
-        var views: [UIView] { [thumb, avatar, title1, title2, meta] }
-    }
-
-    /// Height of the status bar area the cover also fills; the skeleton starts below it.
-    var topInset: CGFloat = 0 {
-        didSet { if topInset != oldValue { setNeedsLayout() } }
-    }
-
-    private let skeletonContainer = UIView()
-    private let headerTitle = UIView()
-    private let headerIcons: [UIView] = (0..<2).map { _ in UIView() }
-    private let chips: [UIView] = (0..<5).map { _ in UIView() }
-    private let cards: [Card] = (0..<4).map { _ in Card() }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = SkeletonStyle.surfaceColor
-        clipsToBounds = true
-        isAccessibilityElement = true
-        accessibilityIdentifier = "home-loading-cover"
-        accessibilityLabel = "Loading Home"
-        accessibilityViewIsModal = true
-
-        addSubview(skeletonContainer)
-        for view in [headerTitle] + headerIcons + chips + cards.flatMap(\.views) {
-            view.backgroundColor = SkeletonStyle.boneColor
-            view.layer.cornerRadius = 4
-            skeletonContainer.addSubview(view)
-        }
-        for icon in headerIcons { icon.layer.cornerRadius = 12 }
-        for chip in chips { chip.layer.cornerRadius = 8 }
-        for card in cards {
-            card.thumb.backgroundColor = SkeletonStyle.subtleBoneColor
-            card.thumb.layer.cornerRadius = 8
-            card.avatar.layer.cornerRadius = 18
-        }
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        skeletonContainer.frame = bounds.inset(by: UIEdgeInsets(top: topInset, left: 0, bottom: 0, right: 0))
-        let w = bounds.width
-        let pad: CGFloat = 12
-
-        // Header row (48 pt, like the page's own).
-        headerTitle.frame = CGRect(x: pad, y: 14, width: 96, height: 20)
-        for (i, icon) in headerIcons.enumerated() {
-            icon.frame = CGRect(x: w - pad - 24 - CGFloat(i) * 44, y: 12, width: 24, height: 24)
-        }
-
-        // Topic chips; the last one runs off the edge.
-        var x = pad
-        for (chip, width) in zip(chips, [44, 76, 92, 68, 104] as [CGFloat]) {
-            chip.frame = CGRect(x: x, y: 56, width: width, height: 32)
-            x += width + 8
-        }
-
-        var y: CGFloat = 104
-        let thumbW = max(0, w - pad * 2)
-        let textX = pad + 36 + 12
-        let textW = max(0, w - textX - pad)
-        for card in cards {
-            card.thumb.frame = CGRect(x: pad, y: y, width: thumbW, height: thumbW * 9 / 16)
-            y = card.thumb.frame.maxY + 12
-            card.avatar.frame = CGRect(x: pad, y: y, width: 36, height: 36)
-            card.title1.frame = CGRect(x: textX, y: y + 2, width: textW * 0.88, height: 14)
-            card.title2.frame = CGRect(x: textX, y: y + 23, width: textW * 0.56, height: 14)
-            card.meta.frame = CGRect(x: textX, y: y + 45, width: textW * 0.68, height: 11)
-            y += 56 + 24
-        }
-    }
-
-    func beginLoading() {
-        if UIAccessibility.isReduceMotionEnabled {
-            SkeletonStyle.stopPulse(on: skeletonContainer.layer)
-        } else {
-            SkeletonStyle.startPulse(on: skeletonContainer.layer)
-        }
-    }
-
-    func endLoading() {
-        SkeletonStyle.stopPulse(on: skeletonContainer.layer)
-    }
-}
-
-/// Behind the status bar on the browse page: YouTube's header color while its header shows, and
-/// a blur over the feed that fades out just below once the header has scrolled away.
-private final class BrowseTopView: UIView {
-    /// How far the blur reaches below the status bar.
-    static let fade: CGFloat = 20
-
-    /// YouTube's header while its search box is open (#212121).
-    private static let searchColor = UIColor(red: 33 / 255, green: 33 / 255, blue: 33 / 255, alpha: 1)
-
-    private let solid = UIView()
-    private let blur = UIVisualEffectView()
-    private let blurMask = GradientView()
-    private let dim = GradientView()
-    private var headerVisible = true
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
-        solid.backgroundColor = SkeletonStyle.surfaceColor
-        blurMask.set([(UIColor.black, 0), (.black, 0.5), (.clear, 1)])
-        blur.mask = blurMask
-        dim.set([(SkeletonStyle.surfaceColor.withAlphaComponent(0.7), 0),
-                 (SkeletonStyle.surfaceColor.withAlphaComponent(0), 1)])
-        dim.alpha = 0
-        for view in [blur, dim, solid] { addSubview(view) }
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        for view in [blur, dim] { view.frame = bounds }
-        blurMask.frame = blur.bounds
-        solid.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - Self.fade))
-    }
-
-    /// About as long as YouTube's own header animation.
-    func setHeader(visible: Bool, mode: String) {
-        // At once, like the page's own change.
-        switch mode {
-        case "searching": solid.backgroundColor = Self.searchColor
-        case "shorts": solid.backgroundColor = .black
-        default: solid.backgroundColor = SkeletonStyle.surfaceColor
-        }
-        guard visible != headerVisible else { return }
-        headerVisible = visible
-        UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
-            self.solid.alpha = visible ? 1 : 0
-            self.dim.alpha = visible ? 0 : 1
-            // Animating the effect: a partly transparent blur view doesn't draw properly.
-            self.blur.effect = visible ? nil : UIBlurEffect(style: .systemUltraThinMaterialDark)
-        }
-    }
-
-    private final class GradientView: UIView {
-        override class var layerClass: AnyClass { CAGradientLayer.self }
-
-        func set(_ stops: [(color: UIColor, location: Double)]) {
-            guard let gradient = layer as? CAGradientLayer else { return }
-            gradient.colors = stops.map(\.color.cgColor)
-            gradient.locations = stops.map { NSNumber(value: $0.location) }
-        }
-    }
-}
-
-/// Native loading surface shown above the watch web view while a video is being opened.
-/// Displays a dark watch-page skeleton until the lifecycle probe reports its primary UI and
-/// playback are ready — so the page is revealed as a finished screen rather than in
-/// YouTube's video-first paint order.
-final class WatchLoadingCoverView: UIView {
-    private let skeletonContainer = UIView()
-    private let playerBox = UIView()
-    private let titleLine1 = UIView()
-    private let titleLine2 = UIView()
-    private let metaLine = UIView()
-    private let avatarCircle = UIView()
-    private let channelLine = UIView()
-    private let subscribePill = UIView()
-    private let actionPills: [UIView] = (0..<4).map { _ in UIView() }
-    private let commentsCard = UIView()
-    private let commentsLine1 = UIView()
-    private let commentsLine2 = UIView()
-    private let upNextThumb1 = UIView()
-    private let upNextTitle1a = UIView()
-    private let upNextTitle1b = UIView()
-    private let upNextThumb2 = UIView()
-    private let upNextTitle2a = UIView()
-    private let upNextTitle2b = UIView()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = SkeletonStyle.surfaceColor
-        clipsToBounds = true
-        isUserInteractionEnabled = true
-        accessibilityIdentifier = "watch-loading-cover"
-        accessibilityLabel = "Loading video"
-
-        skeletonContainer.backgroundColor = .clear
-        skeletonContainer.clipsToBounds = true
-        addSubview(skeletonContainer)
-
-        playerBox.backgroundColor = SkeletonStyle.subtleBoneColor
-        skeletonContainer.addSubview(playerBox)
-
-        let bones: [(UIView, CGFloat)] = [
-            (titleLine1, 4), (titleLine2, 4), (metaLine, 4),
-            (channelLine, 4), (subscribePill, 16),
-            (commentsLine1, 4), (commentsLine2, 4),
-            (upNextThumb1, 8), (upNextTitle1a, 4), (upNextTitle1b, 4),
-            (upNextThumb2, 8), (upNextTitle2a, 4), (upNextTitle2b, 4),
-        ]
-        for (view, radius) in bones {
-            view.backgroundColor = SkeletonStyle.boneColor
-            view.layer.cornerRadius = radius
-            skeletonContainer.addSubview(view)
-        }
-
-        avatarCircle.backgroundColor = SkeletonStyle.boneColor
-        avatarCircle.clipsToBounds = true
-        skeletonContainer.addSubview(avatarCircle)
-
-        for pill in actionPills {
-            pill.backgroundColor = SkeletonStyle.boneColor
-            pill.layer.cornerRadius = 16
-            skeletonContainer.addSubview(pill)
-        }
-
-        commentsCard.backgroundColor = SkeletonStyle.subtleBoneColor
-        commentsCard.layer.cornerRadius = 12
-        skeletonContainer.addSubview(commentsCard)
-        skeletonContainer.bringSubviewToFront(commentsLine1)
-        skeletonContainer.bringSubviewToFront(commentsLine2)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        skeletonContainer.frame = bounds
-        let w = bounds.width
-        let pad: CGFloat = 12
-        let contentW = max(0, w - pad * 2)
-
-        // 16:9 player placeholder pinned at top.
-        let playerH = w * 9.0 / 16.0
-        playerBox.frame = CGRect(x: 0, y: 0, width: w, height: playerH)
-
-        var y = playerH + 14
-        // Title + views/date meta lines.
-        titleLine1.frame = CGRect(x: pad, y: y, width: contentW * 0.90, height: 16)
-        y += 23
-        titleLine2.frame = CGRect(x: pad, y: y, width: contentW * 0.58, height: 16)
-        y += 25
-        metaLine.frame = CGRect(x: pad, y: y, width: contentW * 0.44, height: 12)
-        y += 26
-
-        // Channel avatar + name + subscribe pill.
-        let avatarSize: CGFloat = 34
-        avatarCircle.frame = CGRect(x: pad, y: y, width: avatarSize, height: avatarSize)
-        avatarCircle.layer.cornerRadius = avatarSize / 2
-        let subW: CGFloat = 92
-        subscribePill.frame = CGRect(x: w - pad - subW, y: y + 1, width: subW, height: 32)
-        let chanX = pad + avatarSize + 10
-        let chanW = max(0, subscribePill.frame.minX - chanX - 12)
-        channelLine.frame = CGRect(x: chanX, y: y + 10, width: min(chanW, contentW * 0.42), height: 14)
-        y += avatarSize + 16
-
-        // Action chips row.
-        let pillWidths: [CGFloat] = [96, 76, 78, 72]
-        var px = pad
-        for (pill, pw) in zip(actionPills, pillWidths) {
-            let clamped = min(pw, max(0, w - pad - px))
-            pill.frame = CGRect(x: px, y: y, width: clamped, height: 32)
-            pill.isHidden = clamped < 36
-            px += pw + 8
-        }
-        y += 32 + 16
-
-        // Comments preview card.
-        commentsCard.frame = CGRect(x: pad, y: y, width: contentW, height: 68)
-        commentsLine1.frame = CGRect(x: pad + 12, y: y + 16, width: contentW * 0.32, height: 12)
-        commentsLine2.frame = CGRect(x: pad + 12, y: y + 38, width: contentW * 0.72, height: 12)
-        y += 68 + 18
-
-        // Up-next video list placeholders.
-        let thumbW = contentW
-        let thumbH = thumbW * 9.0 / 16.0
-        upNextThumb1.frame = CGRect(x: pad, y: y, width: thumbW, height: thumbH)
-        y += thumbH + 10
-        upNextTitle1a.frame = CGRect(x: pad, y: y, width: contentW * 0.80, height: 14)
-        y += 20
-        upNextTitle1b.frame = CGRect(x: pad, y: y, width: contentW * 0.48, height: 12)
-        y += 26
-
-        upNextThumb2.frame = CGRect(x: pad, y: y, width: thumbW, height: thumbH)
-        y += thumbH + 10
-        upNextTitle2a.frame = CGRect(x: pad, y: y, width: contentW * 0.74, height: 14)
-        y += 20
-        upNextTitle2b.frame = CGRect(x: pad, y: y, width: contentW * 0.42, height: 12)
-    }
-
-    func configure(title: String?, thumbnailURL: URL?) {
-        // Intentionally ignore tapped thumbnail/title metadata: the watch-page skeleton
-        // avoids zoomed-in portrait crops and scraped duration badges during load.
-        setNeedsLayout()
-    }
-
-    func beginLoading() {
-        SkeletonStyle.startPulse(on: skeletonContainer.layer)
-    }
-
-    func endLoading() {
-        SkeletonStyle.stopPulse(on: skeletonContainer.layer)
-    }
-}
 
 /// Root view hosting the browse web view (always on home) and, above it, the watch web view
 /// (full-screen or resized to the miniplayer card). Layout is driven by `BrowserController`.
@@ -381,25 +42,13 @@ final class BrowserController: NSObject {
             guard watchPresentation != oldValue else { return }
             let usesCard = watchPresentation == .miniplayer || oldValue == .miniplayer
             updateTopStrip(duration: usesCard && watchPresentation != .hidden ? 0.24 : 0)
-            if watchPresentation != .miniplayer { endCardDrag() }
-            cardPan?.isEnabled = watchPresentation == .miniplayer
+            card.isActive = watchPresentation == .miniplayer
             updatePageIdle()
         }
     }
 
-    /// The corner the miniplayer card rests in, kept across app restarts.
-    enum MiniplayerCorner: String { case topLeft, topRight, bottomLeft, bottomRight }
-    private static let miniplayerCornerKey = "onlyu.miniplayerCorner"
-    private(set) var miniplayerCorner = UserDefaults.standard.string(forKey: BrowserController.miniplayerCornerKey)
-        .flatMap(MiniplayerCorner.init(rawValue:)) ?? .bottomRight {
-        didSet { UserDefaults.standard.set(miniplayerCorner.rawValue, forKey: Self.miniplayerCornerKey) }
-    }
-    /// Drags the card between corners; enabled only in `.miniplayer`.
-    private var cardPan: UIPanGestureRecognizer?
-    private var isDraggingCard = false
-    private var cardDragStartFrame = CGRect.zero
-    private var cardDragRootSize = CGSize.zero
-    private var currentWatchVideoId: String?
+    private let card: MiniplayerCard
+    private(set) var currentWatchVideoId: String?
     /// Bumped to drop an earlier "shrink for this tab" wait.
     private var cardRequestSerial = 0
     private var ruleList: WKContentRuleList?
@@ -444,103 +93,33 @@ final class BrowserController: NSObject {
         }
     }
 
-    /// The watch web view is retained after dismiss (hidden behind browse) and its document is
-    /// kept warm. `watchDocumentReady`/`watchSpaReady` mean lifecycle JS confirmed the router is
-    /// usable for a same-document navigation; otherwise native falls back to a hard load.
-    private var watchDocumentReady = false
-    private var watchSpaReady = false
+    /// The document in the retained watch web view. It is kept warm after dismiss, hidden behind
+    /// browse.
+    private enum WatchPage: Equatable {
+        /// None, or one whose router hasn't reported yet. The next video needs a hard load.
+        case notReady
+        /// A document was requested and hasn't committed. The old document's delayed `watchShell`
+        /// message must not be mistaken for the new one's, so shell events are ignored until then.
+        /// `byPage`: YouTube's router fell back to `location.href`, which native can't capture
+        /// as a WKNavigation.
+        case loading(byPage: Bool)
+        /// Lifecycle JS confirmed that the router can open a video in this document.
+        case ready
+
+        var isLoading: Bool { if case .loading = self { return true } else { return false } }
+    }
+    private var watchPage: WatchPage = .notReady
     private var pendingWatch: PendingWatchRequest?
     private var watchRequestSerial = 0
     private var watchCover: WatchLoadingCoverView?
 
-    /// Tracks a hard navigation from native. The old document's delayed `watchShell` message
-    /// must not be mistaken for the newly loading document's readiness, so shell events are
-    /// ignored from load() until the new document commits.
-    private var watchHardLoadPendingCommit = false
-    /// Set when the page-level SPA router falls back to a `location.href` hard navigation
-    /// (which native cannot capture as a WKNavigation).
-    private var watchFallbackNavigationPending = false
-    /// Navigation handles returned by `WKWebView.load` for the prewarm shell and the current
-    /// hard-loaded target, kept separate so a late cancelled prewarm commit/failure can never
-    /// reset or reveal a target watch request.
-    private var prewarmNavigation: WKNavigation?
+    /// The current hard-loaded target. `prewarm` keeps its own, so a late cancelled prewarm
+    /// commit/failure can never reset or reveal a target watch request.
     private var targetNavigation: WKNavigation?
 
-    /// Pull-to-refresh on Home: attached to the browse scroll view only while Home is showing.
-    private let homeRefreshControl = UIRefreshControl()
-    private var homeURLObservation: NSKeyValueObservation?
-    /// A load of Home behind the loading cover: app launch or a pull.
-    private final class HomeLoad {
-        let name: String
-        var navigation: WKNavigation?
-        init(name: String) { self.name = name }
-    }
-    /// Set until the feed shows, the load fails or it times out.
-    private var homeLoad: HomeLoad?
-    private lazy var homeCover = HomeLoadingCoverView()
-    private static let homeLoadTimeout: TimeInterval = 10.0
-    /// How long a finished page may take to show videos (Home can be empty when signed out).
-    private static let homeFeedGrace: TimeInterval = 3.0
-    private static let homeFeedPollInterval: TimeInterval = 0.15
-    /// True once a video link takes up space on the page.
-    private static let homeFeedReadyJS = "(function(){try{var l=document.querySelectorAll('a[href*=\"/watch?\"]');" +
-        "for(var i=0;i<l.length;i++){if(l[i].getBoundingClientRect().height>0)return true}}catch(e){}return false})()"
-
-    /// First-open prewarm state machine. Automatic attempt once per launch, on Wi-Fi and
-    /// cellular alike, unless Low Data Mode (default) or `ONLYU_WATCH_PREWARM=0` disables it.
-    private enum PrewarmState: Equatable {
-        case idle
-        case scheduled
-        case loading
-        case ready
-        case released
-        case failed
-        case cancelled(String)
-        case disabled
-        case skipped(String)
-
-        var diagnosticsText: String {
-            switch self {
-            case .idle: return "idle"
-            case .scheduled: return "scheduled"
-            case .loading: return "loading"
-            case .ready: return "ready"
-            case .released: return "released"
-            case .failed: return "failed"
-            case .disabled: return "disabled"
-            case let .cancelled(reason): return "cancelled (\(reason))"
-            case let .skipped(reason): return "skipped (\(reason))"
-            }
-        }
-    }
-
-    private var prewarmState: PrewarmState = .idle {
-        didSet { diagnostics.setWatchPrewarmStatus(prewarmState.diagnosticsText) }
-    }
-    /// True once a user open has taken over the prewarmed view/document, so a later memory
-    /// warning is reported as releasing the retained watch view rather than the prewarm shell.
-    private var prewarmViewConsumed = false
-    private var prewarmStartedAt: Date?
-    private var prewarmDelayToken: UUID?
-    private var prewarmTimeoutToken: UUID?
-    private var prewarmMonitorID: UUID?
-    private var prewarmPathMonitor: NWPathMonitor?
-    private var prewarmNetworkKind = "wifi"
-    private var prewarmNetworkSatisfied = false
-    private var prewarmNetworkConstrained = false
-    private var prewarmPolicyReceived = false
-
-    private static let prewarmDelay: TimeInterval = 1.7
-    private static let prewarmTimeout: TimeInterval = 10.0
-
-    /// `ONLYU_WATCH_PREWARM=0` always disables prewarm; `=1` forces it whenever the network is
-    /// satisfied, even in Low Data Mode. Unset uses the automatic policy.
-    private var prewarmOverride: Bool? {
-        guard let raw = ProcessInfo.processInfo.environment["ONLYU_WATCH_PREWARM"] else { return nil }
-        if raw == "0" { return false }
-        if raw == "1" { return true }
-        return nil
-    }
+    private let prewarm: WatchPrewarm
+    private let homeLoader: HomeLoader
+    private var browseURLObservation: NSKeyValueObservation?
 
     /// Set by `BrowserModel`: presents the hidden diagnostics sheet.
     var onHiddenDiagnosticsGesture: (() -> Void)?
@@ -567,12 +146,10 @@ final class BrowserController: NSObject {
     /// Set by `BrowserModel`: what `onQueueNext` would play, for full screen's thumbnail.
     var onQueuePeek: (() -> String?)?
     var onQueuePrevious: ((Double) -> Bool)?
-    private var nativeVideoSpike: NativeVideoSpike!
     private var nativePlayer: NativePlayer!
     private var highResPlayback: NativeHighResPlayback!
-    #if ONLYU_NATIVE_VIDEO_SPIKE
-    private var highResTest: NativeHighResTest!
-    #endif
+    /// The playback tests in Diagnostics.
+    private(set) var videoSpike: NativeVideoSpikeHost!
     /// Set by `BrowserModel`: whether a video ending now moves the queue on.
     var onQueueWillAdvance: ((String) -> Bool)?
 
@@ -581,7 +158,12 @@ final class BrowserController: NSObject {
         let configuration = WebViewConfigurationBuilder.makeConfiguration(scriptLoader: scriptLoader, role: "browse")
         let webView = WKWebView(frame: .zero, configuration: configuration)
         self.webView = webView
+        card = MiniplayerCard(rootView: rootView, diagnostics: diagnostics)
+        prewarm = WatchPrewarm(diagnostics: diagnostics)
+        homeLoader = HomeLoader(webView: webView, diagnostics: diagnostics)
         super.init()
+        prewarm.loadShell = { [weak self] in self?.loadPrewarmShell() }
+        prewarm.discardShell = { [weak self] in self?.discardPrewarmShell() }
 
         // Background playback targets whichever web view currently owns the player.
         // Only the watch page hands audio to native, so its messages always go to that view:
@@ -630,25 +212,20 @@ final class BrowserController: NSObject {
         nativePlayer.queuedNext = { [weak self] in self?.onQueuePeek?() }
         nativePlayer.onRestoreFromPiP = { [weak self] in self?.expandWatch(source: "pip-restore") }
         backgroundKeeper.isNativeVideoActive = { [weak self] in self?.nativePlayer.ownsPlayback == true }
-        nativeVideoSpike = NativeVideoSpike(
-            webViewProvider: { [weak self] in self?.watchWebView },
-            diagnostics: diagnostics
-        )
-        nativeVideoSpike.onOverlayChange = { [weak self] active in
-            self?.nativeVideoOverlayChanged(active)
-        }
         NativeHighResPlayback.registerDecoder()
         highResPlayback = NativeHighResPlayback(webViewProvider: { [weak self] in self?.watchWebView },
                                                 player: nativePlayer, diagnostics: diagnostics)
-        #if ONLYU_NATIVE_VIDEO_SPIKE
-        highResTest = NativeHighResTest(diagnostics: diagnostics)
-        runHighResTestAtLaunch()
-        #endif
+        videoSpike = NativeVideoSpikeHost(browser: self, diagnostics: diagnostics)
 
         let controller = configuration.userContentController
         controller.add(WeakScriptMessageHandler(self), name: WebViewConfigurationBuilder.bridgeName)
         configure(webView, role: "browse")
-        installHomeRefresh()
+        // The area a pull uncovers matches the page, not a black band.
+        webView.scrollView.backgroundColor = SkeletonStyle.surfaceColor
+        // KVO on `url` also follows YouTube's in-page navigation.
+        browseURLObservation = webView.observe(\.url, options: [.initial, .new]) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.layoutBrowseWebView() }
+        }
 
         rootView.backgroundColor = .black
         webView.frame = rootView.bounds
@@ -676,7 +253,7 @@ final class BrowserController: NSObject {
             name: UIApplication.didEnterBackgroundNotification,
             object: nil
         )
-        beginHomeLoad(HomeLoad(name: "launch"), animated: false)
+        homeLoader.beginLaunch()
         loadStartPage()
     }
 
@@ -700,28 +277,21 @@ final class BrowserController: NSObject {
     }
 
     @objc private func handleMemoryWarning() {
-        if prewarmState == .scheduled {
-            cancelPrewarm(reason: "memory-warning")
-            return
-        }
+        if prewarm.cancelIfScheduled("memory-warning") { return }
         guard watchPresentation == .hidden, watchWebView != nil else { return }
         releaseRetainedWatchView(reason: "memory-warning")
     }
 
     @objc private func handleAppDidEnterBackground() {
-        if prewarmState == .scheduled {
-            cancelPrewarm(reason: "background")
-        }
+        prewarm.cancelIfScheduled("background")
     }
 
     /// Frees the hidden watch document under memory pressure. The next open cold-loads again.
     /// Also handles a prewarm-only hidden shell (no video open yet).
     private func releaseRetainedWatchView(reason: String) {
         guard let wv = watchWebView, watchPresentation == .hidden else { return }
-        let prewarmOnly = !prewarmViewConsumed && currentWatchVideoId == nil &&
-            (prewarmState == .loading || prewarmState == .ready)
-        cancelPendingWatch()
-        stopPrewarmTimersAndMonitor()
+        let held = prewarm.release() && currentWatchVideoId == nil ? "prewarm shell" : "retained watch view"
+        pendingWatch = nil
         watchCover?.endLoading()
         watchCover?.removeFromSuperview()
         wv.evaluateJavaScript("(function(){try{if(window.__onlyuWatch&&window.__onlyuWatch.suspend)window.__onlyuWatch.suspend();}catch(e){}})()", completionHandler: nil)
@@ -729,21 +299,9 @@ final class BrowserController: NSObject {
         wv.removeFromSuperview()
         watchWebView = nil
         currentWatchVideoId = nil
-        watchDocumentReady = false
-        watchSpaReady = false
-        watchHardLoadPendingCommit = false
-        watchFallbackNavigationPending = false
-        prewarmNavigation = nil
+        watchPage = .notReady
         targetNavigation = nil
-        if prewarmOnly {
-            prewarmState = .released
-            diagnostics.appendLog(script: "watch", level: "info", message: "released prewarm shell (\(reason))")
-        } else {
-            if prewarmState == .ready || prewarmState == .loading {
-                prewarmState = .released
-            }
-            diagnostics.appendLog(script: "watch", level: "info", message: "released retained watch view (\(reason))")
-        }
+        diagnostics.appendLog(script: "watch", level: "info", message: "released \(held) (\(reason))")
     }
 
     private func configure(_ wv: WKWebView, role: String) {
@@ -760,107 +318,6 @@ final class BrowserController: NSObject {
         #endif
     }
 
-    // MARK: - Home pull-to-refresh
-
-    private func installHomeRefresh() {
-        // Only the gesture is used; `homeCover` shows the progress.
-        homeRefreshControl.tintColor = .clear
-        // The area a pull uncovers matches the page, not a black band.
-        webView.scrollView.backgroundColor = SkeletonStyle.surfaceColor
-        homeRefreshControl.addTarget(self, action: #selector(handleHomeRefresh), for: .valueChanged)
-        // KVO on `url` also follows YouTube's in-page navigation.
-        homeURLObservation = webView.observe(\.url, options: [.initial, .new]) { [weak self] _, _ in
-            self?.updateHomeRefreshAvailability()
-            self?.layoutBrowseWebView()
-        }
-    }
-
-    /// Home only. A `#fragment` means a menu is open (`#bottom-sheet`), where a pull must not reload.
-    private func updateHomeRefreshAvailability() {
-        let url = webView.url
-        let onHome = url?.host == "m.youtube.com" && (url?.path == "/" || url?.path == "")
-            && url?.fragment == nil
-        // There is no URL yet at launch.
-        if url != nil, !onHome { endHomeLoad(reason: "left home") }
-        let control = onHome ? homeRefreshControl : nil
-        guard webView.scrollView.refreshControl !== control else { return }
-        webView.scrollView.refreshControl = control
-    }
-
-    @objc private func handleHomeRefresh() {
-        let load = HomeLoad(name: "refresh")
-        beginHomeLoad(load, animated: true)
-        homeRefreshControl.endRefreshing()
-        trackHomeLoad(load, navigation: webView.reload())
-    }
-
-    /// Shows the loading cover. It sits inside the browse web view, so a video stays above it.
-    private func beginHomeLoad(_ load: HomeLoad, animated: Bool) {
-        homeLoad = load
-        diagnostics.appendLog(script: "web", level: "info", message: "home \(load.name) started")
-        homeCover.layer.removeAllAnimations()
-        if homeCover.superview == nil {
-            homeCover.alpha = 0
-            homeCover.frame = webView.bounds
-            homeCover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            webView.addSubview(homeCover)
-        }
-        homeCover.beginLoading()
-        UIView.animate(withDuration: animated ? 0.15 : 0) { self.homeCover.alpha = 1 }
-    }
-
-    private func trackHomeLoad(_ load: HomeLoad, navigation: WKNavigation?) {
-        guard homeLoad === load else { return }
-        guard let navigation else {
-            endHomeLoad(reason: "no navigation")
-            return
-        }
-        load.navigation = navigation
-        endHomeLoad(load, after: Self.homeLoadTimeout, reason: "timeout")
-    }
-
-    private func endHomeLoad(_ load: HomeLoad, after delay: TimeInterval, reason: String) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, self.homeLoad === load else { return }
-            self.endHomeLoad(reason: reason)
-        }
-    }
-
-    /// Waits for videos to show: the page can finish loading before YouTube draws the feed.
-    private func pollHomeFeed(_ load: HomeLoad) {
-        guard homeLoad === load else { return }
-        webView.evaluateJavaScript(Self.homeFeedReadyJS) { [weak self] result, _ in
-            guard let self, self.homeLoad === load else { return }
-            if (result as? Bool) == true {
-                self.endHomeLoad(reason: "feed ready")
-                return
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.homeFeedPollInterval) { [weak self] in
-                self?.pollHomeFeed(load)
-            }
-        }
-    }
-
-    private func endHomeLoad(reason: String) {
-        guard let load = homeLoad else { return }
-        homeLoad = nil
-        diagnostics.appendLog(script: "web", level: "info", message: "home \(load.name) ended (\(reason))")
-        UIView.animate(withDuration: 0.2, delay: 0, options: .beginFromCurrentState) {
-            self.homeCover.alpha = 0
-        } completion: { [weak self] _ in
-            // A new load may have started during the fade.
-            guard let self, self.homeLoad == nil else { return }
-            self.homeCover.endLoading()
-            self.homeCover.removeFromSuperview()
-        }
-    }
-
-    /// The tracked load `navigation` belongs to, if any.
-    private func homeLoad(for navigation: WKNavigation?) -> HomeLoad? {
-        guard let load = homeLoad, let pending = load.navigation, navigation === pending else { return nil }
-        return load
-    }
-
     /// Compiles/loads the ad-blocking rule list first, then loads YouTube's mobile web client.
     private func loadStartPage() {
         ContentRuleStore.load { [weak self] ruleList, ruleCount in
@@ -873,20 +330,12 @@ final class BrowserController: NSObject {
                 } else {
                     self.diagnostics.setContentRules(.failed)
                 }
-                let navigation = self.webView.load(URLRequest(url: Self.startURL))
-                if let load = self.homeLoad { self.trackHomeLoad(load, navigation: navigation) }
+                self.homeLoader.launched(self.webView.load(URLRequest(url: Self.startURL)))
             }
         }
     }
 
     // MARK: Watch web view lifecycle
-
-    static func videoId(from url: URL) -> String? {
-        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let value = components.queryItems?.first(where: { $0.name == "v" })?.value,
-              isValidVideoId(value) else { return nil }
-        return value
-    }
 
     private func ensureWatchWebView() -> WKWebView {
         if let existing = watchWebView { return existing }
@@ -918,83 +367,7 @@ final class BrowserController: NSObject {
         edge.delegate = self
         wv.addGestureRecognizer(edge)
 
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleCardPan(_:)))
-        pan.maximumNumberOfTouches = 1
-        pan.cancelsTouchesInView = true
-        pan.delegate = self
-        pan.isEnabled = watchPresentation == .miniplayer
-        wv.addGestureRecognizer(pan)
-        // The page must not scroll under a card drag.
-        wv.scrollView.panGestureRecognizer.require(toFail: pan)
-        cardPan = pan
-    }
-
-    @objc private func handleCardPan(_ recognizer: UIPanGestureRecognizer) {
-        guard let wv = watchWebView, watchPresentation == .miniplayer else { return }
-        switch recognizer.state {
-        case .began:
-            // Grabbed mid-animation: start from what is on screen.
-            let frame = wv.layer.presentation()?.frame ?? wv.frame
-            wv.layer.removeAllAnimations()
-            wv.frame = frame
-            wv.layer.cornerRadius = Self.miniplayerCornerRadius
-            cardDragStartFrame = frame
-            cardDragRootSize = rootView.bounds.size
-            isDraggingCard = true
-            setPageDragging(true)
-        case .changed:
-            guard isDraggingCard else { return }
-            let translation = recognizer.translation(in: rootView)
-            let bounds = rootView.bounds
-            var frame = cardDragStartFrame.offsetBy(dx: translation.x, dy: translation.y)
-            frame.origin.x = min(max(frame.origin.x, bounds.minX), bounds.maxX - frame.width)
-            frame.origin.y = min(max(frame.origin.y, bounds.minY), bounds.maxY - frame.height)
-            wv.frame = frame
-        case .ended:
-            guard isDraggingCard else { return }
-            // Where a flick would carry the centre, as with scroll deceleration.
-            let velocity = recognizer.velocity(in: rootView)
-            let carry: CGFloat = 0.099
-            let x = wv.frame.midX + velocity.x * carry
-            let y = wv.frame.midY + velocity.y * carry
-            if y < rootView.bounds.midY {
-                miniplayerCorner = x < rootView.bounds.midX ? .topLeft : .topRight
-            } else {
-                miniplayerCorner = x < rootView.bounds.midX ? .bottomLeft : .bottomRight
-            }
-            endCardDrag()
-            springCardToCorner(wv)
-            diagnostics.appendLog(script: "watch", level: "info", message: "miniplayer moved to \(miniplayerCorner.rawValue)")
-        case .cancelled, .failed:
-            guard isDraggingCard else { return }
-            endCardDrag()
-            springCardToCorner(wv)
-        default:
-            break
-        }
-    }
-
-    private func endCardDrag() {
-        guard isDraggingCard else { return }
-        isDraggingCard = false
-        setPageDragging(false)
-    }
-
-    /// The card moves with the finger, so the page needs telling that this is not a tap.
-    private func setPageDragging(_ dragging: Bool) {
-        watchWebView?.evaluateJavaScript("(function(){try{var m=window.__onlyuMini;if(m&&m.setDragging)m.setDragging(\(dragging));}catch(e){}})()", completionHandler: nil)
-    }
-
-    private func springCardToCorner(_ wv: WKWebView) {
-        let target = miniplayerCardFrame()
-        UIView.animate(
-            withDuration: 0.35,
-            delay: 0,
-            usingSpringWithDamping: 0.82,
-            initialSpringVelocity: 0,
-            options: [.allowUserInteraction, .beginFromCurrentState],
-            animations: { wv.frame = target }
-        )
+        card.attach(to: wv, delegate: self)
     }
 
     @objc private func handleWatchEdgePan(_ recognizer: UIScreenEdgePanGestureRecognizer) {
@@ -1018,7 +391,7 @@ final class BrowserController: NSObject {
                    source: String = "browse",
                    keepsView: Bool = false) {
         guard Self.isValidVideoId(videoId) else { return }
-        nativeVideoSpike?.stop(restoreWeb: false, log: "open-watch")
+        videoSpike.watchChanged("open-watch")
         if source != Self.queueSource, currentWatchVideoId == videoId, watchPresentation == .miniplayer,
            pendingWatch == nil {
             expandWatch(source: "reopen-\(source)")
@@ -1044,8 +417,8 @@ final class BrowserController: NSObject {
         if source != Self.queueSource {
             onUserOpen?(QueueVideo(videoId: videoId, title: title, thumbnailURL: thumbnailURL.flatMap { URL(string: $0) }))
         }
-        let prewarmAtOpen = prewarmState.diagnosticsText
-        handlePrewarmUserOpen()
+        let prewarmAtOpen = prewarm.statusText
+        prewarm.userOpened()
         if !keepsView { cardRequestSerial += 1 }
         // The queue and the lock screen change video without leaving the current view. The page
         // is only prepared to play it if native won't.
@@ -1075,8 +448,6 @@ final class BrowserController: NSObject {
         beginWatchRequest(wv: wv,
                           videoId: videoId,
                           url: url,
-                          title: title,
-                          thumbnailURL: thumbnailURL.flatMap { URL(string: $0) },
                           resetMiniplayer: resetMiniplayer,
                           covered: covered,
                           keepsCard: keepsCard && !swaps,
@@ -1086,134 +457,7 @@ final class BrowserController: NSObject {
 
     // MARK: First-open watch prewarm
 
-    /// A user open suppresses/consumes prewarm immediately: a scheduled timer is cancelled,
-    /// a loading home shell is cancelled so the coordinator hard-loads the target in the same
-    /// web view, and a ready shell is marked consumed (the coordinator SPA-navigates it).
-    private func handlePrewarmUserOpen() {
-        switch prewarmState {
-        case .idle:
-            prewarmState = .cancelled("user-open")
-            diagnostics.appendLog(script: "watch", level: "info", message: "prewarm cancelled (user-open)")
-        case .scheduled, .loading:
-            cancelPrewarm(reason: "user-open")
-            prewarmViewConsumed = true
-        case .ready:
-            prewarmViewConsumed = true
-        case .released, .failed, .cancelled, .disabled, .skipped:
-            break
-        }
-    }
-
-    /// Triggered from the browse web view's `didFinish` only. One automatic attempt per
-    /// launch: any state other than `idle` is terminal for prewarm.
-    private func schedulePrewarmAttempt() {
-        guard prewarmState == .idle else { return }
-        if let override = prewarmOverride, !override {
-            skipPrewarm(reason: "disabled")
-            return
-        }
-        guard UIApplication.shared.applicationState == .active else {
-            skipPrewarm(reason: "background")
-            return
-        }
-        prewarmPolicyReceived = false
-        prewarmNetworkSatisfied = false
-        prewarmNetworkConstrained = false
-        let monitor = NWPathMonitor()
-        let id = UUID()
-        prewarmMonitorID = id
-        prewarmPathMonitor = monitor
-        monitor.pathUpdateHandler = { [weak self] path in
-            DispatchQueue.main.async {
-                guard let self, self.prewarmMonitorID == id else { return }
-                if !self.prewarmPolicyReceived {
-                    self.prewarmPolicyReceived = true
-                    self.evaluatePrewarmPolicy(path: path)
-                } else {
-                    self.handlePrewarmPathChange(path: path)
-                }
-            }
-        }
-        monitor.start(queue: DispatchQueue(label: "Onlyu.watch-prewarm.path"))
-    }
-
-    private func evaluatePrewarmPolicy(path: NWPath) {
-        guard prewarmState == .idle else {
-            stopPrewarmMonitor()
-            return
-        }
-        guard UIApplication.shared.applicationState == .active else {
-            skipPrewarm(reason: "background")
-            return
-        }
-        guard path.status == .satisfied else {
-            skipPrewarm(reason: "offline")
-            return
-        }
-        let constrained = path.isConstrained
-        if constrained, prewarmOverride != true {
-            skipPrewarm(reason: "low-data-mode")
-            return
-        }
-        prewarmNetworkSatisfied = true
-        prewarmNetworkConstrained = constrained
-        prewarmNetworkKind = Self.prewarmNetworkKind(path)
-        prewarmState = .scheduled
-        let delayText = String(format: "%.1f", Self.prewarmDelay)
-        diagnostics.appendLog(
-            script: "watch",
-            level: "info",
-            message: "prewarm scheduled (delay=\(delayText)s, network=\(prewarmNetworkKind), constrained=\(constrained ? 1 : 0))"
-        )
-        let token = UUID()
-        prewarmDelayToken = token
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.prewarmDelay) { [weak self] in
-            guard let self, self.prewarmDelayToken == token else { return }
-            self.prewarmDelayToken = nil
-            self.startPrewarmIfStillValid()
-        }
-    }
-
-    private func handlePrewarmPathChange(path: NWPath) {
-        prewarmNetworkSatisfied = path.status == .satisfied
-        prewarmNetworkConstrained = path.isConstrained
-        prewarmNetworkKind = Self.prewarmNetworkKind(path)
-        switch prewarmState {
-        case .scheduled:
-            if path.status != .satisfied {
-                skipPrewarm(reason: "offline")
-            } else if path.isConstrained, prewarmOverride != true {
-                skipPrewarm(reason: "low-data-mode")
-            }
-        case .loading:
-            if path.status != .satisfied {
-                failPrewarm(reason: "offline")
-            }
-        default:
-            break
-        }
-    }
-
-    private static func prewarmNetworkKind(_ path: NWPath) -> String {
-        if path.usesInterfaceType(.cellular) { return "cellular" }
-        if path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) { return "wifi" }
-        return "other"
-    }
-
-    private func startPrewarmIfStillValid() {
-        guard prewarmState == .scheduled else { return }
-        guard UIApplication.shared.applicationState == .active else {
-            cancelPrewarm(reason: "background")
-            return
-        }
-        guard prewarmNetworkSatisfied else {
-            skipPrewarm(reason: "offline")
-            return
-        }
-        if prewarmNetworkConstrained, prewarmOverride != true {
-            skipPrewarm(reason: "low-data-mode")
-            return
-        }
+    private func loadPrewarmShell() -> WKNavigation? {
         let wv = ensureWatchWebView()
         // Place the hidden shell below the opaque browse view: it stays a real, full-size
         // viewport for YouTube's router/layout but is completely covered by browse.
@@ -1223,97 +467,24 @@ final class BrowserController: NSObject {
         wv.frame = rootView.bounds
         watchPresentation = .hidden
         currentWatchVideoId = nil
-        watchDocumentReady = false
-        watchSpaReady = false
-        watchHardLoadPendingCommit = false
-        watchFallbackNavigationPending = false
-        prewarmViewConsumed = false
-        prewarmStartedAt = Date()
-        prewarmState = .loading
-        diagnostics.appendLog(script: "watch", level: "info", message: "prewarm start (home shell)")
-        prewarmNavigation = wv.load(URLRequest(url: Self.startURL))
-        let token = UUID()
-        prewarmTimeoutToken = token
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.prewarmTimeout) { [weak self] in
-            guard let self, self.prewarmTimeoutToken == token, self.prewarmState == .loading else { return }
-            self.prewarmTimeoutToken = nil
-            let elapsed = Int(Date().timeIntervalSince(self.prewarmStartedAt ?? Date()) * 1000)
-            self.diagnostics.appendLog(script: "watch", level: "warn", message: "prewarm timeout in \(elapsed)ms")
-            self.failPrewarm(reason: "timeout")
-        }
+        watchPage = .notReady
+        return wv.load(URLRequest(url: Self.startURL))
     }
 
-    private func cancelPrewarm(reason: String) {
-        guard prewarmState == .scheduled || prewarmState == .loading else { return }
-        stopPrewarmTimersAndMonitor()
-        prewarmState = .cancelled(reason)
-        diagnostics.appendLog(script: "watch", level: "info", message: "prewarm cancelled (\(reason))")
-    }
-
-    private func skipPrewarm(reason: String) {
-        stopPrewarmTimersAndMonitor()
-        if reason == "disabled" {
-            prewarmState = .disabled
-        } else {
-            prewarmState = .skipped(reason)
-        }
-        diagnostics.appendLog(script: "watch", level: "info", message: "prewarm skipped (\(reason))")
-    }
-
-    private func failPrewarm(reason: String) {
-        guard prewarmState == .loading else { return }
-        stopPrewarmTimersAndMonitor()
-        watchDocumentReady = false
-        watchSpaReady = false
-        prewarmNavigation = nil
+    private func discardPrewarmShell() {
+        watchPage = .notReady
         targetNavigation = nil
-        watchHardLoadPendingCommit = false
-        watchFallbackNavigationPending = false
-        if watchPresentation == .hidden, currentWatchVideoId == nil, let wv = watchWebView {
-            wv.stopLoading()
-            wv.removeFromSuperview()
-            watchWebView = nil
-        }
-        prewarmState = .failed
-        diagnostics.appendLog(script: "watch", level: "warn", message: "prewarm failed (\(reason))")
-    }
-
-    private func finishPrewarmReady(reason: String?, href: String?) {
-        guard prewarmState == .loading else { return }
-        let elapsed = Int(Date().timeIntervalSince(prewarmStartedAt ?? Date()) * 1000)
-        prewarmState = .ready
-        watchDocumentReady = true
-        watchSpaReady = true
-        prewarmViewConsumed = false
-        stopPrewarmTimersAndMonitor()
-        updatePageIdle()
-        diagnostics.appendLog(script: "watch", level: "info", message: "prewarm ready in \(elapsed)ms")
-        diagnostics.appendLog(script: "watch", level: "debug", message: "SPA ready (router \(reason ?? "-")) \(href ?? "-")")
-    }
-
-    private func stopPrewarmTimersAndMonitor() {
-        prewarmDelayToken = nil
-        prewarmTimeoutToken = nil
-        stopPrewarmMonitor()
-    }
-
-    private func stopPrewarmMonitor() {
-        prewarmMonitorID = nil
-        prewarmPathMonitor?.pathUpdateHandler = nil
-        prewarmPathMonitor?.cancel()
-        prewarmPathMonitor = nil
+        guard watchPresentation == .hidden, currentWatchVideoId == nil, let wv = watchWebView else { return }
+        wv.stopLoading()
+        wv.removeFromSuperview()
+        watchWebView = nil
     }
 
     // MARK: Watch navigation coordinator (retained document + reveal gate)
 
-    private func cancelPendingWatch() {
-        pendingWatch = nil
-    }
-
-    private func showWatchCover(title: String?, thumbnailURL: URL?) {
+    private func showWatchCover() {
         if watchCover == nil { watchCover = WatchLoadingCoverView(frame: rootView.bounds) }
         guard let cover = watchCover else { return }
-        cover.configure(title: title, thumbnailURL: thumbnailURL)
         cover.beginLoading()
         cover.alpha = 1
         cover.isHidden = false
@@ -1348,14 +519,11 @@ final class BrowserController: NSObject {
     private func beginWatchRequest(wv: WKWebView,
                                    videoId: String,
                                    url: URL,
-                                   title: String?,
-                                   thumbnailURL: URL?,
                                    resetMiniplayer: Bool,
                                    covered: Bool,
                                    keepsCard: Bool,
                                    muted: Bool,
                                    source: String) {
-        cancelPendingWatch()
         watchRequestSerial += 1
         let token = "w\(watchRequestSerial)"
         let request = PendingWatchRequest(token: token, videoId: videoId, url: url, source: source,
@@ -1363,20 +531,20 @@ final class BrowserController: NSObject {
         request.muted = muted
         pendingWatch = request
         if covered {
-            showWatchCover(title: title, thumbnailURL: thumbnailURL)
+            showWatchCover()
         } else {
             hideWatchCover(animated: false)
         }
         scheduleWatchRevealCheck(token: token, after: 6.0, force: true)
 
-        if watchDocumentReady, watchSpaReady, wv.url != nil {
+        if watchPage == .ready, wv.url != nil {
             diagnostics.appendLog(script: "watch", level: "debug", message: "route via retained watch page (\(source))")
             request.attached = true
             // Reset the card and navigate in one evaluation to avoid racing its observers.
             let js = "(function(){try{var m=window.__onlyuMini;" +
                 "if(\(resetMiniplayer ? "true" : "false") || (\(keepsCard ? "false" : "true") && m && m.isActive && m.isActive())){" +
                 "if(!m || !m.exit || !m.exit({silent:true,action:'navigate'}))return false;}" +
-                "return !!(window.__onlyuWatch && window.__onlyuWatch.navigate(\(Self.jsString(videoId)), \(Self.jsString(token)), \(!covered && !muted)))}catch(e){return false}})()"
+                "return !!(window.__onlyuWatch && window.__onlyuWatch.navigate(\(JSLiteral.string(videoId)), \(JSLiteral.string(token)), \(!covered && !muted)))}catch(e){return false}})()"
             wv.evaluateJavaScript(js) { [weak self] result, error in
                 Task { @MainActor [weak self] in
                     guard let self, self.pendingWatch === request else { return }
@@ -1395,10 +563,7 @@ final class BrowserController: NSObject {
         guard pendingWatch === request else { return }
         request.hardLoaded = true
         request.attached = false
-        watchDocumentReady = false
-        watchSpaReady = false
-        watchHardLoadPendingCommit = true
-        watchFallbackNavigationPending = false
+        watchPage = .loading(byPage: false)
         diagnostics.appendLog(script: "watch", level: "debug", message: "document load \(request.videoId)")
         targetNavigation = wv.load(URLRequest(url: request.url))
     }
@@ -1408,7 +573,7 @@ final class BrowserController: NSObject {
     private func attachPendingWatch(_ request: PendingWatchRequest) {
         guard pendingWatch === request, let wv = watchWebView else { return }
         request.attached = true
-        let js = "(function(){try{return !!(window.__onlyuWatch && window.__onlyuWatch.attach(\(Self.jsString(request.videoId)), \(Self.jsString(request.token)), \(!request.covered && !request.muted)))}catch(e){return false}})()"
+        let js = "(function(){try{return !!(window.__onlyuWatch && window.__onlyuWatch.attach(\(JSLiteral.string(request.videoId)), \(JSLiteral.string(request.token)), \(!request.covered && !request.muted)))}catch(e){return false}})()"
         wv.evaluateJavaScript(js) { [weak self] result, error in
             Task { @MainActor [weak self] in
                 guard let self, self.pendingWatch === request else { return }
@@ -1465,7 +630,7 @@ final class BrowserController: NSObject {
                   self.watchPresentation != .hidden,
                   request.token == "w\(self.watchRequestSerial)",
                   let wv = self.watchWebView else { return }
-            let js = "(function(){try{return !!(window.__onlyuAudioGate && window.__onlyuAudioGate.release(\(Self.jsString(request.token)), \(Self.jsString(request.videoId))))}catch(e){return false}})()"
+            let js = "(function(){try{return !!(window.__onlyuAudioGate && window.__onlyuAudioGate.release(\(JSLiteral.string(request.token)), \(JSLiteral.string(request.videoId))))}catch(e){return false}})()"
             wv.evaluateJavaScript(js, completionHandler: nil)
         }
     }
@@ -1487,7 +652,7 @@ final class BrowserController: NSObject {
     private func handleWatchStage(token: String, videoId: String?, stage: String) {
         guard let request = pendingWatch, request.token == token else { return }
         // Until the retry commits, stages still come from the document being replaced.
-        if request.bootRetried, watchHardLoadPendingCommit { return }
+        if request.bootRetried, watchPage.isLoading { return }
         let now = Date()
         switch stage {
         case "boot-stalled":
@@ -1516,10 +681,7 @@ final class BrowserController: NSObject {
             // document will report watchShell; attach the token there before revealing it.
             request.hardLoaded = true
             request.attached = false
-            watchDocumentReady = false
-            watchSpaReady = false
-            watchHardLoadPendingCommit = true
-            watchFallbackNavigationPending = true
+            watchPage = .loading(byPage: true)
             targetNavigation = nil
         case "failed":
             diagnostics.appendLog(script: "watch", level: "warn", message: "readiness probe ended early for \(videoId ?? request.videoId); revealing")
@@ -1550,24 +712,25 @@ final class BrowserController: NSObject {
         case "ready":
             // The 900 ms settle fallback is enough for a directly loaded watch document, but
             // the prewarmed home shell requires the stronger router-ready signal below.
-            if prewarmState == .loading { return }
+            if prewarm.isLoading { return }
             applyWatchShellReady(reason: reason, href: href)
         case "router":
-            if prewarmState == .loading, pendingWatch == nil {
-                finishPrewarmReady(reason: reason, href: href)
+            if prewarm.isLoading, pendingWatch == nil {
+                prewarm.finish()
+                watchPage = .ready
+                updatePageIdle()
+                diagnostics.appendLog(script: "watch", level: "debug", message: "SPA ready (router \(reason ?? "-")) \(href ?? "-")")
                 return
             }
             if let request = pendingWatch, request.hardLoaded, !request.attached {
                 // Direct hard-loads may use the router signal early as well; the target-id
                 // check on the shell href rejects any stale cancelled-prewarm message.
-                let shellVideoId = href.flatMap { URL(string: $0) }.flatMap { Self.videoId(from: $0) }
+                let shellVideoId = href.flatMap { URL(string: $0) }?.videoIDParameter
                 guard shellVideoId == request.videoId else {
                     diagnostics.appendLog(script: "watch", level: "debug", message: "ignored stale shell router \(href ?? "-") while waiting for \(request.videoId)")
                     return
                 }
                 applyWatchShellReady(reason: "router \(reason ?? "-")", href: href)
-            } else if prewarmState == .ready || prewarmState == .loading {
-                // Already handled by finishPrewarmReady/ready settle; nothing more to do.
             }
         default:
             return
@@ -1578,14 +741,13 @@ final class BrowserController: NSObject {
         if let request = pendingWatch, request.hardLoaded, !request.attached {
             // A hard-loaded request is attached only to the document already sitting at its
             // target video. This rejects any late shell message from the document being replaced.
-            let shellVideoId = href.flatMap { URL(string: $0) }.flatMap { Self.videoId(from: $0) }
+            let shellVideoId = href.flatMap { URL(string: $0) }?.videoIDParameter
             guard shellVideoId == request.videoId else {
                 diagnostics.appendLog(script: "watch", level: "debug", message: "ignored stale shell \(href ?? "-") while waiting for \(request.videoId)")
                 return
             }
         }
-        watchDocumentReady = true
-        watchSpaReady = true
+        watchPage = .ready
         diagnostics.appendLog(script: "watch", level: "debug", message: "SPA ready (\(reason ?? "-")) \(href ?? "-")")
         if let request = pendingWatch, !request.attached {
             attachPendingWatch(request)
@@ -1599,8 +761,8 @@ final class BrowserController: NSObject {
     /// silent. It is what the user is looking at, so open the gate for the video it shows.
     private func openAudioGateForRevealedDocument(href: String) {
         guard let wv = watchWebView,
-              let videoId = URL(string: href).flatMap({ Self.videoId(from: $0) }) else { return }
-        let js = "(function(){try{return !!(window.__onlyuAudioGate && window.__onlyuAudioGate.release('', \(Self.jsString(videoId))))}catch(e){return false}})()"
+              let videoId = URL(string: href)?.videoIDParameter else { return }
+        let js = "(function(){try{return !!(window.__onlyuAudioGate && window.__onlyuAudioGate.release('', \(JSLiteral.string(videoId))))}catch(e){return false}})()"
         wv.evaluateJavaScript(js, completionHandler: nil)
         diagnostics.appendLog(script: "watch", level: "debug", message: "audio gate opened for already revealed document \(videoId)")
     }
@@ -1718,31 +880,6 @@ final class BrowserController: NSObject {
         }
     }
 
-    /// Rounded 16:9 card corners matching the YouTube app miniplayer.
-    static let miniplayerCornerRadius: CGFloat = 18
-
-    /// Room for YouTube's header above a card in a top corner.
-    private static let miniplayerHeaderClearance: CGFloat = 48
-
-    /// Frame of the miniplayer card in root-view coordinates, in the chosen corner: just above
-    /// the native tab bar (the root view itself already sits above the bar) or below the header.
-    func miniplayerCardFrame() -> CGRect {
-        let bounds = rootView.bounds
-        let insets = rootView.safeAreaInsets
-        let landscape = bounds.width > bounds.height
-        let width = landscape ? min(bounds.width * 0.34, 280) : min(bounds.width * 0.58, 300)
-        let height = width * 9 / 16
-        let left = max(12, insets.left)
-        let right = max(12, insets.right)
-        let top = 12 + max(0, insets.top) + Self.miniplayerHeaderClearance
-        let bottom = 12 + max(0, insets.bottom)
-        let isLeft = miniplayerCorner == .topLeft || miniplayerCorner == .bottomLeft
-        let isTop = miniplayerCorner == .topLeft || miniplayerCorner == .topRight
-        return CGRect(x: isLeft ? left : bounds.width - right - width,
-                      y: isTop ? top : bounds.height - bottom - height,
-                      width: width, height: height)
-    }
-
     /// Miniplayer activated (chevron in the watch web view): shrink the watch web view to the
     /// card frame over the untouched browse web view. No navigation → playback is untouched.
     func collapseWatchToMiniplayer() {
@@ -1751,16 +888,10 @@ final class BrowserController: NSObject {
         rootView.bringSubviewToFront(wv)
         // Still loading, it lands on the card once it's ready.
         nativePlayer.setCard(true)
-        let target = miniplayerCardFrame()
-        UIView.animate(
-            withDuration: 0.24,
-            delay: 0,
-            options: [.curveEaseInOut, .allowUserInteraction],
-            animations: {
-                wv.frame = target
-                wv.layer.cornerRadius = Self.miniplayerCornerRadius
-            }
-        )
+        let target = card.frame
+        UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
+            self.card.place()
+        }
         diagnostics.appendLog(script: "watch", level: "info", message: "miniplayer card frame \(Int(target.width))x\(Int(target.height))")
     }
 
@@ -1853,7 +984,7 @@ final class BrowserController: NSObject {
     }
 
     private func selectBrowseTab(_ tab: String) {
-        let js = "(function(){try{return !!(window.__onlyuTabs && window.__onlyuTabs.select(\(Self.jsString(tab))))}catch(e){return false}})()"
+        let js = "(function(){try{return !!(window.__onlyuTabs && window.__onlyuTabs.select(\(JSLiteral.string(tab))))}catch(e){return false}})()"
         webView.evaluateJavaScript(js) { [weak self] result, error in
             guard let self else { return }
             if let error {
@@ -1870,10 +1001,10 @@ final class BrowserController: NSObject {
     /// hidden to keep it silent while retained.
     func dismissWatch(source: String) {
         guard let wv = watchWebView else { return }
-        nativeVideoSpike?.stop(restoreWeb: false, log: "watch-closed")
+        videoSpike.watchChanged("watch-closed")
         nativePlayer.clearFailure()
         nativePlayer.exit(reason: "watch-closed", resume: .none)
-        cancelPendingWatch()
+        pendingWatch = nil
         hideWatchCover(animated: false)
         // Before `.hidden`, so the page is told while it is still the playback owner.
         nativeAudioHandoff?.stop()
@@ -1892,8 +1023,7 @@ final class BrowserController: NSObject {
         var inset: CGFloat = 0
         if #available(iOS 26.0, *) {
             // Google's sign-in pages stay below the status bar. There is no URL yet at launch.
-            let host = webView.url?.host ?? "youtube.com"
-            if host == "youtube.com" || host.hasSuffix(".youtube.com") {
+            if webView.url?.host == nil || webView.url?.isYouTube == true {
                 inset = rootView.window?.safeAreaInsets.top ?? 0
             }
         }
@@ -1921,7 +1051,7 @@ final class BrowserController: NSObject {
             }
         }
         scrollView.contentOffset.y = offsetY
-        homeCover.topInset = inset
+        homeLoader.topInset = inset
     }
 
     private func updateTopStrip(duration: TimeInterval = 0) {
@@ -1940,15 +1070,7 @@ final class BrowserController: NSObject {
             wv.frame = rootView.bounds
             wv.layer.cornerRadius = 0
         case .miniplayer:
-            // A drag owns the frame, unless the root size changed (rotation).
-            if isDraggingCard {
-                guard cardDragRootSize != rootView.bounds.size else { break }
-                endCardDrag()
-                cardPan?.isEnabled = false
-                cardPan?.isEnabled = true
-            }
-            wv.frame = miniplayerCardFrame()
-            wv.layer.cornerRadius = Self.miniplayerCornerRadius
+            card.layout()
         case .hidden:
             // Keep the retained document at its last full-screen size behind browse.
             wv.frame = rootView.bounds
@@ -1957,215 +1079,7 @@ final class BrowserController: NSObject {
             cover.frame = rootView.bounds
             if watchPresentation != .hidden { rootView.bringSubviewToFront(cover) }
         }
-        nativeVideoSpike?.refreshOverlayRect()
-    }
-
-    // MARK: Phase 0 native AVPlayer video spike (hybrid overlay)
-
-    /// Makes the watch web view transparent over the native player surface while the spike
-    /// runs, and restores the opaque black watch view on stop/fallback.
-    private func nativeVideoOverlayChanged(_ active: Bool) {
-        guard let wv = watchWebView else { return }
-        let surface = nativeVideoSpike.surfaceView
-        if active {
-            if surface.superview !== rootView {
-                rootView.insertSubview(surface, belowSubview: wv)
-            }
-            surface.isHidden = false
-            wv.isOpaque = false
-            wv.backgroundColor = .clear
-            wv.scrollView.isOpaque = false
-            wv.scrollView.backgroundColor = .clear
-            wv.layer.backgroundColor = UIColor.clear.cgColor
-            diagnostics.appendLog(script: "native-video", level: "info", message: "overlay mount: watch view transparent, surface below watch view")
-        } else {
-            surface.isHidden = true
-            surface.removeFromSuperview()
-            wv.isOpaque = true
-            wv.backgroundColor = .black
-            wv.scrollView.isOpaque = true
-            wv.scrollView.backgroundColor = .black
-            wv.layer.backgroundColor = UIColor.black.cgColor
-            diagnostics.appendLog(script: "native-video", level: "info", message: "overlay unmount: watch view restored opaque")
-        }
-    }
-
-    private func handleNativeVideoMessage(_ message: NativeVideoMessage) {
-        if message.action == "urlProbe" {
-            let url = message.url.flatMap { URL(string: $0) }
-            let keys = Self.queryKeys(url)
-            let host = url?.host ?? "-"
-            let http = message.http ?? 0
-            let ok = message.ok == true
-            diagnostics.appendLog(
-                script: "native-video",
-                level: ok ? "info" : "warn",
-                message: "page fetch probe result id=\(message.probeId ?? "-") ok=\(ok ? 1 : 0) http=\(http) " +
-                    "status=\(message.statusText?.isEmpty == false ? message.statusText! : "-") " +
-                    "host=\(host) keys=[\(keys)] bytes=\(message.bytes ?? 0) " +
-                    "contentType=\(String((message.contentType ?? "-").prefix(36))) " +
-                    "contentRange=\(String((message.contentRange ?? "-").prefix(36)))" +
-                    ((message.error?.isEmpty == false) ? " error=\(message.error!)" : "")
-            )
-            return
-        }
-        guard message.action == "rect" else { return }
-        guard let wv = watchWebView else { return }
-        let viewportW = message.viewportWidth ?? Double(wv.bounds.width)
-        let viewportH = message.viewportHeight ?? Double(wv.bounds.height)
-        let scaleX = viewportW > 1 ? wv.bounds.width / CGFloat(viewportW) : 1
-        let scaleY = viewportH > 1 ? wv.bounds.height / CGFloat(viewportH) : 1
-        let x = wv.frame.minX + CGFloat(message.x ?? 0) * scaleX
-        let y = wv.frame.minY + CGFloat(message.y ?? 0) * scaleY
-        let width = CGFloat(message.width ?? 0) * scaleX
-        let height = CGFloat(message.height ?? 0) * scaleY
-        guard message.found == true, width > 1, height > 1 else {
-            diagnostics.appendLog(script: "native-video", level: "warn",
-                                  message: "rect not found video=\(message.videoId ?? "-") viewport=\(Int(viewportW))x\(Int(viewportH))")
-            return
-        }
-        let frame = CGRect(x: x, y: y, width: width, height: height)
-        nativeVideoSpike.surfaceView.frame = frame
-        nativeVideoSpike.surfaceView.isHidden = false
-        diagnostics.appendLog(script: "native-video", level: "info",
-                              message: "rect video=\(message.videoId ?? "-") css=\(Int(message.width ?? 0))x\(Int(message.height ?? 0)) " +
-                                  "at(\(Int(message.x ?? 0)),\(Int(message.y ?? 0))) -> root=\(Int(x)),\(Int(y)),\(Int(width)),\(Int(height)) " +
-                                  "viewport=\(Int(viewportW))x\(Int(viewportH)) dpr=\(String(format: "%.1f", message.dpr ?? 1))")
-    }
-
-    func nativeVideoSpikeVideoId() -> String {
-        currentWatchVideoId ?? ""
-    }
-
-    func runNativeVideoSpike(mode: String, videoId: String) {
-        guard NativeVideoSpikeFeature.isEnabled else {
-            diagnostics.setNativeVideoStatus("dormant (Phase 0 no-go; launch with ONLYU_NATIVE_VIDEO_SPIKE=1)")
-            diagnostics.appendLog(script: "native-video", level: "warn",
-                                  message: "spike is dormant after Phase 0 no-go (ONLYU_NATIVE_VIDEO_SPIKE=1 enables it)")
-            return
-        }
-        #if ONLYU_NATIVE_VIDEO_SPIKE
-        if runHighResTest(mode: mode) { return }
-        #endif
-        let trim = videoId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let testMode = NativeVideoSpike.TestMode(rawValue: mode) else {
-            diagnostics.setNativeVideoStatus("error: unknown mode \(mode)")
-            return
-        }
-        guard let wv = watchWebView else {
-            diagnostics.setNativeVideoStatus("error: open a video first")
-            diagnostics.appendLog(script: "native-video", level: "warn",
-                                  message: "spike refused: no watch page — open a video before running")
-            return
-        }
-        // Local synthetic clip tests do not resolve YouTube streams, so they only need the
-        // watch page as an overlay host (no valid video id required).
-        if testMode == .localMuxed || testMode == .localComposition {
-            let id = trim.isEmpty ? (currentWatchVideoId ?? "local") : trim
-            let context = NativeVideoSpike.Context(
-                videoId: id, apiKey: "", clientVersion: "", visitorData: "", hl: "", gl: "", userAgent: ""
-            )
-            nativeVideoSpike.start(mode: testMode, videoId: id, context: context)
-            return
-        }
-        guard Self.isValidVideoId(trim) else {
-            diagnostics.setNativeVideoStatus("error: invalid video id")
-            diagnostics.appendLog(script: "native-video", level: "warn", message: "spike refused: invalid video id \"\(trim)\"")
-            return
-        }
-        let script = "(function(){try{var n=window.__onlyuNativeVideo;if(!n||!n.context)return '';return JSON.stringify(n.context());}catch(e){return '';}})()"
-        wv.evaluateJavaScript(script) { [weak self] result, error in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if let error {
-                    self.diagnostics.setNativeVideoStatus("error: page context failed")
-                    self.diagnostics.appendLog(script: "native-video", level: "warn",
-                                               message: "spike context failed: \(error.localizedDescription)")
-                    return
-                }
-                let jsonText = result as? String ?? ""
-                guard let data = jsonText.data(using: .utf8),
-                      let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-                    self.diagnostics.setNativeVideoStatus("error: native-video.js not ready")
-                    self.diagnostics.appendLog(script: "native-video", level: "warn",
-                                               message: "spike refused: window.__onlyuNativeVideo.context() returned empty (page still loading?)")
-                    return
-                }
-                let context = NativeVideoSpike.Context(
-                    videoId: dict["videoId"] as? String ?? "",
-                    apiKey: dict["apiKey"] as? String ?? "",
-                    clientVersion: dict["clientVersion"] as? String ?? "",
-                    visitorData: dict["visitorData"] as? String ?? "",
-                    hl: dict["hl"] as? String ?? "",
-                    gl: dict["gl"] as? String ?? "",
-                    userAgent: dict["userAgent"] as? String ?? "",
-                    loggedIn: Self.describeJSONScalar(dict["loggedIn"]),
-                    sessionIndex: Self.describeJSONScalar(dict["sessionIndex"]),
-                    pageContext: dict["pageContext"] as? [String: Any],
-                    pageFormats: dict["pageFormats"] as? [String: Any]
-                )
-                if let pageId = dict["videoId"] as? String, !pageId.isEmpty,
-                   !trim.isEmpty, pageId != trim {
-                    self.diagnostics.appendLog(script: "native-video", level: "warn",
-                                               message: "spike requested video=\(trim) but page video=\(pageId) (overlay will use page rect)")
-                }
-                self.nativeVideoSpike.start(mode: testMode, videoId: trim, context: context)
-            }
-        }
-    }
-
-    func stopNativeVideoSpike() {
-        #if ONLYU_NATIVE_VIDEO_SPIKE
-        if highResTest.isRunning {
-            highResTest.stop()
-            return
-        }
-        #endif
-        nativeVideoSpike?.stop(restoreWeb: true, log: "ui-stop")
-    }
-
-    #if ONLYU_NATIVE_VIDEO_SPIKE
-    /// For the simulator, where Diagnostics can't be opened: `ONLYU_HIGHRES_TEST` is a mode below,
-    /// or "play:<video id>" to open that video. `ONLYU_HIGHRES_SECONDS` shortens Test V.
-    private func runHighResTestAtLaunch() {
-        guard let mode = ProcessInfo.processInfo.environment["ONLYU_HIGHRES_TEST"] else { return }
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(5))
-            if mode.hasPrefix("play:") {
-                self?.openWatch(videoId: String(mode.dropFirst("play:".count)), source: "highres-test")
-            } else {
-                _ = self?.runHighResTest(mode: mode)
-            }
-        }
-    }
-
-    /// Test V. False if `mode` is another test's.
-    private func runHighResTest(mode: String) -> Bool {
-        let seconds = ProcessInfo.processInfo.environment["ONLYU_HIGHRES_SECONDS"].flatMap(Int.init)
-        guard mode.hasPrefix("clips:") else { return false }
-        guard watchPresentation == .hidden else {
-            diagnostics.setNativeVideoStatus("Test V: close the video first")
-            return true
-        }
-        highResTest.startClips(mode.dropFirst("clips:".count).split(separator: ",").map(String.init),
-                               seconds: seconds ?? 288)
-        return true
-    }
-    #endif
-
-    private static func queryKeys(_ url: URL?) -> String {
-        guard let url,
-              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let items = components.queryItems, !items.isEmpty else { return "-" }
-        return items.map(\.name).sorted().joined(separator: ",")
-    }
-
-    private static func describeJSONScalar(_ value: Any?) -> String {
-        guard let value else { return "-" }
-        if let flag = value as? Bool { return flag ? "true" : "false" }
-        if let number = value as? NSNumber { return number.stringValue }
-        if let text = value as? String, !text.isEmpty { return text }
-        return "-"
+        videoSpike?.refreshOverlayRect()
     }
 
     // MARK: Hidden diagnostics gesture (three-finger double tap)
@@ -2220,9 +1134,7 @@ extension BrowserController: WKNavigationDelegate {
         // interception or hard link) is cancelled and routed to the watch web view instead.
         if webView === self.webView,
            navigationAction.targetFrame?.isMainFrame == true,
-           url.host?.contains("youtube.com") == true,
-           url.path == "/watch",
-           let videoId = Self.videoId(from: url) {
+           let videoId = url.watchPageVideoID {
             decisionHandler(.cancel)
             openWatch(videoId: videoId, href: "/watch?\(url.query ?? "v=\(videoId)")", source: "browse-navigation")
             return
@@ -2231,39 +1143,29 @@ extension BrowserController: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        if let load = homeLoad(for: navigation) { pollHomeFeed(load) }
+        homeLoader.didCommit(navigation)
         // A new document starts with its header showing.
         if webView === self.webView { browseTopView.setHeader(visible: true, mode: "") }
         if webView === watchWebView {
             // A prewarm navigation that commits after it was cancelled/superseded must never
             // clear the target's pending-commit guard or reset its request.
-            if let prewarmNav = prewarmNavigation, navigation === prewarmNav {
-                if prewarmState == .loading {
-                    watchHardLoadPendingCommit = false
-                } else {
+            if prewarm.owns(navigation) {
+                if !prewarm.isLoading {
                     diagnostics.appendLog(script: "watch", level: "debug", message: "ignored stale prewarm commit")
                 }
                 return
             }
-            // Only the stored target navigation clears/resets the current target request.
-            if let targetNav = targetNavigation, navigation === targetNav {
-                watchHardLoadPendingCommit = false
-                watchFallbackNavigationPending = false
-                if let request = pendingWatch {
-                    request.attached = false
-                    request.hardLoaded = true
-                    watchDocumentReady = false
-                    watchSpaReady = false
-                }
+            if let targetNavigation, navigation === targetNavigation {
+                watchPage = .notReady
+                pendingWatch?.attached = false
+                pendingWatch?.hardLoaded = true
                 return
             }
-            // Page-level SPA fallback does `location.href = ...` itself; `handleWatchStage`
-            // already marked the request hard-loaded, so this commit only lifts the guard.
-            // The reveal cap may already have consumed the request; the guard must still lift or
-            // the new document's shell message (which opens its audio gate) would be ignored.
-            if watchFallbackNavigationPending {
-                watchFallbackNavigationPending = false
-                watchHardLoadPendingCommit = false
+            // YouTube's router loaded the document itself; `handleWatchStage` already marked the
+            // request hard-loaded. The reveal cap may have consumed that request, but the new
+            // document's shell message (which opens its audio gate) must still be heard.
+            if watchPage == .loading(byPage: true) {
+                watchPage = .notReady
                 return
             }
             diagnostics.appendLog(script: "watch", level: "debug", message: "ignored unexpected watch commit")
@@ -2273,14 +1175,10 @@ extension BrowserController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         diagnostics.notePageFinished(url: webView.url?.absoluteString)
         if webView === self.webView {
-            schedulePrewarmAttempt()
-            if let load = homeLoad(for: navigation) {
-                endHomeLoad(load, after: Self.homeFeedGrace, reason: "finished without videos")
-            }
+            prewarm.attempt()
+            homeLoader.didFinish(navigation)
         }
-        if webView === watchWebView, let url = webView.url,
-           url.host?.contains("youtube.com") == true, url.path == "/watch",
-           let videoId = Self.videoId(from: url) {
+        if webView === watchWebView, let videoId = webView.url?.watchPageVideoID {
             currentWatchVideoId = videoId
         }
         // A new document always starts awake.
@@ -2288,28 +1186,22 @@ extension BrowserController: WKNavigationDelegate {
     }
 
     private func handleWatchNavigationFailure(navigation: WKNavigation?, error: Error) {
-        if let prewarmNav = prewarmNavigation, navigation === prewarmNav {
-            if prewarmState == .loading {
-                diagnostics.appendLog(script: "watch", level: "warn", message: "prewarm navigation failed: \(error.localizedDescription)")
-                failPrewarm(reason: "navigation-failed")
-            } else {
-                diagnostics.appendLog(script: "watch", level: "debug", message: "ignored stale prewarm navigation failure")
-            }
+        if prewarm.owns(navigation) {
+            prewarm.navigationFailed(error)
             return
         }
         guard let request = pendingWatch else { return }
         // The boot retry cancels the load it replaces; that is not a failure.
         let nsError = error as NSError
         if request.bootRetried, nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
-        watchHardLoadPendingCommit = false
-        watchFallbackNavigationPending = false
+        if watchPage.isLoading { watchPage = .notReady }
         maybeRevealWatch(force: true)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         Log.web.error("navigation failed: \(error.localizedDescription, privacy: .public)")
         diagnostics.appendLog(script: "web", level: "error", message: "navigation failed: \(error.localizedDescription)")
-        if homeLoad(for: navigation) != nil { endHomeLoad(reason: "failed") }
+        homeLoader.didFail(navigation)
         if webView === watchWebView {
             handleWatchNavigationFailure(navigation: navigation, error: error)
         }
@@ -2317,7 +1209,7 @@ extension BrowserController: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         // Before the early returns: a cancelled load must still remove the cover.
-        if homeLoad(for: navigation) != nil { endHomeLoad(reason: "failed") }
+        homeLoader.didFail(navigation)
         // Cancelled navigations (our own scheme cancellations) are not failures.
         let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled { return }
@@ -2336,8 +1228,7 @@ extension BrowserController: WKNavigationDelegate {
                               message: "\(isWatch ? "watch" : "browse") page process died; reloading")
         if isWatch {
             nativePlayer.pageLost(covered: pendingWatch?.covered == true)
-            watchDocumentReady = false
-            watchSpaReady = false
+            watchPage = .notReady
             // A video still opening is loaded again so its token gets attached to the new page.
             if let request = pendingWatch {
                 hardLoadWatch(request, wv: webView)
@@ -2366,12 +1257,11 @@ extension BrowserController: WKUIDelegate {
         // the main web view would replace the current page with a blank one.
         if scheme == "about" { return nil }
         // A popup from browse to a video opens in the watch web view instead.
-        if webView === self.webView, url.host?.contains("youtube.com") == true, url.path == "/watch",
-           let videoId = Self.videoId(from: url) {
+        if webView === self.webView, let videoId = url.watchPageVideoID {
             openWatch(videoId: videoId, href: "/watch?\(url.query ?? "v=\(videoId)")", source: "browse-popup")
             return nil
         }
-        Log.web.info("popup loaded in same web view: \(url.absoluteString, privacy: .public)")
+        Log.web.info("popup loaded in same web view: \(url.host ?? "-", privacy: .public)")
         diagnostics.appendLog(script: "web", level: "info", message: "popup loaded in same web view")
         webView.load(URLRequest(url: url))
         return nil
@@ -2386,7 +1276,7 @@ extension BrowserController: WKScriptMessageHandler {
         guard message.name == WebViewConfigurationBuilder.bridgeName else { return }
         let fromWatch = (message.webView === watchWebView)
         guard let bridgeMessage = BridgeMessage(body: message.body) else {
-            Log.bridge.error("undecodable bridge payload: \(String(describing: message.body), privacy: .public)")
+            Log.bridge.error("undecodable bridge payload: \(String(describing: type(of: message.body)), privacy: .public)")
             return
         }
         diagnostics.record(bridgeMessage)
@@ -2395,7 +1285,7 @@ extension BrowserController: WKScriptMessageHandler {
         case let .openWatch(videoId, href, title, thumbnailURL):
             openWatch(videoId: videoId, href: href, title: title, thumbnailURL: thumbnailURL, source: "browse-tap")
         case let .watchShell(state, reason, href):
-            if fromWatch, !watchHardLoadPendingCommit {
+            if fromWatch, !watchPage.isLoading {
                 handleWatchShell(state: state, reason: reason, href: href)
             }
         case let .watchStage(token, videoId, stage, _):
@@ -2442,7 +1332,7 @@ extension BrowserController: WKScriptMessageHandler {
         case let .nativeAudio(message):
             if fromWatch, !nativePlayer.isActive { nativeAudioHandoff?.handle(message) }
         case let .nativeVideo(message):
-            if fromWatch { handleNativeVideoMessage(message) }
+            if fromWatch { videoSpike.handle(message) }
         case let .nativePlayer(message):
             if fromWatch { handleNativePlayerMessage(message) }
         default:
@@ -2457,13 +1347,6 @@ extension BrowserController {
     static func isValidVideoId(_ id: String) -> Bool { id.isYouTubeVideoID }
 
     fileprivate static let queueSource = "queue"
-
-    private static func jsString(_ value: String) -> String {
-        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
-              let array = String(data: data, encoding: .utf8) else { return "\"\"" }
-        // JSONSerialization returns `["…"]`; strip the surrounding brackets.
-        return String(array.dropFirst().dropLast())
-    }
 }
 
 extension BrowserController: QueuePlaybackHost {
@@ -2483,7 +1366,7 @@ extension BrowserController: QueuePlaybackHost {
         if nativePlayer.videoId == id, nativePlayer.isStreaming { return .playing }
         guard let wv = watchWebView else { return .loading }
         let handingOver = nativePlayer.failure?.videoId == id
-        let js = "(function(){try{if(navigator.onLine===false)return 'offline';return window.__onlyuQueue.probe(\(Self.jsString(id)));}catch(e){return 'loading'}})()"
+        let js = "(function(){try{if(navigator.onLine===false)return 'offline';return window.__onlyuQueue.probe(\(JSLiteral.string(id)));}catch(e){return 'loading'}})()"
         let value = try? await wv.evaluateJavaScript(js)
         let probe = (value as? String).flatMap(QueueProbe.init(rawValue:)) ?? .loading
         // A video YouTube doesn't have is skipped. Otherwise the queue waits for the web player,
@@ -2551,8 +1434,8 @@ extension BrowserController {
         // A negative time or rate leaves the page's own.
         let js = "(function(){try{if(window.__onlyuAudioGate)window.__onlyuAudioGate.open();" +
             "var p=window.__onlyuNativePlayer;" +
-            "return !!p.snapshot(\(Self.jsString(videoId)))&&" +
-            "p.restore(\(Self.jsString(videoId)),\(time ?? -1),\(playing),\(rate ?? -1));}catch(e){return false}})()"
+            "return !!p.snapshot(\(JSLiteral.string(videoId)))&&" +
+            "p.restore(\(JSLiteral.string(videoId)),\(time ?? -1),\(playing),\(rate ?? -1));}catch(e){return false}})()"
         wv.evaluateJavaScript(js) { [weak self] result, _ in
             guard (result as? Bool) != true else { return }
             guard attemptsLeft > 1 else {
@@ -2656,10 +1539,14 @@ extension BrowserController: UIGestureRecognizerDelegate {
     /// YouTube's own taps and scroll gestures. A card drag runs alone, apart from that tap.
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        if let cardPan, gestureRecognizer === cardPan || otherGestureRecognizer === cardPan {
-            let other = gestureRecognizer === cardPan ? otherGestureRecognizer : gestureRecognizer
-            return (other as? UITapGestureRecognizer)?.numberOfTouchesRequired == 3
+        let other: UIGestureRecognizer
+        if card.isDragGesture(gestureRecognizer) {
+            other = otherGestureRecognizer
+        } else if card.isDragGesture(otherGestureRecognizer) {
+            other = gestureRecognizer
+        } else {
+            return true
         }
-        return true
+        return (other as? UITapGestureRecognizer)?.numberOfTouchesRequired == 3
     }
 }

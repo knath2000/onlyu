@@ -887,3 +887,21 @@ Result (2026-12-25): installed on the phone and reported as working great. Which
 - A real block on Wi-Fi with the VPN off (IPv6): the web player took over within about a second and started playing.
 - The same video had played natively with the VPN on (IPv4), so the video is not the cause. IPv6 itself against those addresses is still not separated.
 - `hls=0` on the watch page while the native request got a stream (one video sampled), so there is no case yet for a plan to use the page's stream.
+
+## Splitting `BrowserController` (2026-12-26)
+
+`BrowserController.swift` had grown to 2,665 lines and held seven unrelated jobs. It is now 1,552: Home loading, prewarm, the
+miniplayer card, the skeletons, the status bar blur and the playback tests have their own files (ARCHITECTURE.md §9). Four flags
+about the watch page became one value, `WatchPage`. `NativeStreamRequest` and `NativeStreamAnswer` came out of `NativePlayer`;
+the request is unchanged.
+
+Three small changes in behavior: only youtube.com and its subdomains count as YouTube; two system log lines no longer hold a
+popup's address or a raw page message; and a watch page reloaded after iOS killed it while loading is listened to again.
+
+Not done:
+
+- [ ] Find out why the prewarm times out in the simulator (TESTING.md §56)
+- [ ] Split `NativePlayer.swift` further (2,051 lines): stream switching and captions share live playback state, so it needs
+  phone checks
+- [ ] Swift 6 language mode, as a change of its own
+- [ ] Review `fullscreen.js` and `miniplayer.js`, each over 2,000 lines

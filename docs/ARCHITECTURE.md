@@ -53,7 +53,7 @@ Onlyu is a **web-native wrapper**: YouTube's mobile website is the entire produc
 | Queue | `QueueStore` (Swift) + `queue-bridge.js` | Not a YouTube web feature in the form we need; small native state advanced by page events |
 | Keep-in-app navigation | `WKNavigationDelegate` / `WKUIDelegate` | Prevent bounces to the native YouTube app and `youtube://` links; route browse `/watch` hard navigations/popups to the watch web view |
 | Miniplayer / home preserved | Two web views + Swift frame animation (`BrowserController`) + `watch-router.js` | Browse home is never navigated or reloaded; the watch web view owns the player and shrinks/grows in place over it (Stage 2, v0.9.9 — single-webview navigation destroys the watch player) |
-| Fast watch opens + synchronized reveal | Retained watch web view, `watch-lifecycle.js`, native `WatchLoadingCoverView` (`BrowserController`) | First open hard-loads `/watch`; dismissed watch views stay warm behind browse and later opens use YouTube's SPA router (no second cold boot). A cover with the tapped thumbnail hides intermediate paint until the lifecycle probe reports primary UI + playback ready, then fades out. The view is released on memory warnings |
+| Fast watch opens + synchronized reveal | Retained watch web view, `watch-lifecycle.js`, native `WatchLoadingCoverView` (`Web/LoadingCovers.swift`) | First open hard-loads `/watch`; dismissed watch views stay warm behind browse and later opens use YouTube's SPA router (no second cold boot). A cover with the tapped thumbnail hides intermediate paint until the lifecycle probe reports primary UI + playback ready, then fades out. The view is released on memory warnings |
 
 ## 3. Web view configuration (fixed decisions)
 
@@ -474,10 +474,20 @@ Onlyu/
     PlaybackAudioSession.swift        AVAudioSession helper
     NowPlayingCenter.swift            Lock-screen commands, Now Playing info and artwork
     BackgroundPlaybackKeeper.swift    Background task, resume retries, interruption handling (Phase 3)
+    NativePlayer.swift                The native player (see §10)
+    NativeStreamRequest.swift         Its one request per video to YouTube, and the request log entry
   Web/
     WebViewContainer.swift            UIViewRepresentable bridge to SwiftUI
     BackgroundPauseGuard.swift        Skips WebKit's pause on background entry (§7)
-    BrowserController.swift           Owns WKWebView; navigation/UI/gesture/script-message delegates; hidden gesture
+    BrowserController.swift           Owns both web views; watch navigation and reveal, tabs, WebKit delegates, hidden gesture
+    HomeLoader.swift                  Loading Home at launch and on a pull: cover, feed check, timeouts
+    WatchPrewarm.swift                When the hidden watch page is prewarmed; BrowserController loads and discards it
+    PrewarmPolicy.swift               The rules it follows (network, Low Data Mode, override); no UIKit
+    MiniplayerCard.swift              The miniplayer card's saved corner and dragging
+    MiniplayerCardLayout.swift        Card size, corners and drag limits; no UIKit
+    LoadingCovers.swift               Home and watch page skeletons
+    BrowseTopView.swift               Color and blur behind the status bar
+    NativeVideoSpikeHost.swift        Runs the native playback tests from Diagnostics
     WebViewConfigurationBuilder.swift WKWebViewConfiguration factory (see §3)
     ScriptLoader.swift                Loads Scripts/*.js → [WKUserScript] in fixed order
     ContentRuleStore.swift            Compiles/loads adblock-rules.json; reports rule count
@@ -489,10 +499,13 @@ Onlyu/
     DiagnosticsView.swift             Hidden diagnostics sheet UI
     QueueStore.swift                  Queue model, JSON persistence, add/advance/move/remove (Phase 5)
     QueueCoordinator.swift            When the queue advances, skips or takes in a detour; no WebKit dependency
+    NativeStreamAnswer.swift          Reads YouTube's answer to the native request: a stream or a refusal; no UIKit
     QueueView.swift                   QueuePanelView sheet + QueuePillView capsule (Phase 5)
   Support/
     Log.swift                         os_log categories and script→category mapping
     AppInfo.swift                     Marketing version + build string
+    JSLiteral.swift                   Swift strings as JavaScript source
+    YouTubeURL.swift                  YouTube host check and video ID of an address
   Scripts/
     page-idle.js  codec-guard.js  adblock.js  background.js  fullscreen.js  ui-cleanup.js  queue-bridge.js
     miniplayer.js
@@ -505,6 +518,7 @@ scripts/
   build.sh  run-device.sh  test-scripts.sh
   tests/*.test.mjs (adblock, background, codec-guard, fullscreen, ui-cleanup, queue-bridge, miniplayer, …)
   tests/queue/                      Compiles the real queue sources and runs their rules on the Mac
+  tests/browser/                    The same for prewarm, miniplayer card, address and stream answer rules
 ```
 
 ## 10. Threading & lifecycle notes

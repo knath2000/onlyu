@@ -77,15 +77,15 @@ final class BrowserModel: ObservableObject {
     // MARK: Phase 0 native video spike (diagnostics-only)
 
     func runNativeVideoSpike(mode: String, videoId: String) {
-        browser.runNativeVideoSpike(mode: mode, videoId: videoId)
+        browser.videoSpike.run(mode: mode, videoId: videoId)
     }
 
     func stopNativeVideoSpike() {
-        browser.stopNativeVideoSpike()
+        browser.videoSpike.stop()
     }
 
     func nativeVideoSpikeVideoId() -> String {
-        browser.nativeVideoSpikeVideoId()
+        browser.currentWatchVideoId ?? ""
     }
 
     // MARK: Queue (Phase 5)

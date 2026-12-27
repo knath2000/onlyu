@@ -48,8 +48,9 @@ run media-tap node scripts/tests/media-tap.test.mjs Onlyu/Scripts/media-tap.js
 run top-bar node scripts/tests/top-bar.test.mjs Onlyu/Scripts/top-bar.js
 if command -v swiftc >/dev/null 2>&1; then
   run queue scripts/tests/queue/run.sh
+  run browser scripts/tests/browser/run.sh
 else
-  echo "swiftc not found; skipping queue rules harness" >&2
+  echo "swiftc not found; skipping queue and browser rules harnesses" >&2
 fi
 
 failed=0

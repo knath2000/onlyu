@@ -1163,3 +1163,23 @@ the pick and the temporary files) and a seek from 1:00 to about 2:15 worked. Off
 the normal stream with 18 s left; back in the app it moved up again about 4 s later. Left while paused, it went back and up
 again, still paused. Not seen: the message after a failure, captions, the next video. Two of five starts met YouTube's bot
 check and played in the web player.
+
+## 56. `BrowserController` split up (2026-12-26, still build 83)
+
+A refactor of the Swift side with no new features (PLAN.md, "Splitting `BrowserController`"). The phone checks cover what the
+simulator can't show:
+
+| # | Steps | Go |
+|---|---|---|
+| 56.a | Lock and unlock while a video plays | No pause |
+| 56.b | Next video from the lock screen | Plays, with its title |
+| 56.c | Picture in Picture, then back to the app | Picture and sound carry on |
+| 56.d | A live video | Plays in the web player, with a message |
+| 56.e | Settings, Quality, 2160p | As §55 |
+
+**Seen in the iOS 27.3 simulator (signed in):** the launch log was the same line for line before and after. Pull to refresh,
+native playback, dragging the card to all four corners, expanding it, Subscriptions and Home with a video open, closing, and
+reopening inside the retained page worked. The prewarm timed out after 10 s, in the code from before the refactor too, so
+opening a video from a finished prewarm was not seen. The user then said the changes look good; no phone result is recorded.
+
+Mac: `scripts/tests/browser/run.sh`, also part of `scripts/test-scripts.sh`.

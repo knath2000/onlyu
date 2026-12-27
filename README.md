@@ -39,7 +39,7 @@ Automatic recovery and native handoff respect explicit pauses; fullscreen early-
 also stands down.
 
 **Watch skeleton loading screen (device-confirmed 2026-12-23):**
-`WatchLoadingCoverView` in `BrowserController.swift` now renders a dark `#0F0F0F` watch-page
+`WatchLoadingCoverView` in `Web/LoadingCovers.swift` now renders a dark `#0F0F0F` watch-page
 skeleton with a subtle pulse until the existing reveal gate confirms UI + playback are ready,
 and `watch-router.js` no longer falls back to `anchor.textContent` (eliminating the zoomed-in
 thumbnail crop and bottom-corner duration badge while loading). See [TESTING.md §14](docs/TESTING.md#14-watch-skeleton--foreground-pause-resume-device-confirmed-2026-12-23).
@@ -126,7 +126,7 @@ Or open `Onlyu.xcodeproj` in Xcode, pick the **Onlyu** scheme and the iPhone, an
 Onlyu.xcodeproj/           Xcode project (synchronized-folder project, shared scheme)
 Onlyu/
   App/                     App entry point, audio session, BrowserModel, root view
-  Web/                     WKWebView configuration, script loader, content-rule loader, browser controller
+  Web/                     WKWebView configuration, script loader, content-rule loader, browser controller, Home loading, prewarm, miniplayer card
   Bridge/                  Typed bridge messages + weak script-message handler
   Features/                Diagnostics store/view, QueueStore + QueueCoordinator + QueueView (queue panel/pill)
   Support/                 os_log categories, app version info
@@ -134,7 +134,7 @@ Onlyu/
   Resources/               Content-blocker rules (adblock-rules.json)
   Assets.xcassets/         App icon and accent colour
 Config/Info.plist          Partial plist merged with generated keys (UIBackgroundModes, etc.)
-scripts/                   build.sh, run-device.sh, test-scripts.sh, tests/*.test.mjs (one per script), tests/queue (queue rules)
+scripts/                   build.sh, run-device.sh, test-scripts.sh, tests/*.test.mjs (one per script), tests/queue (queue rules), tests/browser (browser rules)
 docs/                      Plan and design documents
 ```
 
