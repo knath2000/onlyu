@@ -595,6 +595,18 @@ first, and the web player takes over by itself, with a message, when native does
 - **Lock:** the player is detached from its layer except in Picture in Picture or AirPlay. A native start
   off screen leaves it detached. If native mode ends off screen other than by failing, `takeOverFromNative()` gives the page its background cycle and lock screen controls.
 
+### 1440p and 2160p from the page's data (builds 80 to 82, test builds only)
+
+YouTube's stream for native stops at 1080p. With `ONLYU_NATIVE_VIDEO_SPIKE`, Test D plays what the page itself loads:
+
+`media-tap.js` (copies the WebM the paused page appends) → `WebMRemuxer` → `HighResStream` (fMP4 HLS, segments in a
+temporary folder, at most 1.5 GB) → `LoopbackServer` (127.0.0.1, random path) → the same `AVPlayer`.
+
+`NativeHighResPlayback` keeps the page ahead of native and sends YouTube no request of its own.
+`NativePlayer.startHighRes` and `endHighRes` swap the streams at the same position; any error, a quality pick or
+leaving the app brings the normal one back. `NativeHighResTest.registerDecoder()` has to run before any player is
+made. Findings: PLAN.md, "Native 4K test". Steps: TESTING.md §54.
+
 ## 11. Failure modes to design for
 
 | Failure | Detection | Fallback |

@@ -57,6 +57,10 @@ struct ScriptLoader {
                 list.append(module)
             }
         }
+        #if ONLYU_NATIVE_VIDEO_SPIKE
+        // Test C: before the page's own scripts, so every media buffer is seen from the start.
+        list.insert(Module(name: "media-tap", injectionTime: .atDocumentStart, forMainFrameOnly: true), at: 0)
+        #endif
         return list
     }
 

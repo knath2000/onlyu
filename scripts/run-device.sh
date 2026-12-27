@@ -26,6 +26,16 @@ if [[ "${ONLYU_NATIVE_VIDEO_SPIKE:-0}" == "1" ]]; then
   SPIKE_SETTINGS=('SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) ONLYU_NATIVE_VIDEO_SPIKE')
 fi
 
+# Test V's clips are large and generated, so they are in the project only while a test build runs.
+CLIPS_IN_APP="Onlyu/Resources/vp9-clips"
+rm -rf "$CLIPS_IN_APP"
+if [[ "${ONLYU_NATIVE_VIDEO_SPIKE:-0}" == "1" ]]; then
+  scripts/make-vp9-clips.sh
+  trap 'rm -rf "$CLIPS_IN_APP"' EXIT
+  mkdir -p "$CLIPS_IN_APP"
+  cp build/vp9-clips/*.m4s build/vp9-clips/*-init.mp4 "$CLIPS_IN_APP/"
+fi
+
 echo "==> Building $CONFIGURATION for $DEVICE_ID"
 xcodebuild \
   -project Onlyu.xcodeproj \

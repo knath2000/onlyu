@@ -1071,3 +1071,58 @@ was empty, as it also was from Home. Not tried there: 53.e.
 
 **Phone result (build 79, 2026-12-26):** the user reported it worked great. Which rows were run was not reported,
 and no Diagnostics log was reviewed.
+
+## 54. Native 4K tests (builds 80 to 82, test build only)
+
+Install with `ONLYU_NATIVE_VIDEO_SPIKE=1 ONLYU_LAUNCH=0 scripts/run-device.sh`, open Onlyu from the home screen,
+then three-finger double tap for Diagnostics. A later install without the variable removes the tests. Start with
+the phone cool and off the charger. Copy diagnostics after each test, before closing the app.
+
+**Test D (build 82; 81 always ended in `-11848`)** plays the open video in 1440p or 2160p in the native player.
+Open a 4K video in the native player, let it play, start the test and close the sheet. The picture changes over after a few seconds.
+
+| # | Steps | Go |
+|---|---|---|
+| 54.g | `n-r3ShtkYCw`: watch to the end | `highres-play` lines: `4K`, 3840x2026, `dropped=` under 0.5%, `stalls=0`, sound in sync |
+| 54.h | Seek far ahead, then back | Plays on within about 5 s, still in sync |
+| 54.i | Full screen, miniplayer, back | Picture stays 4K |
+| 54.j | Lock, or leave the app | Sound goes on; `normal stream at …` in the log |
+| 54.k | A 4K HDR video | Bright HDR picture, or a clean return to 1080p with `RESULT ended (…)` |
+| 54.l | A 4K video for 10 min | `lowest=` above 0, no SERIOUS thermal, `reloads=0` |
+
+**Test V** plays synthetic VP9 in AVPlayer. Close any video first. The numbers show at the bottom.
+
+| # | Steps | Go |
+|---|---|---|
+| 54.a | Test V, all sizes (15 min); just watch | 2160p30 and 1440p60: `RESULT finished`, under 0.5% dropped, 0 stalls, looks smooth |
+| 54.b | Same run, 2160p60 | Same; if not, native is limited to the sizes that pass |
+| 54.c | Test V, 2160p30 only: tap PiP, go Home, return | Picture keeps moving. The clips have no sound, so locking stops them |
+
+**Test C** copies the web player's data and throws it away. Open a 4K video (`n-r3ShtkYCw`), start the test, close
+the sheet; it takes 12 minutes. The web player takes over by itself. If the log says the page has no quality
+function, pick 2160p in the web player's own menu within 20 s.
+
+| # | Steps | Go |
+|---|---|---|
+| 54.d | Leave it playing | `copy` lines: 2160p, `ahead` 15 s or more, `lost=0.0MB`, no SERIOUS thermal |
+| 54.e | From about minute 4: full screen for 1 min, then the miniplayer for 1 min, then lock for 1 min | `got=` stays above 0 in each (`view=`, `app=`) |
+| 54.f | While it runs | The video looks and sounds as usual |
+
+`track` lines show the codec. No track lines while the video plays means
+YouTube's player works in a place the script can't reach (`src=`, `workers=`).
+
+Normal builds gain one line when a native video ends or closes: `playback size=… dropped=… stalls=…`.
+
+Mac checks: `scripts/tests/vp9/run.sh` (the clips and the server) and `scripts/tests/remux/run.sh` (WebM to fMP4,
+with the exact frame checked after seeks).
+
+**Seen in the iOS 27.3 simulator (signed out):** Test C, shortened: `n-r3ShtkYCw` at 3840x2026 VP9 in WebM, 90 MB copied with none lost, at most 12 ms per piece, the page 15 to 21 s ahead. Paused, it didn't
+load further ahead. Audio was Opus. Test V's screen and result line worked with an H.264 stand-in; the simulator
+has no VP9 decoder (`-11848`). It says nothing about heat, the phone's decoder, or the locked phone.
+
+In the simulator the tests start from launch variables: `ONLYU_HIGHRES_TEST` (`play:<video id>`, `copy:<video id>` or
+`clips:1440p60`) and `ONLYU_HIGHRES_SECONDS`.
+
+**Phone result (build 82, 2026-12-26):** Test D ran for 32 s at 3840x2026 (24 fps): `dropped=0 stalls=0`, `lowest=26s`,
+thermal nominal. Full screen and the miniplayer (54.i) and leaving the app (54.j, back in 0.42 s) worked, and the user
+said it seems to play fine. 54.g was not watched to the end. Not run: 54.h, 54.k, 54.l.

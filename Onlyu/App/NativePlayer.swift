@@ -177,6 +177,14 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     private var resumeAfterInterruption = false
     /// What was watched of the current video, until the page has reported it.
     private var history: WatchHistory?
+    #if ONLYU_NATIVE_VIDEO_SPIKE
+    /// YouTube's own stream, while the page's 4K data plays instead (Test D).
+    private var normalStream: URL?
+    /// Where the video is while one stream replaces the other.
+    private var swapTime: Double?
+    /// The 4K stream is no longer used, and why.
+    var onHighResEnd: ((String) -> Void)?
+    #endif
 
     private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -212,6 +220,10 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
 
     private func log(_ message: String, level: String = "info") {
         diagnostics.appendLog(script: "native-player", level: level, message: message)
+        #if ONLYU_NATIVE_VIDEO_SPIKE && targetEnvironment(simulator)
+        print("native-player \(message)")
+        fflush(stdout)
+        #endif
     }
 
     private func page(_ call: String, completion: ((Any?) -> Void)? = nil) {
@@ -783,6 +795,9 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     /// view, Picture in Picture and full screen stay as they are.
     func switchTo(videoId: String) {
         guard isActive, let player, let model, videoId.isYouTubeVideoID else { return }
+        #if ONLYU_NATIVE_VIDEO_SPIKE
+        forgetHighRes()
+        #endif
         reportHistory(final: true)
         history = nil
         serial += 1
@@ -1142,6 +1157,9 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     // MARK: Events
 
     private var position: Double {
+        #if ONLYU_NATIVE_VIDEO_SPIKE
+        if let swapTime { return swapTime }
+        #endif
         let seconds = player?.currentTime().seconds ?? 0
         return seconds.isFinite ? max(0, seconds) : 0
     }
@@ -1256,6 +1274,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         model?.hasEnded = true
         model?.showControls()
         log("ended")
+        logPlayback()
         publish()
         reportHistory()
         let endedSerial = serial
@@ -1266,6 +1285,80 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         // The queue may have taken over, which ends native.
         if isActive, serial == endedSerial, model?.autoplay == true { startUpNext() }
     }
+
+    /// How smoothly the video played: AVPlayer's own counts, added up over its quality changes.
+    private func logPlayback() {
+        guard hasStream, let item = player?.currentItem, let events = item.accessLog()?.events else { return }
+        log("playback size=\(Int(item.presentationSize.width))x\(Int(item.presentationSize.height)) " +
+            "dropped=\(events.reduce(0) { $0 + max(0, $1.numberOfDroppedVideoFrames) }) " +
+            "stalls=\(events.reduce(0) { $0 + max(0, $1.numberOfStalls) })")
+    }
+
+    #if ONLYU_NATIVE_VIDEO_SPIKE
+    // MARK: 4K from the page's own data (Test D, docs/PLAN.md)
+
+    /// Where the player is, or is seeking to.
+    var playhead: Double { seekTarget ?? position }
+    var isHighRes: Bool { normalStream != nil }
+    var playbackText: String {
+        guard let player, let item = player.currentItem else { return "no player" }
+        let event = item.accessLog()?.events.last
+        let rate = item.tracks.map { Double($0.currentVideoFrameRate) }.max() ?? 0
+        return "t=\(Int(position)) size=\(Int(item.presentationSize.width))x\(Int(item.presentationSize.height)) " +
+            "fps=\(String(format: "%.1f", rate)) dropped=\(event?.numberOfDroppedVideoFrames ?? 0) " +
+            "stalls=\(event?.numberOfStalls ?? 0) state=\(player.timeControlStatus.rawValue)"
+    }
+
+    /// Puts the 4K stream in the running player, at the same position.
+    func startHighRes(_ url: URL) {
+        guard isActive, hasStream, normalStream == nil,
+              let old = (player?.currentItem?.asset as? AVURLAsset)?.url else { return }
+        logPlayback()
+        normalStream = old
+        let item = AVPlayerItem(url: url)
+        // The page is only so far ahead.
+        item.preferredForwardBufferDuration = 20
+        swap(to: item, label: "4K")
+    }
+
+    private func endHighRes(_ reason: String) {
+        guard let normalStream else { return }
+        logPlayback()
+        forgetHighRes(reason)
+        let item = AVPlayerItem(url: normalStream)
+        swap(to: item, label: "normal")
+        loadTracks(item: item)
+    }
+
+    func leaveHighRes(_ reason: String) { endHighRes(reason) }
+
+    private func forgetHighRes(_ reason: String = "video closed") {
+        swapTime = nil
+        guard normalStream != nil else { return }
+        normalStream = nil
+        onHighResEnd?(reason)
+    }
+
+    private func swap(to item: AVPlayerItem, label: String) {
+        guard let player else { return }
+        let time = playhead
+        let playing = player.timeControlStatus != .paused
+        let startedAt = Date()
+        swapTime = time
+        seekTarget = nil
+        observe(item: item)
+        player.replaceCurrentItem(with: item)
+        player.seek(to: CMTime(seconds: time, preferredTimescale: 600),
+                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.player?.currentItem === item else { return }
+                self.swapTime = nil
+                self.log("\(label) stream at \(Int(time))s after \(String(format: "%.2f", Date().timeIntervalSince(startedAt)))s")
+            }
+        }
+        if playing { player.play() }
+    }
+    #endif
 
     private func startUpNext() {
         let serial = serial
@@ -1283,6 +1376,9 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
 
     private func failed(_ detail: String) {
         guard isActive else { return }
+        #if ONLYU_NATIVE_VIDEO_SPIKE
+        if normalStream != nil { return endHighRes(detail + (player?.currentItem.map(Self.streamError) ?? "")) }
+        #endif
         fail("The video stream stopped working.", detail: detail + (player?.currentItem.map(Self.streamError) ?? ""))
     }
 
@@ -1320,6 +1416,13 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     /// A video player still attached to its view is paused by iOS on lock, so it is detached
     /// until the app returns. Picture in Picture needs it attached.
     @objc private func appDidEnterBackground() {
+        #if ONLYU_NATIVE_VIDEO_SPIKE
+        // The page sleeps now, so nothing would feed it.
+        if normalStream != nil {
+            holdInBackground()
+            endHighRes("app in background")
+        }
+        #endif
         // Web video isn't started unseen, so it is ready and paused on return.
         failure?.playing = false
         if loadTask != nil, !isActive {
@@ -1360,6 +1463,11 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
             return
         }
         guard let source, let player else { return }
+        defer {
+            #if ONLYU_NATIVE_VIDEO_SPIKE
+            forgetHighRes()
+            #endif
+        }
         reportHistory(final: true)
         history = nil
         serial += 1
@@ -1368,6 +1476,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         let playing = resume == .fromStart || (!hasEnded && player.timeControlStatus != .paused)
         let rate = player.defaultRate
         log("exit (\(reason)) at \(Int(position))s")
+        if !hasEnded { logPlayback() }
         let cardLost = model?.isCard == true && reason == "failed"
 
         player.pause()
@@ -1723,6 +1832,11 @@ extension NativePlayer: NativePlayerControls {
         let size = model?.qualities.first { $0.height == height }?.size ?? .zero
         player?.currentItem?.preferredMaximumResolution = size
         model?.quality = size == .zero ? 0 : height
+        #if ONLYU_NATIVE_VIDEO_SPIKE
+        // Any pick goes back to YouTube's own stream; it keeps the ceiling.
+        if normalStream != nil { endHighRes("quality picked") }
+        player?.currentItem?.preferredMaximumResolution = size
+        #endif
         log("quality ceiling \(model?.quality ?? 0)")
     }
 

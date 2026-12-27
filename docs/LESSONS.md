@@ -52,6 +52,11 @@ Still to build: Phase 6 (hardening, diagnostics, polish). A native video player 
 - **Two system layers paint a solid band there:** UIKit's `scrollView.topEdgeEffect`, which has a public switch, and WebKit's color extension view, which needs the private `_setShouldSuppressTopColorExtensionView:`. Hiding only one leaves the band. If Apple removes the private one, the band returns and nothing else should break (build 78).
 - **Hardware VP9 works.** iOS 26.2+ decodes it in WebKit's GPU process even though the app-process check says otherwise. Hiding VP9 capped quality at 1080p; only AV1 is hidden.
 
+- **Register the VP9 decoder before making a player.** On iOS an `AVPlayer` made earlier never takes VP9, even in a new item (`-11848`). A Mac has no such limit, so only the phone showed it (build 82).
+- **AVPlayer plays VP9 and Opus only as fMP4 HLS,** not WebM, and `CODECS` must say `Opus`: `opus` also gives `-11848`.
+- **AVPlayer follows the playlist's times,** not those in the segments, so they have to be exact.
+- **AVPlayer gives up on a local server that is silent for 2 to 6 s.** Begin a late segment with empty `free` boxes.
+
 ## Lessons: YouTube
 
 - The controls overlay is created on the first tap, not at load.
@@ -78,6 +83,8 @@ Still to build: Phase 6 (hardening, diagnostics, polish). A native video player 
 
 - **Shorts has no pivot bar,** so there is no tab to click. A temporary link inside `ytm-app` is followed by YouTube's router without a page load (build 79, seen in the simulator).
 
+- **Native's stream has nothing above 1080p.** 1440p and 2160p come only as VP9 or AV1, which the page gets in its own session.
+
 ## Lessons: tools and testing
 
 - **Force failures to test them.** `ONLYU_NATIVE_FAIL=start|play|next` (Debug builds) showed bugs the harnesses missed (TESTING.md §45).
@@ -87,6 +94,7 @@ Still to build: Phase 6 (hardening, diagnostics, polish). A native video player 
 - **A Mac result doesn't prove the phone's.** The same request returned a stream on the Mac (Python and Swift) while the iPhone got the bot check.
 - **Keep the refusal reason readable.** Test H's status line is overwritten with `idle (stopped: hls-refused)`; the reason is in Recent logs, on the `hls response` line. Logs live in memory, so copy before closing or reinstalling.
 - **`iPhone … is not listed by devicectl`** can appear although the phone is paired. Running `run-device.sh` again has worked (cause unknown).
+- **Ask the phone directly.** `devicectl device process launch --console --terminate-existing -e '{…}'` runs a Debug build and prints its output on the Mac, so variants can be tried in one go (build 82).
 - **Install without launching:** `ONLYU_LAUNCH=0 scripts/run-device.sh`, then open from the home screen. A `devicectl` launch can leave a Debug build waiting for a debugger, looking frozen.
 - **Scripts and queue rules are tested on the Mac** (`scripts/test-scripts.sh`). Most Swift and everything iOS decides (audio session, PiP timing, lock screen) can only be checked on the phone.
 - **Harnesses assert script versions**, so a version bump needs the matching test edit.
@@ -108,6 +116,7 @@ Plan a stage, add logging where the cause is unknown, build with harness cases, 
 
 ## Known limits and open checks
 
+- Native 1440p and 2160p exist only in test builds (build 82), without captions or AirPlay. Not checked yet: 10 minutes of 4K60, heat, far seeks, HDR.
 - Videos whose page offers no direct audio link have no native audio handoff (build 64): a short gap is possible when locking from fullscreen or PiP.
 - HLS native playback is not yet shown to be dependable (PLAN.md, "HLS re-check").
 - With a three-dot menu open, YouTube's dimming stops below the status bar, leaving a faint edge there (build 78).

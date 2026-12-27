@@ -1191,3 +1191,22 @@ Only `https` addresses on youtube.com under `/api/stats/` are used. Addresses an
 - On leaving a video the paused web player sends a last report with the position where native took over
   (seen in the simulator: `cmt=0.712 final=1`). `XMLHttpRequest.open` puts native's position in it, until
   `restore()` gives the video back to the web player.
+
+## 13. `media-tap.js` — injected at document start, top frame, watch role, test builds only
+
+v0.2.0, for Tests C and D (TESTING.md §54). Only injected when built with `ONLYU_NATIVE_VIDEO_SPIKE`; the file is in
+every build's bundle but nothing loads it.
+
+- Wraps `addSourceBuffer`, `appendBuffer` and `changeType` on `MediaSource`, `ManagedMediaSource` and their
+  buffers. The page's call runs first with its own arguments; an error in the tap never reaches the page.
+- iPhones expose only `ManagedMediaSource` and `ManagedSourceBuffer`; the methods sit on classes without a global
+  name, so the hooks go wherever the prototype chain has them.
+- Counts what is appended (codec, bytes, kind of data). Between `start()` and
+  `stop()` it also posts copies, base64 in 512 KB pieces, to the `onlyuTap` handler. At most 64 MB wait; more is
+  dropped and counted.
+- After a loss, the rest of that cluster is skipped.
+- The page never appends the WebM seek index, so it is read from the page's own downloads as they pass
+  `ReadableStreamDefaultReader.read()`: `{index: <file size>, times: [ms]}`. The file size tells the formats apart.
+- `load(id, t)` mutes the page's video and loads it again at `t`, so everything is appended anew. `feed(t, stuck)`
+  moves the paused video to just before `t` when it isn't loading that part. `endFeed()` undoes both.
+- Encrypted video (`encrypted` event) is never copied. No addresses are read or logged.

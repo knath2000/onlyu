@@ -569,6 +569,51 @@ version passes on the phone, then removed.
 **First phone result (2026-12-25):** the native player, background play and lock screen background
 play were reported as working great. The remaining §39 checks are open.
 
+### Native 4K test (2026-12-26, builds 80 to 82): stage 2 plays on the phone, long run pending
+
+The native player tops out at 1080p. The app sets no cap: the stream it is given has nothing higher.
+
+| Checked 2026-12-26 with `n-r3ShtkYCw` (offers 2160p) | Result |
+| --- | --- |
+| `IOS_PRODUCER` HLS, from a Mac | H.264 only, up to 1920x1012 |
+| `IOS`, no cookies, from a Mac | Direct 2160p VP9 and AV1 links; the first 64 KB returned 206, the middle 403 |
+| `ANDROID_VR`, `WEB`, no cookies, from a Mac | Bot check; "page needs to be reloaded" |
+| Synthetic VP9 up to 2160p60 as fMP4 HLS in AVPlayer, on a Mac | Plays, no dropped frames in 8 s each |
+
+The 403 probably means a proof token is wanted (not proven); that isn't worked around. The page already gets 4K
+VP9 in its own session, so the idea is: page data → native → fMP4 → HLS server inside the app → AVPlayer.
+On iOS 26.2+ `VTRegisterSupplementalVideoDecoderIfAvailable` makes VP9 available to the app; AVPlayer takes it
+as fMP4 HLS, not WebM.
+
+- **Stage 1 (build 80):** Test V (can the phone play VP9 in AVPlayer) and Test C (can the page's data be copied
+  fast enough), TESTING.md §54. Test builds only.
+  Partial phone results (iPhone 14 Pro, iOS 27.4): 1440p60 for 18 s, 60 fps, nothing dropped, `hardware=1`; the web
+  player got 2160p HDR at about 31 Mbps, 10.6 to 13.8 s ahead, and dropped 56 of 1899 frames. 2160p, copying, full
+  screen, miniplayer, lock and heat were not reached. The user chose to go on as if both had passed.
+- **Stage 2 (builds 81 and 82):** Test D, one video end to end, still behind the flag.
+  - `NativeHighResPlayback` moves the page's paused player along ahead of native, so the page decodes no video.
+    `HighResStream` + `WebMRemuxer` turn what it appends into fMP4 HLS, `LoopbackServer` serves it.
+  - Audio is the page's Opus rather than the normal stream's, so there is one clock.
+  - AVPlayer goes by the playlist's times, not those in the segments, so the real seek index is needed. The page
+    downloads it but never appends it; `media-tap.js` reads it as it passes.
+  - AVPlayer gives up on a server that is silent for 2 to 6 s, so a segment that isn't there yet is begun with empty boxes.
+  - `CODECS` must say `Opus` (not `opus`). HDR needs `VIDEO-RANGE` and `FRAME-RATE`; untested, as a Mac without an
+    HDR screen refuses it (`-11868`).
+  - Back to the normal stream at the same place: on any error, when the page stops sending, when a quality is
+    picked, and when the app leaves the screen.
+  - Seen on a Mac, fed by the simulator's page: `n-r3ShtkYCw` at 3840x2026 for 43 s and a 4K60 video for 24 s, with
+    sound, nothing dropped; far seeks took 3.3 and 4.6 s.
+  - Build 81 on the phone: the 4K data was there in 2 s, then `-11848`. On iOS a player made before the VP9 decoder
+    is registered never takes VP9, even in a new item; a Mac has no such limit. Build 82 registers it at launch. A
+    synthetic 2160p30 stream with Opus then played on the phone in a player that had shown H.264, and after a seek.
+  - Build 82 on the phone (iPhone 14 Pro, iOS 27.4): `n-r3ShtkYCw` at 3840x2026, 24 fps, for 32 s: nothing dropped,
+    no stalls, 26 s or more ahead, nominal heat. 4K was in place 4 s after the start. Full screen and the miniplayer
+    kept it; leaving the app went back to the normal stream at the same place in 0.42 s. The user saw no problems.
+    Still open: seeks, 10 minutes, heat, 4K60, HDR.
+  - Not there in 4K: captions, AirPlay, coming back to 4K after leaving the app.
+- **Stage 3:** 1440p and 2160p in the native quality menu, back to today's stream on lock, AirPlay or any trouble.
+- **If a gate fails:** stop; the alternative is native controls over the web player's picture.
+
 ### Phase 1 — Native video player, opt-in (watch screen only) ⛔ not started (Phase 0 no-go; do not start)
 
 **Goal:** a working native video layer over the existing watch page, behind an opt-in setting,

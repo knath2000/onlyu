@@ -569,6 +569,10 @@ final class BrowserController: NSObject {
     var onQueuePrevious: ((Double) -> Bool)?
     private var nativeVideoSpike: NativeVideoSpike!
     private var nativePlayer: NativePlayer!
+    #if ONLYU_NATIVE_VIDEO_SPIKE
+    private var highResTest: NativeHighResTest!
+    private var highResPlayback: NativeHighResPlayback!
+    #endif
     /// Set by `BrowserModel`: whether a video ending now moves the queue on.
     var onQueueWillAdvance: ((String) -> Bool)?
 
@@ -633,6 +637,17 @@ final class BrowserController: NSObject {
         nativeVideoSpike.onOverlayChange = { [weak self] active in
             self?.nativeVideoOverlayChanged(active)
         }
+        #if ONLYU_NATIVE_VIDEO_SPIKE
+        NativeHighResTest.registerDecoder()
+        highResTest = NativeHighResTest(
+            webViewProvider: { [weak self] in self?.watchWebView },
+            presentation: { [weak self] in self.map { "\($0.watchPresentation)" } ?? "-" },
+            diagnostics: diagnostics
+        )
+        highResPlayback = NativeHighResPlayback(webViewProvider: { [weak self] in self?.watchWebView },
+                                                player: nativePlayer, tap: highResTest, diagnostics: diagnostics)
+        runHighResTestAtLaunch()
+        #endif
 
         let controller = configuration.userContentController
         controller.add(WeakScriptMessageHandler(self), name: WebViewConfigurationBuilder.bridgeName)
@@ -881,6 +896,9 @@ final class BrowserController: NSObject {
         if let existing = watchWebView { return existing }
         let configuration = WebViewConfigurationBuilder.makeConfiguration(scriptLoader: scriptLoader, role: "watch")
         configuration.userContentController.add(WeakScriptMessageHandler(self), name: WebViewConfigurationBuilder.bridgeName)
+        #if ONLYU_NATIVE_VIDEO_SPIKE
+        configuration.userContentController.add(WeakScriptMessageHandler(highResTest), name: NativeHighResTest.tapHandlerName)
+        #endif
         if let ruleList { configuration.userContentController.add(ruleList) }
         let wv = WKWebView(frame: rootView.bounds, configuration: configuration)
         configure(wv, role: "watch")
@@ -2031,6 +2049,9 @@ final class BrowserController: NSObject {
                                   message: "spike is dormant after Phase 0 no-go (ONLYU_NATIVE_VIDEO_SPIKE=1 enables it)")
             return
         }
+        #if ONLYU_NATIVE_VIDEO_SPIKE
+        if runHighResTest(mode: mode) { return }
+        #endif
         let trim = videoId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let testMode = NativeVideoSpike.TestMode(rawValue: mode) else {
             diagnostics.setNativeVideoStatus("error: unknown mode \(mode)")
@@ -2099,8 +2120,64 @@ final class BrowserController: NSObject {
     }
 
     func stopNativeVideoSpike() {
+        #if ONLYU_NATIVE_VIDEO_SPIKE
+        highResPlayback.stop("stopped by hand")
+        if highResTest.isRunning {
+            highResTest.stop()
+            return
+        }
+        #endif
         nativeVideoSpike?.stop(restoreWeb: true, log: "ui-stop")
     }
+
+    #if ONLYU_NATIVE_VIDEO_SPIKE
+    /// For the simulator, where Diagnostics can't be opened: `ONLYU_HIGHRES_TEST` is a mode below,
+    /// or "copy:<video id>". `ONLYU_HIGHRES_SECONDS` shortens the run.
+    private func runHighResTestAtLaunch() {
+        guard let mode = ProcessInfo.processInfo.environment["ONLYU_HIGHRES_TEST"] else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            if mode.hasPrefix("play:") {
+                self?.openWatch(videoId: String(mode.dropFirst("play:".count)), source: "highres-test")
+                try? await Task.sleep(for: .seconds(12))
+                _ = self?.runHighResTest(mode: "play")
+            } else if mode.hasPrefix("copy:") {
+                self?.openWatch(videoId: String(mode.dropFirst("copy:".count)), source: "highres-test")
+                try? await Task.sleep(for: .seconds(15))
+                _ = self?.runHighResTest(mode: "copy")
+            } else {
+                _ = self?.runHighResTest(mode: mode)
+            }
+        }
+    }
+
+    /// Tests V and C. False if `mode` is another test's.
+    private func runHighResTest(mode: String) -> Bool {
+        let seconds = ProcessInfo.processInfo.environment["ONLYU_HIGHRES_SECONDS"].flatMap(Int.init)
+        if mode == "play" {
+            highResPlayback.start()
+            return true
+        }
+        if mode == "copy" {
+            guard watchWebView != nil, watchPresentation != .hidden else {
+                diagnostics.setNativeVideoStatus("Test C: open a 4K video first")
+                return true
+            }
+            // It measures the web player, so that has to be the one playing.
+            if nativePlayer.ownsPlayback { nativePlayer.useWebPlayer() }
+            highResTest.startCopy(minutes: seconds.map { Double($0) / 60 } ?? 10)
+            return true
+        }
+        guard mode.hasPrefix("clips:") else { return false }
+        guard watchPresentation == .hidden else {
+            diagnostics.setNativeVideoStatus("Test V: close the video first")
+            return true
+        }
+        highResTest.startClips(mode.dropFirst("clips:".count).split(separator: ",").map(String.init),
+                               seconds: seconds ?? 288)
+        return true
+    }
+    #endif
 
     private static func queryKeys(_ url: URL?) -> String {
         guard let url,
