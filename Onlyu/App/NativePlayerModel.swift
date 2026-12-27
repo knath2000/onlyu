@@ -101,6 +101,8 @@ protocol NativePlayerControls: AnyObject {
     func showSheet(_ sheet: NativePlayerSheet)
     func setSpeed(_ speed: Float)
     func setQuality(_ height: Int)
+    func setHigherQuality()
+    func setDataSaver()
     func selectCaption(_ index: Int?)
     func selectAudio(_ index: Int)
     func setLoop(_ loop: Bool)
@@ -128,6 +130,8 @@ final class NativePlayerModel {
     static let autoplayKey = "onlyu.native.autoplay"
     /// 1440 or 2160 when picked, for later videos too. 0 is neither.
     static let highQualityKey = "onlyu.native.quality"
+    /// That pick came from "Higher picture quality" rather than the Advanced list.
+    static let higherKey = "onlyu.native.quality.higher"
     static let captionsOnKey = "onlyu.native.captions.on"
     static let captionsLanguageKey = "onlyu.native.captions.language"
 
@@ -169,6 +173,12 @@ final class NativePlayerModel {
     var highQualities: [Int] = []
     /// 0 is Auto.
     var quality = 0
+    /// "Higher picture quality" is picked, for later videos too.
+    var picksHigher = UserDefaults.standard.bool(forKey: NativePlayerModel.higherKey)
+    /// "Data saver" is picked, for this video.
+    var savesData = false
+    /// What is on screen now, 0 until known.
+    var playingHeight = 0
     var speed: Float = 1
     var captions: [String] = []
     var caption: Int?
@@ -215,6 +225,8 @@ final class NativePlayerModel {
         qualities = []
         highQualities = []
         quality = 0
+        savesData = false
+        playingHeight = 0
         preview = nil
         scrubTime = nil
         countdown = nil

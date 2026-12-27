@@ -1160,6 +1160,10 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         let ranges = player.currentItem?.loadedTimeRanges.map(\.timeRangeValue) ?? []
         let buffered = ranges.map { $0.end.seconds }.filter(\.isFinite).max() ?? 0
         if model.buffered != buffered { model.buffered = buffered }
+        let size = player.currentItem?.presentationSize ?? .zero
+        // 1440p and 2160p go by their label: a wide film has fewer lines.
+        let height = isHighRes && model.quality > 0 ? model.quality : Int(min(size.width, size.height))
+        if model.playingHeight != height { model.playingHeight = height }
         if !model.cues.isEmpty {
             // Two lines at most, as YouTube rolls them.
             let now = model.time
@@ -1921,15 +1925,17 @@ extension NativePlayer: NativePlayerControls {
     func showSheet(_ kind: NativePlayerSheet) {
         guard let model, sheet == nil, var top = pageParent else { return }
         while let presented = top.presentedViewController { top = presented }
+        // The card slides in and out by itself, so UIKit's own animations are off.
         let view = NativePlayerSheetView(sheet: kind, model: model, controls: self) { [weak self] in
-            self?.sheet?.dismiss(animated: true)
+            self?.sheet?.dismiss(animated: false)
             self?.sheet = nil
         }
         let controller = UIHostingController(rootView: view)
-        controller.sheetPresentationController?.detents = [.medium(), .large()]
-        controller.sheetPresentationController?.prefersGrabberVisible = true
+        controller.modalPresentationStyle = .overFullScreen
+        controller.overrideUserInterfaceStyle = .dark
+        controller.view.backgroundColor = .clear
         sheet = controller
-        top.present(controller, animated: true)
+        top.present(controller, animated: false)
         model.showControls()
     }
 
@@ -1945,6 +1951,8 @@ extension NativePlayer: NativePlayerControls {
     /// a weak connection can still go lower.
     func setQuality(_ height: Int) {
         guard let model else { return }
+        pickHigher(false)
+        model.savesData = false
         let isHigh = model.highQualities.contains(height)
         UserDefaults.standard.set(isHigh ? height : 0, forKey: NativePlayerModel.highQualityKey)
         model.quality = isHigh || model.qualities.contains { $0.height == height } ? height : 0
@@ -1957,6 +1965,38 @@ extension NativePlayer: NativePlayerControls {
             if !isHighRes { player?.currentItem?.preferredMaximumResolution = ceiling }
         }
         onHighResPick?()
+    }
+
+    /// The best there is, up to 2160p, for this video and later ones. A video that stops at 1080p plays
+    /// without a limit.
+    func setHigherQuality() {
+        guard let model else { return }
+        pickHigher(true)
+        model.savesData = false
+        UserDefaults.standard.set(2160, forKey: NativePlayerModel.highQualityKey)
+        log("quality higher")
+        if !isHighRes {
+            model.quality = 0
+            player?.currentItem?.preferredMaximumResolution = ceiling
+        }
+        if let best = model.highQualities.max(), let block = highResBlock, block != "loading" {
+            showMessage("\(best)p isn\u{2019}t available with \(block).")
+        }
+        onHighResPick?()
+    }
+
+    /// Up to 480p, or the lowest this video has. For this video only.
+    func setDataSaver() {
+        guard let model else { return }
+        let heights = model.qualities.map(\.height)
+        guard let height = heights.filter({ $0 <= 480 }).max() ?? heights.min() else { return }
+        setQuality(height)
+        model.savesData = true
+    }
+
+    private func pickHigher(_ higher: Bool) {
+        model?.picksHigher = higher
+        UserDefaults.standard.set(higher, forKey: NativePlayerModel.higherKey)
     }
 
     /// 1440p/2160p didn't work for this video.

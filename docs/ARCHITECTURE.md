@@ -475,6 +475,8 @@ Onlyu/
     NowPlayingCenter.swift            Lock-screen commands, Now Playing info and artwork
     BackgroundPlaybackKeeper.swift    Background task, resume retries, interruption handling (Phase 3)
     NativePlayer.swift                The native player (see §10)
+    NativePlayerCard.swift            The card its menus are on, and their icons
+    NativePlayerSheets.swift          The menu pages
     NativeStreamRequest.swift         Its one request per video to YouTube, and the request log entry
   Web/
     WebViewContainer.swift            UIViewRepresentable bridge to SwiftUI
@@ -586,6 +588,14 @@ first, and the web player takes over by itself, with a message, when native does
   the stream's own media selections, plus YouTube's automatic captions (build 69, below). Autoplay (remembered,
   on by default) moves on 5 s after the end when the queue didn't. Next and previous use
   `remoteNext()` / `remotePrevious()`; past 3 s, previous restarts in place.
+- **Menus (build 85):** settings, captions and chapters are pages of one card laid out like the YouTube app's
+  (`NativePlayerCard`, `NativePlayerSheetView`), presented over the page without UIKit's animation; the card slides
+  itself in and out. A chevron row swaps the page inside it. Rows are system type; the headings are condensed bold
+  because YouTube's own typeface can't be shipped. Icons are drawn as paths. The web player's menu is YouTube's own.
+- **Quality choices (build 85):** "Higher picture quality" saves 2160 in `onlyu.native.quality` plus
+  `onlyu.native.quality.higher`; a video that stops at 1080p plays without a limit, as in Auto. "Data saver" is a 480p
+  ceiling for the current video. "Advanced" is the list of heights. The number shown is what plays, so after
+  a change it follows only once the video already loaded has run out.
 - **Auto-generated captions:** the stream doesn't carry them. Choosing the track makes native ask
   `autoCaptions(id)`, which turns it on in the paused web player, reads the answer to the player's
   own `timedtext` request, and puts the player's setting back. Native draws the lines itself, so

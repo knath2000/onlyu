@@ -122,8 +122,14 @@ Plan a stage, add logging where the cause is unknown, build with harness cases, 
 
 - A "nothing changed" flag must only be cleared by the pass that would have noticed the change. The top row rescans at most every 2 s, so a quicker pass leaves the flag set.
 
+## SwiftUI menus
+
+- iOS wraps text early to avoid a one-word last line. An explicit line break is needed to match another app's wrapping.
+- A menu row can be pressed while the card is still sliding in, so a scripted tap may land on another row. Wait for the slide first.
+
 ## Known limits and open checks
 
+- A native stream address can answer "not found" for one video while others play (`XDssAeL3gp0`, twice as the next video, 2026-12-27, simulator). The web player took over; the cause isn't known.
 - The hidden watch page's prewarm always timed out after 10 s because m.youtube.com fires `state-navigateend`, not the `yt-navigate-finish` / `yt-page-data-updated` the script waited for. Fixed in build 84 (`watch-lifecycle.js` 0.3.1) and seen working in the iOS 27.3 simulator (2026-12-26); not checked on the phone. Other scripts still listen for the `yt-*` events; whether anything depends on them is not checked.
 - Native 1440p and 2160p (build 83) have no captions of the stream's own and no AirPlay video; those play in up to 1080p. The user reported build 83 as good on the phone, but no result is recorded for 10 minutes of 4K60, heat, far seeks or HDR.
 - Videos whose page offers no direct audio link have no native audio handoff (build 64): a short gap is possible when locking from fullscreen or PiP.

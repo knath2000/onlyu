@@ -1209,3 +1209,25 @@ The few long waits happen both ways and are not explained. Native playback from 
 one); YouTube's bot check then sent the later videos to the web player, which took over as intended. Sound was not checked.
 
 The user said the result looks great and asked for it on the phone; the rows above stay open until there is a phone result.
+
+## 58. Menus like the YouTube app's (build 85, 2026-12-27)
+
+Installed on the phone 2026-12-27; no phone result is recorded yet.
+
+| # | Steps on the phone | Go |
+|---|---|---|
+| 58.a | Cog, upright and in landscape full screen, next to the YouTube app | Same place, size, colours and rows (no On-the-go) |
+| 58.b | Quality, Higher picture quality on a 4K video, while it plays | 2160p after a few seconds, no pause; the menu says 2160p |
+| 58.c | Then open another 4K video, and restart the app | Higher is still ticked, 2160p by itself |
+| 58.d | Data saver, then open another video | 480p or less once the loaded part has played; the next video is on Auto |
+| 58.e | Drag the card down, starting on a row; tap outside it | It closes and the row isn't pressed |
+| 58.f | A video with many captions or chapters | The list scrolls; dragging the grabber still closes it |
+| 58.g | Lock screen, then Unlock | As before |
+
+**Seen in the iOS 27.3 simulator (signed in):** every page except Audio track; both orientations, and turning with the card
+open; closing by a tap outside and by a drag from a row; Lock screen; a chapter jump; the card closing when the next
+video began. Higher stayed ticked on another video after a restart, and Data saver didn't. Not seen: 1440p/2160p (no VP9
+decoder there), a video going down after Data saver, VoiceOver, Reduce Motion.
+
+One video (`XDssAeL3gp0`) fell back to the web player twice when it came next: its stream address answered "not found"
+(`NSURLErrorDomain -1100`). Once was with no menu open, and other videos went on natively, so it isn't the menu.
