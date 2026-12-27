@@ -19,6 +19,7 @@ A summary as of 2026-12-26 (build 79; the table does not list every build after 
 | Picture no longer stuck under running audio after returning from another app (build 46) | Confirmed by the user; cause not checked against a log |
 | Opening the player's settings menu no longer leaves the video paused (build 48) | Confirmed by the user; no log reviewed |
 | YouTube's fullscreen panel no longer drawn over the inline watch page (build 56) | Confirmed by the user; no log reviewed |
+| 1440p and 2160p in the native quality menu, with hidden switches on lock and unlock (build 83) | User reported everything looks good; no log reviewed |
 | Playback carries through lock and unlock, inline and miniplayer (builds 57–58) | User reported it seemed to work; no log reviewed |
 | Pull-down on the title opens the native player's full screen (build 70) | Confirmed by the user; no log reviewed |
 | Native failure asks instead of switching to the web player (build 71) | User reported it works great; forced failures seen in the simulator only |
@@ -52,6 +53,8 @@ Still to build: Phase 6 (hardening, diagnostics, polish). A native video player 
 - **Two system layers paint a solid band there:** UIKit's `scrollView.topEdgeEffect`, which has a public switch, and WebKit's color extension view, which needs the private `_setShouldSuppressTopColorExtensionView:`. Hiding only one leaves the band. If Apple removes the private one, the band returns and nothing else should break (build 78).
 - **Hardware VP9 works.** iOS 26.2+ decodes it in WebKit's GPU process even though the app-process check says otherwise. Hiding VP9 capped quality at 1080p; only AV1 is hidden.
 
+- **Two players hide a change of stream.** `replaceCurrentItem` is silent until the new stream has loaded (0.42 s on the phone). A second player started in step at volume 0, then a 100 ms crossfade, had no gap on the Mac: offsets 0 to 7 ms (build 83).
+- **A launch argument beats a saved setting.** `-onlyu.native.quality 2160` also hides later writes to it, so a pick in the menu seemed to do nothing.
 - **Register the VP9 decoder before making a player.** On iOS an `AVPlayer` made earlier never takes VP9, even in a new item (`-11848`). A Mac has no such limit, so only the phone showed it (build 82).
 - **AVPlayer plays VP9 and Opus only as fMP4 HLS,** not WebM, and `CODECS` must say `Opus`: `opus` also gives `-11848`.
 - **AVPlayer follows the playlist's times,** not those in the segments, so they have to be exact.
@@ -116,7 +119,7 @@ Plan a stage, add logging where the cause is unknown, build with harness cases, 
 
 ## Known limits and open checks
 
-- Native 1440p and 2160p exist only in test builds (build 82), without captions or AirPlay. Not checked yet: 10 minutes of 4K60, heat, far seeks, HDR.
+- Native 1440p and 2160p (build 83) have no captions of the stream's own and no AirPlay video; those play in up to 1080p. The user reported build 83 as good on the phone, but no result is recorded for 10 minutes of 4K60, heat, far seeks or HDR.
 - Videos whose page offers no direct audio link have no native audio handoff (build 64): a short gap is possible when locking from fullscreen or PiP.
 - HLS native playback is not yet shown to be dependable (PLAN.md, "HLS re-check").
 - With a three-dot menu open, YouTube's dimming stops below the status bar, leaving a faint edge there (build 78).

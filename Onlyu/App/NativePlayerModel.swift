@@ -126,6 +126,8 @@ enum NativePlayerSheet { case settings, captions, chapters }
 @Observable
 final class NativePlayerModel {
     static let autoplayKey = "onlyu.native.autoplay"
+    /// 1440 or 2160 when picked, for later videos too. 0 is neither.
+    static let highQualityKey = "onlyu.native.quality"
     static let captionsOnKey = "onlyu.native.captions.on"
     static let captionsLanguageKey = "onlyu.native.captions.language"
 
@@ -163,6 +165,8 @@ final class NativePlayerModel {
     /// Seconds left before autoplay moves on.
     var countdown: Int?
     var qualities: [VideoQuality] = []
+    /// 2160 and 1440, when the page has them (NativeHighResPlayback).
+    var highQualities: [Int] = []
     /// 0 is Auto.
     var quality = 0
     var speed: Float = 1
@@ -209,6 +213,7 @@ final class NativePlayerModel {
         audioTracks = []
         audioTrack = 0
         qualities = []
+        highQualities = []
         quality = 0
         preview = nil
         scrubTime = nil

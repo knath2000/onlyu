@@ -595,17 +595,26 @@ first, and the web player takes over by itself, with a message, when native does
 - **Lock:** the player is detached from its layer except in Picture in Picture or AirPlay. A native start
   off screen leaves it detached. If native mode ends off screen other than by failing, `takeOverFromNative()` gives the page its background cycle and lock screen controls.
 
-### 1440p and 2160p from the page's data (builds 80 to 82, test builds only)
+### 1440p and 2160p from the page's data (build 83)
 
-YouTube's stream for native stops at 1080p. With `ONLYU_NATIVE_VIDEO_SPIKE`, Test D plays what the page itself loads:
+YouTube's stream for native stops at 1080p. On iOS 26.2 or later the quality menu also has what the page itself can load:
 
 `media-tap.js` (copies the WebM the paused page appends) → `WebMRemuxer` → `HighResStream` (fMP4 HLS, segments in a
-temporary folder, at most 1.5 GB) → `LoopbackServer` (127.0.0.1, random path) → the same `AVPlayer`.
+temporary folder, at most 1.5 GB) → `LoopbackServer` (127.0.0.1, random path) → `AVPlayer`.
 
-`NativeHighResPlayback` keeps the page ahead of native and sends YouTube no request of its own.
-`NativePlayer.startHighRes` and `endHighRes` swap the streams at the same position; any error, a quality pick or
-leaving the app brings the normal one back. `NativeHighResTest.registerDecoder()` has to run before any player is
-made. Findings: PLAN.md, "Native 4K test". Steps: TESTING.md §54.
+- `NativeHighResPlayback` decides when it plays and keeps the page ahead of native. It sends YouTube no request of its
+  own. The pick is kept in `onlyu.native.quality`; a video without that height gets the next one down, or Auto.
+- `NativeHighResPlayback.registerDecoder()` has to run before any player is made.
+- **Changing streams (`SeamlessSwitch`).** Replacing the item in a player is silent until the new one has loaded. So a
+  second player loads the new stream at volume 0, starts in step with the first (`setRate(_:time:atHostTime:)`), and the
+  volumes cross once the two clocks are within 40 ms. `NativePlayer.adopt` then moves its observers over, and
+  `NativePlayerSurface` puts the new picture in front once it is ready. A paused or broken player is swapped directly.
+- **Off screen** the page may sleep, so nothing is asked of it. The stream plays on from what is loaded; with 18 s left
+  native moves to the normal stream. Paused off screen it moves at once, as iOS may suspend the app and its server. On
+  return it loads and moves up again. The audio session isn't touched.
+- **Normal stream only:** the stream's own captions, another audio track, AirPlay video, and a `critical` thermal state.
+
+Findings: PLAN.md, "Native 4K test". Steps: TESTING.md §55.
 
 ## 11. Failure modes to design for
 

@@ -133,9 +133,6 @@ struct DiagnosticsView: View {
                 onNativeVideoSpike("hls", spikeVideoId)
             }
             #if ONLYU_NATIVE_VIDEO_SPIKE
-            Button("Test D: play this video in 4K, native player") {
-                onNativeVideoSpike("play", spikeVideoId)
-            }
             Button("Test V: VP9 in AVPlayer, all sizes (15 min)") {
                 onNativeVideoSpike("clips:1440p60,2160p30,2160p60", spikeVideoId)
             }
@@ -143,9 +140,6 @@ struct DiagnosticsView: View {
                 Button("Test V: \(clip.name) only (5 min)") {
                     onNativeVideoSpike("clips:\(clip.name)", spikeVideoId)
                 }
-            }
-            Button("Test C: copy the page's 4K data (12 min)") {
-                onNativeVideoSpike("copy", spikeVideoId)
             }
             #endif
             Button("Probe formats (log only)") {

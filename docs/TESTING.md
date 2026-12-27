@@ -1074,6 +1074,8 @@ and no Diagnostics log was reviewed.
 
 ## 54. Native 4K tests (builds 80 to 82, test build only)
 
+**Since build 83** Tests C and D are gone: 1440p and 2160p are in the quality menu (§55). Test V is still in test builds.
+
 Install with `ONLYU_NATIVE_VIDEO_SPIKE=1 ONLYU_LAUNCH=0 scripts/run-device.sh`, open Onlyu from the home screen,
 then three-finger double tap for Diagnostics. A later install without the variable removes the tests. Start with
 the phone cool and off the charger. Copy diagnostics after each test, before closing the app.
@@ -1126,3 +1128,38 @@ In the simulator the tests start from launch variables: `ONLYU_HIGHRES_TEST` (`p
 **Phone result (build 82, 2026-12-26):** Test D ran for 32 s at 3840x2026 (24 fps): `dropped=0 stalls=0`, `lowest=26s`,
 thermal nominal. Full screen and the miniplayer (54.i) and leaving the app (54.j, back in 0.42 s) worked, and the user
 said it seems to play fine. 54.g was not watched to the end. Not run: 54.h, 54.k, 54.l.
+
+## 55. 1440p and 2160p in the quality menu (build 83)
+
+A normal build: `ONLYU_LAUNCH=0 scripts/run-device.sh`. Use headphones and `n-r3ShtkYCw`. Copy diagnostics at the end:
+`stream at …s without a break: offset=…ms` is a hidden switch, `stream at …s after …s` a direct one, which is only right
+when paused.
+
+| # | Steps | Go |
+|---|---|---|
+| 55.a | Settings, Quality, 2160p while it plays | No pause, no black flash |
+| 55.b | Lock for 10 s, unlock | No pause either way; still 2160p |
+| 55.c | Lock for 2 min, unlock | No pause on lock, about 30 s later, on unlock, or when 2160p returns a few seconds after |
+| 55.d | Lock and unlock five times quickly | No pause, no doubled sound |
+| 55.e | Locked: pause, wait a minute, play; then next video | Plays on; 2160p again after unlock |
+| 55.f | Go Home (Picture in Picture), wait a minute, return | Picture and sound carry on |
+| 55.g | Open another 4K video | 2160p by itself after a few seconds |
+| 55.h | Seek far; 1.5x speed | Plays on within about 5 s |
+| 55.i | Captions on; AirPlay to a TV | Up to 1080p; captions show a message |
+| 55.j | Quality Auto, then open another video | Stays in the normal stream |
+| 55.k | A 4K60 video for 10 min | `dropped=` under 0.5%, `stalls=0`, no SERIOUS thermal |
+
+**Device feedback (2026-12-26):** the user reported that everything looks good. No log was reviewed, and which rows were run
+was not recorded, so the rows stay open.
+
+Mac: `scripts/tests/switch/run.sh` and `scripts/tests/remux/run.sh`, one at a time: both go by the clock.
+
+In the simulator, which has no VP9 decoder, a test build started with `ONLYU_HIGHRES_TEST=play:<video id>` and
+`ONLYU_HIGHRES_SWAP=same` moves to a second copy of the normal stream instead; `ONLYU_HIGHRES_SWAP=1` shows the failure.
+
+**Seen in the iOS 27.3 simulator (2026-12-26, signed out, second copy of the normal stream in place of VP9):** every
+switch while playing logged `offset=0ms`. The remembered 1440p started by itself at 3 s; 1440p to 2160p, Auto (which clears
+the pick and the temporary files) and a seek from 1:00 to about 2:15 worked. Off screen it played on for 40 s and moved to
+the normal stream with 18 s left; back in the app it moved up again about 4 s later. Left while paused, it went back and up
+again, still paused. Not seen: the message after a failure, captions, the next video. Two of five starts met YouTube's bot
+check and played in the web player.

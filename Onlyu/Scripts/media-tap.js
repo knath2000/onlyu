@@ -1,15 +1,14 @@
 // Onlyu — media-tap.js
-// Injection: document start, top frame, watch web view, test builds only (ONLYU_NATIVE_VIDEO_SPIKE).
-// Spec: docs/USERSCRIPTS.md §13. Native side: App/NativeHighResTest.swift (Test C) and
-// App/NativeHighResPlayback.swift (Test D).
+// Injection: document start, top frame, watch web view, iOS 26.2 or later.
+// Spec: docs/USERSCRIPTS.md §13. Native side: App/NativeHighResPlayback.swift.
 //
-// Lets the video data YouTube's own player receives feed a native 4K player, or measures it.
+// Lets the video data YouTube's own player receives feed the native player in 1440p or 2160p.
 // It watches what the page appends to its media buffers and, only while native asks for it, posts
 // copies. The page's own call always goes first and unchanged. Encrypted video is never copied.
 (function () {
   'use strict';
 
-  var VERSION = '0.2.0';
+  var VERSION = '0.3.0';
   var SCRIPT = 'media-tap';
   var CHUNK = 512 * 1024;
   // Copies waiting to be sent. Past this they are dropped and counted, so memory stays bounded.
@@ -298,15 +297,30 @@
 
   function stop() { copying = false; queue = []; queued = 0; }
 
-  // The highest quality the page offers up to 2160p. Null if its player has no such function.
-  function askQuality() {
+  var LEVELS = { 2160: 'hd2160', 1440: 'hd1440' };
+
+  function levels() {
+    try { return player().getAvailableQualityLevels() || []; } catch (e) { return []; }
+  }
+
+  // Which of 2160 and 1440 the page has for this video, as "2160,1440". Null while it shows another.
+  function offers(videoId) {
     try {
-      var p = player();
-      var levels = p.getAvailableQualityLevels();
-      var pick = ['hd2160', 'hd1440'].filter(function (q) { return levels.indexOf(q) !== -1; })[0] || levels[0];
-      if (!pick) { return null; }
-      p.setPlaybackQualityRange(pick, pick);
-      return pick + ' of ' + levels.join(',');
+      if (encrypted || player().getVideoData().video_id !== videoId) { return null; }
+      var has = levels();
+      return [2160, 1440].filter(function (height) { return has.indexOf(LEVELS[height]) !== -1; }).join(',');
+    } catch (e) { return null; }
+  }
+
+  // Null if the page doesn't have that height, or its player has no such function.
+  function askQuality(height) {
+    try {
+      var has = levels();
+      var pick = LEVELS[height];
+      // The list is empty for a moment after a load.
+      if (!pick || (has.length && has.indexOf(pick) === -1)) { return null; }
+      player().setPlaybackQualityRange(pick, pick);
+      return pick + ' of ' + has.join(',');
     } catch (e) { return null; }
   }
 
@@ -339,14 +353,6 @@
     });
   }
 
-  function seekBy(seconds) {
-    var v = video();
-    var target = v.currentTime + seconds;
-    var p = player();
-    if (p && typeof p.seekTo === 'function') { p.seekTo(target, true); } else { v.currentTime = target; }
-    return target;
-  }
-
   // ---------------------------------------------------------------------------
   // Feeding native. The page's video stays paused (native-player.js holds it) and is moved along
   // just ahead of native, so that it loads the next part without playing it.
@@ -362,17 +368,17 @@
   }
 
   // Loads the same video again from `time`: what the page has already is not sent twice.
-  function load(videoId, time) {
+  function load(videoId, time, height) {
     var p = player();
     if (!p || typeof p.loadVideoById !== 'function' || encrypted) { return false; }
-    if (!copying && !start()) { return false; }
-    mute();
     // Before, because the list is empty for a moment after.
-    var asked = askQuality();
-    p.loadVideoById({ videoId: videoId, startSeconds: Math.max(0, time) });
-    askQuality();
+    var asked = askQuality(height);
+    if (!asked || (!copying && !start())) { return false; }
     mute();
-    return asked || true;
+    p.loadVideoById({ videoId: videoId, startSeconds: Math.max(0, time) });
+    askQuality(height);
+    mute();
+    return asked;
   }
 
   // Native lacks the data from `time` on. `stuck`: nothing came for a while.
@@ -397,7 +403,7 @@
   }
 
   window.__onlyuMediaTap = {
-    version: VERSION, start: start, stop: stop, askQuality: askQuality, stats: stats, seekBy: seekBy,
+    version: VERSION, start: start, stop: stop, askQuality: askQuality, stats: stats, offers: offers,
     load: load, feed: feed, endFeed: endFeed
   };
   post({ type: 'scriptInstalled', script: SCRIPT, version: VERSION });

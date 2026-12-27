@@ -1,4 +1,3 @@
-#if ONLYU_NATIVE_VIDEO_SPIKE
 import Foundation
 
 /// One video as an HLS stream on this device, filled from the page's own WebM data.
@@ -53,8 +52,8 @@ final class HighResStream: @unchecked Sendable {
     private var received = 0
     private var stopped = false
     private let folder: URL
-    /// A video is taken only if its longer side is over this: the page starts lower than asked.
-    private var minimumSide: Int
+    /// 2160 or 1440. Only a video of that size is taken: the page starts lower than asked.
+    private let height: Int
     private let log: (String) -> Void
     private var server: LoopbackServer?
 
@@ -62,8 +61,8 @@ final class HighResStream: @unchecked Sendable {
     /// About 6 minutes at 30 Mbps. Past it, what is furthest from the playhead goes.
     private static let maxBytes = 1_500_000_000
 
-    init(minimumSide: Int, log: @escaping (String) -> Void) throws {
-        self.minimumSide = minimumSide
+    init(height: Int, log: @escaping (String) -> Void) throws {
+        self.height = height
         self.log = log
         let temporary = FileManager.default.temporaryDirectory
         // Left over if the app was closed mid-video.
@@ -118,17 +117,17 @@ final class HighResStream: @unchecked Sendable {
         feed.parser.append(data, starts: starts)
     }
 
-    func expect(over side: Int) {
-        lock.lock()
-        defer { lock.unlock() }
-        minimumSide = side
-    }
-
     /// Where the segments of the WebM file of this size start. Comes before the file's header.
     func addIndex(fileSize: Int, times: [Int]) {
         lock.lock()
         defer { lock.unlock() }
         indexes[fileSize] = times
+    }
+
+    /// As YouTube names it. Wide films are lower than that, and 4:3 ones narrower.
+    static func height(_ width: Int, _ height: Int) -> Int {
+        let long = max(width, height), short = min(width, height)
+        return long > 2560 || short > 1440 ? 2160 : long > 1920 || short > 1080 ? 1440 : 1080
     }
 
     private static func codec(_ mime: String) -> String {
@@ -141,7 +140,7 @@ final class HighResStream: @unchecked Sendable {
         head.cues = indexes[head.fileSize] ?? []
         let known = head.isVideo ? video : audio
         let fits = head.isVideo
-            ? head.codec == "V_VP9" && max(head.width, head.height) > minimumSide
+            ? head.codec == "V_VP9" && Self.height(head.width, head.height) == height
             : head.codec == "A_OPUS"
         if let known {
             // Another bitrate of the same thing fits in; anything else would need a new playlist.
@@ -290,6 +289,8 @@ final class HighResStream: @unchecked Sendable {
         /// Milliseconds: the first gap within the asked range, and how far it is filled from its start.
         var missing: Int?
         var filled = 0
+        /// Filled up to the end of the video.
+        var reachesEnd = false
         var waiting = 0
         /// On disk, and everything the page sent.
         var bytes = 0
@@ -317,9 +318,9 @@ final class HighResStream: @unchecked Sendable {
             while index < count, track.ready[index] != nil { index += 1 }
             if index < count { gap = min(gap ?? .max, track.start(index)) }
         }
+        state.reachesEnd = gap == nil
         state.filled = max(0, (gap ?? head.duration) - from)
         if let gap, gap < from + ahead { state.missing = gap }
         return state
     }
 }
-#endif

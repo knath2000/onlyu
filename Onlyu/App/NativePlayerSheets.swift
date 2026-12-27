@@ -28,7 +28,7 @@ struct NativePlayerSheetView: View {
     private var settings: some View {
         List {
             NavigationLink { qualityList } label: {
-                row("Quality", "slider.horizontal.3", model.quality == 0 ? "Auto" : "Up to \(model.quality)p")
+                row("Quality", "slider.horizontal.3", qualityText)
             }
             NavigationLink { speedList } label: {
                 row("Playback speed", "speedometer", Self.speedText(model.speed))
@@ -64,9 +64,17 @@ struct NativePlayerSheetView: View {
         .navigationTitle("Settings")
     }
 
+    private var qualityText: String {
+        if model.quality == 0 { return "Auto" }
+        return model.highQualities.contains(model.quality) ? "\(model.quality)p" : "Up to \(model.quality)p"
+    }
+
     private var qualityList: some View {
         List {
             choice("Auto", model.quality == 0) { controls?.setQuality(0) }
+            ForEach(model.highQualities, id: \.self) { height in
+                choice("\(height)p", model.quality == height) { controls?.setQuality(height) }
+            }
             ForEach(model.qualities, id: \.height) { quality in
                 choice("Up to \(quality.height)p", model.quality == quality.height) {
                     controls?.setQuality(quality.height)

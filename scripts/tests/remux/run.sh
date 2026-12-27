@@ -17,6 +17,6 @@ if [[ ! -f "$out/done2" ]]; then
 fi
 bin="$(mktemp -d)"
 trap 'rm -rf "$bin"' EXIT
-swiftc -suppress-warnings -D ONLYU_NATIVE_VIDEO_SPIKE -o "$bin/remux" Onlyu/App/WebMRemuxer.swift \
+swiftc -suppress-warnings -o "$bin/remux" Onlyu/App/WebMRemuxer.swift \
   Onlyu/App/HighResStream.swift Onlyu/App/LoopbackServer.swift scripts/tests/remux/main.swift
 "$bin/remux" "$out"

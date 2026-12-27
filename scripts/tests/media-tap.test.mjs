@@ -146,11 +146,20 @@ const cluster = Uint8Array.from([0x1F, 0x43, 0xB6, 0x75, 5, 6, 7, 8, 9]);
 // 6. Quality, and a page without those functions.
 {
   const page = makePage();
-  assert.equal(page.tap.askQuality(), null);
+  assert.equal(page.tap.askQuality(2160), null);
+  assert.equal(page.tap.offers('abc'), null);
   let asked;
-  page.player = { getAvailableQualityLevels: () => ['hd2160', 'hd1440', 'hd1080'], setPlaybackQualityRange: (a, b) => { asked = [a, b]; } };
-  assert.equal(page.tap.askQuality(), 'hd2160 of hd2160,hd1440,hd1080');
+  page.player = { getVideoData: () => ({ video_id: 'abc' }), getAvailableQualityLevels: () => ['hd2160', 'hd1440', 'hd1080'], setPlaybackQualityRange: (a, b) => { asked = [a, b]; } };
+  assert.equal(page.tap.askQuality(2160), 'hd2160 of hd2160,hd1440,hd1080');
   assert.deepEqual([...asked], ['hd2160', 'hd2160']);
+  assert.equal(page.tap.askQuality(1440), 'hd1440 of hd2160,hd1440,hd1080');
+  assert.deepEqual([...asked], ['hd1440', 'hd1440']);
+  assert.equal(page.tap.askQuality(1080), null, 'only the two above 1080p');
+  assert.equal(page.tap.offers('abc'), '2160,1440');
+  assert.equal(page.tap.offers('def'), null, 'the page still shows another video');
+  page.player.getAvailableQualityLevels = () => ['hd1440', 'large'];
+  assert.equal(page.tap.offers('abc'), '1440');
+  assert.equal(page.tap.askQuality(2160), null, 'not offered');
 }
 
 // 7. On an iPhone, where the methods belong to classes without a global name.
@@ -218,8 +227,10 @@ const cluster = Uint8Array.from([0x1F, 0x43, 0xB6, 0x75, 5, 6, 7, 8, 9]);
     loadVideoById: (what) => { calls.push({ ...what }); levels = []; }, seekTo: (t) => calls.push(t)
   };
   assert.equal(page.tap.feed(30, false), null, 'not before loading');
-  assert.equal(page.tap.load('abc', 12.5), 'hd2160 of hd2160,hd1080');
-  assert.deepEqual(calls, ['hd2160', { videoId: 'abc', startSeconds: 12.5 }]);
+  assert.equal(page.tap.load('abc', 12.5, 1440), false, 'not in 1440p');
+  assert.deepEqual(calls, [], 'and left alone');
+  assert.equal(page.tap.load('abc', 12.5, 2160), 'hd2160 of hd2160,hd1080');
+  assert.deepEqual(calls, ['hd2160', { videoId: 'abc', startSeconds: 12.5 }, 'hd2160']);
   assert.equal(page.video.muted, true);
   calls.length = 0;
   page.tap.feed(25, false);

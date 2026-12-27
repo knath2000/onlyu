@@ -1,4 +1,3 @@
-#if ONLYU_NATIVE_VIDEO_SPIKE
 import Foundation
 
 /// What a WebM header says about its one track.
@@ -301,4 +300,3 @@ enum FragmentedMP4 {
     private static func u32(_ v: Int) -> Data { Data([UInt8(v >> 24 & 0xFF), UInt8(v >> 16 & 0xFF), UInt8(v >> 8 & 0xFF), UInt8(v & 0xFF)]) }
     private static func u64(_ v: Int) -> Data { u32(v >> 32) + u32(v & 0xFFFFFFFF) }
 }
-#endif

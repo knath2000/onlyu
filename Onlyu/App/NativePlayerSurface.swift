@@ -6,8 +6,15 @@ import UIKit
 /// It moves between the watch page and the full screen view without restarting playback.
 @MainActor
 final class NativePlayerSurface: UIView, @preconcurrency AVPictureInPictureControllerDelegate {
-    override static var layerClass: AnyClass { AVPlayerLayer.self }
-    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    private final class Picture: UIView {
+        override static var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+
+    private var picture = Picture()
+    /// The next player's picture, behind the current one until it can be shown.
+    private var incoming: Picture?
+    var playerLayer: AVPlayerLayer { picture.playerLayer }
 
     private var pip: AVPictureInPictureController?
     private var possibleObservation: NSKeyValueObservation?
@@ -24,9 +31,59 @@ final class NativePlayerSurface: UIView, @preconcurrency AVPictureInPictureContr
         backgroundColor = .black
         isUserInteractionEnabled = false
         playerLayer.videoGravity = .resizeAspect
+        add(picture)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    private func add(_ picture: Picture) {
+        picture.frame = bounds
+        picture.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        insertSubview(picture, at: 0)
+    }
+
+    // MARK: Another player's picture
+
+    /// Off screen there is no picture to change, and Picture in Picture keeps its own layer.
+    func prepare(_ player: AVPlayer) {
+        discardPrepared()
+        guard !isPiPActive, playerLayer.player != nil else { return }
+        let next = Picture()
+        next.playerLayer.videoGravity = playerLayer.videoGravity
+        next.playerLayer.player = player
+        add(next)
+        incoming = next
+    }
+
+    /// Waits for the prepared picture, but not for long.
+    func waitForPrepared() async {
+        let deadline = Date().addingTimeInterval(3)
+        while let incoming, !incoming.playerLayer.isReadyForDisplay, Date() < deadline, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    func discardPrepared() {
+        incoming?.playerLayer.player = nil
+        incoming?.removeFromSuperview()
+        incoming = nil
+    }
+
+    /// `player` is the one playing now.
+    func adopt(_ player: AVPlayer) {
+        guard let next = incoming, !isPiPActive, playerLayer.player != nil else {
+            discardPrepared()
+            if playerLayer.player != nil { playerLayer.player = player }
+            return
+        }
+        incoming = nil
+        let old = picture
+        next.playerLayer.videoGravity = old.playerLayer.videoGravity
+        picture = next
+        pip?.contentSource = .init(playerLayer: next.playerLayer)
+        old.removeFromSuperview()
+        old.playerLayer.player = nil
+    }
 
     func attach(_ player: AVPlayer) {
         playerLayer.player = player
@@ -52,6 +109,7 @@ final class NativePlayerSurface: UIView, @preconcurrency AVPictureInPictureContr
     }
 
     func tearDown() {
+        discardPrepared()
         possibleObservation = nil
         pip?.delegate = nil
         stopPiP()

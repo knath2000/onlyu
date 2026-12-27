@@ -1,34 +1,63 @@
-#if ONLYU_NATIVE_VIDEO_SPIKE
 import AVFoundation
 import UIKit
+import VideoToolbox
 import WebKit
 
-/// Test D: the open video in 1440p or 2160p in the native player (docs/PLAN.md, "Native 4K test").
+/// 1440p and 2160p in the native player, whose own stream stops at 1080p (docs/ARCHITECTURE.md).
 ///
 /// The page's paused player is moved along ahead of native. What it loads is copied by media-tap.js,
-/// repackaged by `HighResStream` and played by AVPlayer. YouTube gets no request of ours. If the data
-/// runs out, native goes back to its normal stream.
+/// repackaged by `HighResStream` and played by AVPlayer. YouTube gets no request of ours. The page may
+/// sleep while the app is off screen, so native then plays what is there and goes back to its normal
+/// stream before that runs out.
 @MainActor
-final class NativeHighResPlayback {
+final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
+    static let tapHandlerName = "onlyuTap"
+
+    /// AVPlayer takes VP9 only from here on.
+    nonisolated static var isSupported: Bool {
+        if #available(iOS 26.2, *) { return true }
+        return false
+    }
+
+    /// On iOS a player made before this never takes VP9 (`-11848`), so it runs before there is one.
+    static func registerDecoder() {
+        guard #available(iOS 26.2, *) else { return }
+        VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9)
+    }
+
     private let webViewProvider: () -> WKWebView?
     private let player: NativePlayer
-    private let tap: NativeHighResTest
     private let diagnostics: DiagnosticsStore
     private let queue = DispatchQueue(label: "onlyu.highres", qos: .userInitiated)
     private var stream: HighResStream?
     private var task: Task<Void, Never>?
+    private var height = 0
+    /// It didn't work for this video, so it isn't tried again until picked or back from the lock screen.
+    private var failedVideo: String?
+    private var lastNews = Date()
+    private var wasAway = false
 
-    /// How far ahead of the playhead data is wanted, and how much there has to be to begin.
+    /// Milliseconds. How far ahead of the playhead data is wanted, how much there has to be to begin, and
+    /// what has to be left for the way back to the normal stream while the app is off screen.
     private static let ahead = 45_000
     private static let enough = 12_000
+    private static let reserve = 18_000.0
 
-    init(webViewProvider: @escaping () -> WKWebView?, player: NativePlayer, tap: NativeHighResTest,
-         diagnostics: DiagnosticsStore) {
+    init(webViewProvider: @escaping () -> WKWebView?, player: NativePlayer, diagnostics: DiagnosticsStore) {
         self.webViewProvider = webViewProvider
         self.player = player
-        self.tap = tap
         self.diagnostics = diagnostics
-        player.onHighResEnd = { [weak self] in self?.stop($0) }
+        super.init()
+        player.onHighResEnd = { [weak self] in self?.ended($0, failed: $1) }
+        player.onHighResCheck = { [weak self] in self?.consider() }
+        player.onHighResPick = { [weak self] in
+            self?.failedVideo = nil
+            self?.consider()
+        }
+        player.highResOffers = { [weak self] in await self?.offers($0) ?? [] }
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(left), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(returned), name: UIApplication.didBecomeActiveNotification, object: nil)
     }
 
     private func log(_ message: String, level: String = "info") {
@@ -39,67 +68,116 @@ final class NativeHighResPlayback {
         #endif
     }
 
-    func start() {
-        guard task == nil, !tap.isRunning else { return diagnostics.setNativeVideoStatus("a test is already running") }
-        guard player.isStreaming, let videoId = player.videoId, videoId.isYouTubeVideoID else {
-            return diagnostics.setNativeVideoStatus("Test D: open a 4K video in the native player first")
+    private static var isAway: Bool { UIApplication.shared.applicationState == .background }
+
+    // MARK: When
+
+    private func offers(_ videoId: String) async -> [Int] {
+        guard Self.isSupported, videoId.isYouTubeVideoID,
+              let text = await page("offers('\(videoId)')") as? String else { return [] }
+        return text.split(separator: ",").compactMap { Int($0) }
+    }
+
+    /// The picked height, or the next one down that this video has.
+    private var wanted: Int? {
+        let picked = UserDefaults.standard.integer(forKey: NativePlayerModel.highQualityKey)
+        return player.highQualities.first { $0 <= picked }
+    }
+
+    /// Starts or changes it if all is right. Called whenever something changes that matters.
+    private func consider() {
+        guard Self.isSupported, player.isStreaming, let videoId = player.videoId, videoId.isYouTubeVideoID,
+              let wanted, videoId != failedVideo else {
+            // Another pick while it was still loading.
+            if task != nil, !player.isHighRes, wanted == nil { ended("not wanted", failed: false) }
+            return
         }
-        guard #available(iOS 26.2, *) else { return diagnostics.setNativeVideoStatus("Test D needs iOS 26.2") }
+        player.showQuality(wanted)
+        if task != nil {
+            guard wanted != height else { return }
+            // Its end leads back here.
+            if player.isHighRes { player.endHighRes("other quality") } else { ended("other quality", failed: false) }
+            return
+        }
+        guard player.highResBlock == nil, !Self.isAway,
+              ProcessInfo.processInfo.thermalState != .critical else { return }
+        start(videoId, wanted)
+    }
+
+    @objc private func left() {
+        wasAway = true
+        // Not there yet: the page sleeps now.
+        if task != nil, !player.isHighRes { ended("app in background", failed: false) }
+    }
+
+    @objc private func returned() {
+        // Also after a glance at the notifications.
+        guard wasAway else { return }
+        wasAway = false
+        // The page starts again from what it had.
+        lastNews = Date()
+        failedVideo = nil
+        player.refreshOffers()
+        consider()
+    }
+
+    private func start(_ videoId: String, _ height: Int) {
         do {
-            stream = try HighResStream(minimumSide: 1920) { [weak self] text in
+            stream = try HighResStream(height: height) { [weak self] text in
                 Task { @MainActor [weak self] in self?.log(text) }
             }
         } catch { return log("no room for the stream: \(error.localizedDescription)", level: "error") }
-        tap.onPiece = { [weak self] track, mime, starts, text in
-            guard let self, let stream = self.stream else { return }
-            self.queue.async {
-                if let data = Data(base64Encoded: text) { stream.add(track: track, mime: mime, data: data, starts: starts) }
-            }
-        }
-        tap.onIndex = { [weak self] fileSize, times in
-            guard let self, let stream = self.stream else { return }
-            self.queue.async { stream.addIndex(fileSize: fileSize, times: times) }
-        }
-        UIApplication.shared.isIdleTimerDisabled = true
-        task = Task { [weak self] in await self?.run(videoId) }
+        self.height = height
+        lastNews = Date()
+        task = Task { [weak self] in await self?.run(videoId, height) }
     }
 
-    /// Native's own stream has to be back, or gone, by now.
-    func stop(_ reason: String) {
+    /// The normal stream plays again, or the video is gone.
+    private func ended(_ reason: String, failed: Bool) {
         guard task != nil else { return }
-        if player.isHighRes { return player.leaveHighRes(reason) }
+        player.cancelHighResStart()
         task?.cancel()
         task = nil
-        tap.onPiece = nil
-        tap.onIndex = nil
         stream?.stop()
         stream = nil
-        UIApplication.shared.isIdleTimerDisabled = false
         webViewProvider()?.evaluateJavaScript("window.__onlyuMediaTap&&window.__onlyuMediaTap.endFeed()")
-        log("RESULT ended (\(reason)) thermal=\(NativeHighResTest.thermal)")
-        diagnostics.setNativeVideoStatus("Test D ended: \(reason)")
+        log("ended (\(reason)) thermal=\(Self.thermal)", level: failed ? "warn" : "info")
+        if failed {
+            failedVideo = player.videoId
+            // Off screen it is tried again on return.
+            if !Self.isAway { player.highResFailed(height) }
+            return
+        }
+        Task { [weak self] in self?.consider() }
     }
 
-    private func run(_ videoId: String) async {
+    /// Back to the normal stream, without a break if it can be.
+    private func leave(_ reason: String, failed: Bool) {
+        if player.isHighRes { player.endHighRes(reason, failed: failed) } else { ended(reason, failed: failed) }
+    }
+
+    // MARK: Keeping it fed
+
+    private func run(_ videoId: String, _ height: Int) async {
         guard let stream else { return }
         let url: URL
-        do { url = try await stream.serve() } catch { return stop("server failed: \(error)") }
-        guard let asked = await page("load('\(videoId)',\(player.playhead))") as? String else {
-            return stop("the page can't load this video for it")
+        do { url = try await stream.serve() } catch { return ended("server failed: \(error)", failed: true) }
+        guard !Task.isCancelled else { return }
+        guard let asked = await page("load('\(videoId)',\(player.playhead),\(height))") as? String else {
+            guard !Task.isCancelled else { return }
+            return ended("the page can't load this video for it", failed: true)
         }
         log("asked the page at \(Int(player.playhead))s for \(asked)")
-        guard asked.hasPrefix("hd2160") || asked.hasPrefix("hd1440") else { return stop("nothing above 1080p here") }
-        if asked.hasPrefix("hd2160") { stream.expect(over: 2560) }
         let startedAt = Date()
-        var lastNews = Date()
         var last = (missing: -1, received: 0)
         var reloads = 0
         var tick = 0
         var lowest = Int.max
         #if DEBUG && targetEnvironment(simulator)
         // No VP9 decoder here: a player on the Mac takes the stream instead. `ONLYU_HIGHRES_SWAP=1` swaps
-        // anyway, to see the way back.
-        let isDry = ProcessInfo.processInfo.environment["ONLYU_HIGHRES_SWAP"] != "1"
+        // anyway, to see it fail; `same` moves to a second copy of the normal stream, to see it work.
+        let swapMode = ProcessInfo.processInfo.environment["ONLYU_HIGHRES_SWAP"]
+        let isDry = swapMode == nil
         var announced = false
         #else
         let isDry = false
@@ -113,9 +191,24 @@ final class NativeHighResPlayback {
             if announced { from = nil }
             #endif
             let state = stream.state(from: from, ahead: Self.ahead)
+            if player.isHighRes { lowest = min(lowest, state.reachesEnd ? Self.ahead : state.filled) }
+            let report = "\(player.isHighRes ? "high-res" : "waiting") \(player.playbackText) ahead=\(state.filled / 1_000)s " +
+                "lowest=\(lowest == .max ? "-" : "\(lowest / 1_000)")s waiting=\(state.waiting) disk=\(state.bytes / 1_048_576)MB " +
+                "got=\(state.received / 1_048_576)MB reloads=\(reloads) thermal=\(Self.thermal) mem=\(Self.memory)"
+
+            if Self.isAway {
+                // The page may be asleep, so nothing here waits for it.
+                lastNews = Date()
+                if tick % 5 == 0 { log("away \(report)") }
+                if !state.reachesEnd, Double(state.filled) < Self.reserve * max(1, player.currentRate) {
+                    player.endHighRes("off screen, \(state.filled / 1_000)s left")
+                }
+                continue
+            }
+            if ProcessInfo.processInfo.thermalState == .critical { leave("too hot", failed: true); continue }
             if !state.hasHeads {
-                if Date().timeIntervalSince(startedAt) > 25 { return stop("the page sent nothing above 1080p") }
-                if tick % 3 == 0 { _ = await page("askQuality()") }
+                if Date().timeIntervalSince(startedAt) > 25 { return ended("the page sent nothing in \(height)p", failed: true) }
+                if tick % 3 == 0 { _ = await page("askQuality(\(height))") }
             }
             if last != (state.missing ?? -1, state.received) || state.missing == nil { lastNews = Date() }
             last = (state.missing ?? -1, state.received)
@@ -123,22 +216,27 @@ final class NativeHighResPlayback {
 
             var web = ""
             if state.hasHeads, let missing = state.missing {
-                if quiet > 12 {
-                    guard reloads < 3 else { return stop("the page stopped sending") }
+                // Sooner when little is left, as after a time off screen.
+                if quiet > (state.filled < 20_000 && player.isHighRes ? 6 : 12) {
+                    if reloads == 3 { leave("the page stopped sending", failed: true); continue }
                     reloads += 1
                     lastNews = Date()
                     log("nothing for \(Int(quiet))s, loading again at \(missing / 1_000)s", level: "warn")
-                    _ = await page("load('\(videoId)',\(Double(missing) / 1_000))")
+                    _ = await page("load('\(videoId)',\(Double(missing) / 1_000),\(height))")
                 } else if let text = await page("feed(\(Double(missing) / 1_000),\(quiet > 4))") as? String,
-                          let stats = try? JSONDecoder().decode(NativeHighResTest.Stats.self, from: Data(text.utf8)) {
+                          let stats = try? JSONDecoder().decode(Stats.self, from: Data(text.utf8)) {
                     web = " page=\(Int(stats.time))s+\(Int(stats.ahead)) \(stats.quality) paused=\(stats.paused ? 1 : 0) " +
                         "lost=\(stats.sent.dropped / 1_048_576)MB queued=\(stats.queued / 1_048_576)MB"
                 }
-            }
+            } else if state.hasHeads { reloads = 0 }
             guard !Task.isCancelled else { return }
-            if !player.isHighRes, !isDry, state.hasHeads, state.missing == nil || state.filled >= Self.enough {
-                log("ready after \(Int(Date().timeIntervalSince(startedAt)))s: \(state.size), \(state.filled / 1_000)s there")
+            if !player.isHighRes, !isDry, !Self.isAway, player.highResBlock == nil, state.hasHeads,
+               state.missing == nil || state.filled >= Self.enough {
+                #if DEBUG && targetEnvironment(simulator)
+                player.startHighRes(swapMode == "same" ? player.streamURL ?? url : url)
+                #else
                 player.startHighRes(url)
+                #endif
             }
             #if DEBUG && targetEnvironment(simulator)
             if isDry, !announced, state.hasHeads, state.filled >= Self.enough {
@@ -146,24 +244,78 @@ final class NativeHighResPlayback {
                 log("URL \(url.absoluteString)")
             }
             #endif
-            if player.isHighRes { lowest = min(lowest, state.missing == nil ? Self.ahead : state.filled) }
-            diagnostics.setNativeVideoStatus("Test D: \(state.size) \(state.filled / 1_000)s ahead")
-            if tick <= 10 ? tick % 2 == 0 : tick % 10 == 0 {
-                log("\(player.isHighRes ? "4K" : "waiting") \(player.playbackText) ahead=\(state.filled / 1_000)s " +
-                    "lowest=\(lowest == .max ? "-" : "\(lowest / 1_000)")s waiting=\(state.waiting) disk=\(state.bytes / 1_048_576)MB " +
-                    "got=\(state.received / 1_048_576)MB reloads=\(reloads) thermal=\(NativeHighResTest.thermal) " +
-                    "mem=\(NativeHighResTest.memory)\(web)")
+            if tick <= 10 ? tick % 2 == 0 : tick % 10 == 0 { log("\(state.size) \(report)\(web)") }
+        }
+    }
+
+    // MARK: The page
+
+    struct Stats: Decodable {
+        struct Sent: Decodable { let dropped: Int }
+        let time, ahead: Double
+        let paused: Bool
+        let queued: Int
+        let quality: String
+        let sent: Sent
+    }
+
+    /// Nil also when the page doesn't answer: off screen it may sleep.
+    private func page(_ call: String) async -> Any? {
+        guard let webView = webViewProvider() else { return nil }
+        return await withCheckedContinuation { continuation in
+            var isDone = false
+            func finish(_ value: Any?) {
+                guard !isDone else { return }
+                isDone = true
+                continuation.resume(returning: value)
+            }
+            webView.evaluateJavaScript("(function(){try{return window.__onlyuMediaTap.\(call)}catch(e){return null}})()") { value, _ in
+                finish(value)
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(4))
+                finish(nil)
             }
         }
     }
 
-    private func page(_ call: String) async -> Any? {
-        guard let webView = webViewProvider() else { return nil }
-        return await withCheckedContinuation { done in
-            webView.evaluateJavaScript("(function(){try{return window.__onlyuMediaTap.\(call)}catch(e){return null}})()") { value, _ in
-                done.resume(returning: value)
-            }
+    /// The copies: buffer, type, first of an append, data. Or a WebM file's size and where its segments
+    /// start, in milliseconds.
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.webView === webViewProvider(), let stream, let body = message.body as? [String: Any] else { return }
+        if let size = (body["index"] as? NSNumber)?.intValue {
+            guard let times = body["times"] as? [NSNumber] else { return }
+            queue.async { stream.addIndex(fileSize: size, times: times.map(\.intValue)) }
+            return
+        }
+        guard let track = (body["track"] as? NSNumber)?.intValue, let mime = body["mime"] as? String,
+              let starts = body["starts"] as? Bool, let text = body["data"] as? String else { return }
+        queue.async {
+            if let data = Data(base64Encoded: text) { stream.add(track: track, mime: mime, data: data, starts: starts) }
         }
     }
+
+    // MARK: Text
+
+    static var thermal: String {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: return "nominal"
+        case .fair: return "fair"
+        case .serious: return "SERIOUS"
+        case .critical: return "CRITICAL"
+        @unknown default: return "?"
+        }
+    }
+
+    /// This app only; the page runs in WebKit's own processes.
+    private static var memory: String {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? "\(info.phys_footprint / 1_048_576)MB" : "-"
+    }
 }
-#endif

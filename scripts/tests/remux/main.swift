@@ -41,9 +41,14 @@ for size in [1_000, 65_537, 9_000_000] {
 expect(counts == [1410], "47 s at 30 fps is 1410 frames, got \(counts)")
 expect(FragmentedMP4.opusSamples(Data([0xFC])) == 960, "20 ms Opus")
 
+for (width, height, name) in [(3840, 2026, 2160), (2880, 2160, 2160), (2160, 3840, 2160), (2560, 1072, 1440),
+                              (1920, 1440, 1440), (1440, 1080, 1080), (1920, 1080, 1080)] {
+    expect(HighResStream.height(width, height) == name, "\(width)x\(height) is \(name)p")
+}
+
 // 2. The stream: a start mid-cluster, a seek that cuts one off, then the rest.
 VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9)
-let stream = try HighResStream(minimumSide: 1920) { print("  \($0)") }
+let stream = try HighResStream(height: 2160) { print("  \($0)") }
 for file in [video, audio] {
     let parser = WebMParser()
     var size = 0

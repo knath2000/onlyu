@@ -1,4 +1,3 @@
-#if ONLYU_NATIVE_VIDEO_SPIKE
 import Foundation
 import Network
 
@@ -167,4 +166,3 @@ final class LoopbackServer: @unchecked Sendable {
         return out
     }
 }
-#endif
