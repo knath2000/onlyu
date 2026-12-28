@@ -66,6 +66,9 @@ struct NativePlayerSheetView: View {
     @ViewBuilder private var more: some View {
         heading("More")
         row("Loop video", .loop, model.loops ? "On" : "Off") { controls?.setLoop(!model.loops) }
+        if VoiceBoost.isSupported {
+            row("Voice boost", .voice, model.voiceBoost ? "On" : "Off") { controls?.setVoiceBoost(!model.voiceBoost) }
+        }
         if model.audioTracks.count > 1 {
             row("Audio track", .audio, name(model.audioTracks, model.audioTrack) ?? "", opens: .audio)
         }

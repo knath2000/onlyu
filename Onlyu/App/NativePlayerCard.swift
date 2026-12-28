@@ -88,13 +88,14 @@ struct NativePlayerCard<Content: View>: View {
 
 /// The menu's icons, drawn on a 24-point grid. SF Symbols has no close match for most of them.
 struct NativePlayerIcon: View {
-    enum Kind { case quality, speed, captions, lock, more, loop, audio, native, web, tick }
+    enum Kind { case quality, speed, captions, lock, more, loop, voice, audio, native, web, tick }
     let kind: Kind
 
     var body: some View {
         Group {
             switch kind {
             case .loop: symbol("repeat")
+            case .voice: symbol("person.wave.2")
             case .audio: symbol("waveform")
             case .native: symbol("play.rectangle")
             case .web: symbol("globe")
@@ -167,7 +168,7 @@ struct NativePlayerIcon: View {
                 path.closeSubpath()
             case .tick:
                 line((2.5, 13), (8.3, 18.5), (21, 6))
-            case .loop, .audio, .native, .web: break
+            case .loop, .voice, .audio, .native, .web: break
             }
         }
     }

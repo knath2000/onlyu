@@ -105,6 +105,8 @@ These confirm the split: the **web-native wrapper** gets ad-free playback, sign-
 6. Sign-in is YouTube's normal web sign-in in a persistent web view with a default user agent.
 7. Ship scripts in the app bundle; no remote executable code.
 
+YouTube's Voice boost has a page of its own: [VOICE_BOOST.md](VOICE_BOOST.md).
+
 ## Sources
 
 - App Store: <https://apps.apple.com/us/app/video-lite/id1598997500>, <https://apps.apple.com/us/app/protube-video-browser/id6748081431>; iTunes lookup API; Apple customer-review RSS (250 recent reviews each, fetched 2026-12-19)
@@ -121,3 +123,36 @@ These confirm the split: the **web-native wrapper** gets ad-free playback, sign-
 Phase 0 of the hybrid native `AVPlayer` experiment confirmed this conclusion on the device: the native player/composition/overlay mechanics work with a bundled clip, but YouTube's own page response was SABR-only for adaptive formats (no direct URLs), the only direct muxed URL (itag 18, 360p) returned HTTP 403 even from inside the page with cookies, and all 11 alternate InnerTube clients returned `LOGIN_REQUIRED` / HTTP 400 / 403 / UNPLAYABLE despite a signed-in session. Native AVPlayer video extraction is therefore recorded as **no-go**; the web player remains the primary engine and the spike code is dormant behind `ONLYU_NATIVE_VIDEO_SPIKE=1`. See `docs/PLAN.md` Phase 0 results.
 
 **Correction (2026-12-25):** that no-go covers direct file URLs only. HLS was never requested. A cookie-free `IOS_PRODUCER` request returned an HLS manifest that played in AVPlayer on a Mac (1080p60); on the iPhone it was refused with the bot check (build 63) and then played once (build 64); dependability is not yet shown. Outside signs of fragility: yt-dlp lists no token requirement for `IOS_PRODUCER` today, but `ANDROID_VR` was fully blocked on 2026-08-17, and SmartTubeIOS moved iPhone playback to YouTube's embedded player. See `docs/PLAN.md`, "HLS re-check".
+
+---
+
+## 9. How the YouTube app avoids buffering (2026-12-27)
+
+**Read** means seen in the source; **inferred** means our reading of it. The app's current settings aren't public: the iOS and
+Android numbers come from player responses captured in July 2022.
+
+| What | Values | Source |
+|---|---|---|
+| iOS buffer goal | 60 s readahead; dynamic goal 15 to 60 s, growing by 1 s steps; server goal 120 s (read) | [ios_video.json](https://github.com/TeamPiped/rustypipe/blob/main/notes/player/ios_video.json) |
+| iOS, moving up in quality | `upshiftReplaceMedia: false` (read), so the new quality probably follows what is already loaded (inferred) | same |
+| Android | 1.6 s to start, 5 s to go on after a stall, up to 120 s ahead, QUIC on (read) | [android_video.json](https://github.com/TeamPiped/rustypipe/blob/main/notes/player/android_video.json) |
+| Web, December 2026 | Goal 15 to 120 s, 1.2 s to start; the server picks the quality (SABR) (read) | `playerConfig` of a public watch page |
+| SABR | The client reports bandwidth, network type and what is loaded; the server answers with data and buffer goals (read) | [LuanRT/googlevideo](https://github.com/LuanRT/googlevideo/tree/main/protos/video_streaming) |
+| Media3 (Google's Android player) | Moves up only with 10 s loaded, doesn't move down above 25 s, counts on 70% of the bandwidth (read) | [AdaptiveTrackSelection](https://github.com/androidx/media/blob/release/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/trackselection/AdaptiveTrackSelection.java) |
+| `AVPlayer` | `preferredForwardBufferDuration` 0 lets iOS choose; it is a wish, not a promise (read) | [Apple](https://developer.apple.com/documentation/avfoundation/avplayeritem/preferredforwardbufferduration) |
+
+Not found: buffer goals for Wi-Fi against cellular, how far Shorts are preloaded, the size of the disk cache.
+
+**Measured on the native player's own HLS stream (2026-12-27, a Mac on home Wi-Fi).** Bandwidth was never short, but the server
+sometimes answers a single segment late:
+
+| Video | Segments | First byte |
+|---|---|---|
+| Very popular | 75 at 720p | median 0.10 s, longest 0.25 s |
+| 323K views | 75 at 720p | median 0.10 s, five over 1 s, longest 2.0 s |
+| 323K views, 144p, middle | 1 | **19.7 s** |
+| Three videos, first segment at 144p | 3 | 0.1, 1.0 and 1.9 s |
+
+In the simulator three less watched videos never started within native's 14 s limit; for one of them `AVPlayer`'s log was read and
+says `-12889` (no answer for a segment). Late answers look tied to segments nobody asked for recently (inferred). The YouTube app
+doesn't use this stream. A deep buffer hides such a wait in the middle of a video, but not at its start.

@@ -81,11 +81,15 @@ enum SeamlessSwitch {
             try check(old, rate)
             let offset = time(of: new) - time(of: old)
             guard abs(offset) <= tolerance, new.rate > 0 else { throw Failure.disturbed }
+            // With an audio mix (VoiceBoost) a volume is heard about 0.3 s after it is set, and not equally
+            // late in both players. A slow crossing hides the difference.
+            let isMixed = old.currentItem?.audioMix != nil || item.audioMix != nil
             for step in 1...10 {
                 new.volume = Float(step) / 10
                 old.volume = 1 - Float(step) / 10
-                try await Task.sleep(for: .milliseconds(10))
+                try await Task.sleep(for: .milliseconds(isMixed ? 40 : 10))
             }
+            if isMixed { try await Task.sleep(for: .milliseconds(500)) }
             try check(old, rate)
             new.automaticallyWaitsToMinimizeStalling = true
             return Result(player: new, offset: offset * 1_000, seconds: Date().timeIntervalSince(began))

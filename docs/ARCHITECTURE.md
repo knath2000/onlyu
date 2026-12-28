@@ -477,6 +477,7 @@ Onlyu/
     NativePlayer.swift                The native player (see §10)
     NativePlayerCard.swift            The card its menus are on, and their icons
     NativePlayerSheets.swift          The menu pages
+    VoiceBoost.swift                  Makes speech clearer in the native player (iOS 27, docs/VOICE_BOOST.md)
     NativeStreamRequest.swift         Its one request per video to YouTube, and the request log entry
   Web/
     WebViewContainer.swift            UIViewRepresentable bridge to SwiftUI
@@ -653,6 +654,24 @@ Findings: PLAN.md, "Native 4K test". Steps: TESTING.md §55.
 | Content rule compile error | `compileContentRuleList` returns error | Continue without rules; JS pruning still works |
 | Script resource missing from bundle | `ScriptLoader` logs missing name | Continue with remaining scripts |
 
+## Buffering (build 86)
+
+- **YouTube's own stream (up to 1080p):** `NativePlayer.setBufferGoal()` asks for 60 s ahead once the video plays, on Wi-Fi or
+  cable that is neither in Low Data Mode nor a hotspot (`NetworkMonitor.State.isGenerous`). Elsewhere, and until it plays, iOS
+  decides. It follows network changes.
+- **1440p/2160p:** the page is kept 90 s ahead on such a network, else 45 s. That stream has one quality, so
+  `Features/HighResFeedPolicy.swift` (tested in `scripts/tests/queue`) says when it gives way to the normal stream: under 12 s and
+  shrinking, under 6 s, or stalled for 2 s, all times the speed. Not within 8 s of a seek, nor when the rest is loaded. The page
+  also gets 45 s at most to load enough to begin, so it can't take the network from the normal stream for long.
+- **Going up again:** after 30 s, with 20 s loaded in the normal stream and 25 s on disk, one height lower if there is one. A second
+  time ends it for that video, with a message. The saved pick stays; picking a quality again starts afresh.
+- `runMove` replaces the stream directly when playback has been stuck for 1.5 s: the hidden switch can't line up with it.
+- **`Features/PlaybackStallLog.swift`** keeps the last 100 waits in Application Support: stream, heights, network, `AVPlayer`'s
+  reason, seconds loaded and on disk, bitrates and length. `stall` is buffering in mid-playback; `start` and `seek` are kept from
+  2 s. No video IDs. It is in Diagnostics and Copy diagnostics as "Native waits".
+
+Why: RESEARCH.md §9.
+
 ## Native request log (build 73)
 
 `Features/WatchHistory.swift` measures what native really played (seeks are noticed from the clock) and
@@ -678,3 +697,14 @@ logged `hls=0` for that video while the native request got a stream: the page's 
 reused on this evidence (one video sampled). There is no workaround
 for the check; the web player takes over (build 74). `native-audio.js` v0.2.11 logs `hls=0/1` on its
 `page formats` line: whether the page was offered its own stream (logging only).
+
+## Voice boost (build 86)
+
+"Voice boost" in the menu under More, off by default, kept for later videos, hidden before iOS 27. `VoiceBoost.mix(on:)` gives an
+`AVAudioMix` whose tap runs `AUSoundIsolation` (75% voice, so the background stays, quieter), `AUDynamicsProcessor` and
+`AUPeakLimiter`. The sound is 84 ms late while it is on.
+
+- `NativePlayer.makeItem` gives every playback item a mix of its own, also when it is off: adding one while playing loses 0.25 s of
+  sound. Off, the tap passes the sound on unchanged. `setVoiceBoost` turns it on and off inside the tap, with a 30 ms crossfade.
+- With a mix, a volume is heard about 0.3 s after it is set. `SeamlessSwitch` therefore crosses over 0.4 s and waits 0.5 s more.
+- The playback log line ends with `voice=` and the tap's state. `calls=0` means iOS never called it.

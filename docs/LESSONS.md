@@ -86,6 +86,8 @@ Still to build: Phase 6 (hardening, diagnostics, polish). A native video player 
 
 - **Shorts has no pivot bar,** so there is no tab to click. A temporary link inside `ytm-app` is followed by YouTube's router without a page load (build 79, seen in the simulator).
 
+- **Buffering isn't always bandwidth.** YouTube's HLS server answers most segments in 0.1 s and now and then one in 1 to 20 s (RESEARCH.md §9).
+- **Judge a shrinking buffer by its low points.** Segments come about 5 s at a time, so a steady supply also goes up and down.
 - **Native's stream has nothing above 1080p.** 1440p and 2160p come only as VP9 or AV1, which the page gets in its own session.
 
 ## Lessons: tools and testing
@@ -146,3 +148,4 @@ Plan a stage, add logging where the cause is unknown, build with harness cases, 
 - A system pause in fullscreen landing just before iOS says the app is leaving looks like pressing Pause and then swiping. It stays paused; one press of Play resumes.
 - Some older device checks in PLAN.md and TESTING.md (for example §12) are still unticked. Later testing may cover them, but they haven't been matched up.
 - A video that started behind the loading cover is muted by the audio gate, and YouTube's player keeps showing itself muted. Handing it back needs `movie_player.unMute()`, not only the gate's release.
+- **The player's clock doesn't prove the sound's speed.** At 2x `currentTime` ran at 2x while the sound stayed at 1x, and the 2x check only looked at the clock (build 86). Check what is heard.

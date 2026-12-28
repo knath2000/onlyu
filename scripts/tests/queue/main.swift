@@ -313,6 +313,73 @@ let A = "video000A", B = "video000B", C = "video000C", D = "video000D", E = "vid
         }
         check(sent == [10, 20, 30, 70, 110], "YouTube's schedule", "\(sent)")
     }
+    do { // 1440p/2160p gives way before it runs dry.
+        let begin = Date(timeIntervalSince1970: 1_000_000)
+        /// Second and reason of the first drop. `filled` is asked for each second.
+        func run(_ seconds: Int, rate: Double = 1, sinceSeek: (Int) -> Double = { _ in 100 }, playing: Bool = true,
+                 waiting: (Double) -> Bool = { $0 <= 0 }, reachesEnd: Bool = false,
+                 _ filled: (Int) -> Double) -> (Int, String)? {
+            var p = HighResFeedPolicy()
+            for s in 0..<seconds {
+                let left = max(0, filled(s))
+                if let why = p.reasonToLeave(filled: left, reachesEnd: reachesEnd, rate: rate, isPlaying: playing,
+                                             isWaiting: waiting(left), sinceSeek: sinceSeek(s),
+                                             at: begin.addingTimeInterval(Double(s))) { return (s, why) }
+            }
+            return nil
+        }
+        let trickle = run(200) { 45 - Double($0) * 0.5 }
+        check(trickle?.1 == "running low" && 45 - Double(trickle!.0) * 0.5 > 11, "a trickle leaves with time to spare", "\(String(describing: trickle))")
+        let stop = run(100) { 45 - Double($0) }
+        check(stop?.1 == "running low" && stop!.0 < 36, "a full stop too", "\(String(describing: stop))")
+        check(run(300) { 30 + Double($0 % 5) } == nil, "a steady supply stays")
+        check(run(300) { 11 + Double(5 - $0 % 5) } == nil, "steady in segments, though low, stays")
+        check(run(60) { min(90, 12 + Double($0)) } == nil, "filling up after the start stays")
+        // Seen in the simulator: a healthy 2160p start.
+        let start: [Double] = [15, 14, 13, 12, 11, 12, 13, 14, 13, 14, 13, 14, 16, 18, 20]
+        check(run(60) { $0 < start.count ? start[$0] : 30 } == nil, "a dip after the start stays")
+        check(run(300) { 45 - Double($0) * 0.2 }.map { $0.0 > 160 && 45 - Double($0.0) * 0.2 > 5.5 } == true, "a slow leak leaves at the floor")
+        check(run(8, sinceSeek: { Double($0) }) { _ in 0 } == nil, "a seek gets time to load")
+        check(run(30, sinceSeek: { Double($0) }) { _ in 0 }?.0 == 8, "but not for ever")
+        check(run(60, reachesEnd: true) { 50 - Double($0) } == nil, "the end of the video is no shortage")
+        check(run(60, playing: false) { _ in 1 } == nil, "paused stays")
+        let fast = run(100, rate: 2) { 90 - 2 * Double($0) }
+        check(fast.map { 90 - 2 * $0.0 >= 21 } == true, "double speed leaves earlier", "\(String(describing: fast))")
+        check(run(30, waiting: { _ in true }) { _ in 10 }?.1 == "stalled", "a stall leaves")
+
+        var p = HighResFeedPolicy()
+        check(p.mayStart(at: begin) && p.enough == 12 && p.ceiling == nil, "a new video may start")
+        p.dropped(from: 2160, offered: [2160, 1440], at: begin)
+        check(!p.mayStart(at: begin.addingTimeInterval(29)) && p.mayStart(at: begin.addingTimeInterval(30)), "waits before the next try")
+        check(p.ceiling == 1440 && p.enough == 25 && !p.isOver, "one step down, with more on disk")
+        p.dropped(from: 1440, offered: [2160, 1440], at: begin)
+        check(p.isOver && !p.mayStart(at: begin.addingTimeInterval(1_000)), "a second drop ends it")
+
+        func slow(playing: Bool = true, _ filled: Double) -> Int? {
+            var p = HighResFeedPolicy()
+            p.started()
+            return (0..<200).first { p.isTooSlow(filled: filled, reachesEnd: false, isPlaying: playing, at: begin.addingTimeInterval(Double($0))) }
+        }
+        check(slow(5) == 46 && slow(12) == nil && slow(playing: false, 5) == nil, "a slow load is given up", "\(String(describing: slow(5)))")
+    }
+    do { // The stall log.
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("onlyu-stalls-\(UUID().uuidString)/s.json")
+        func entry(_ kind: PlaybackStallLog.Kind, _ duration: Double, highRes: Bool = false) -> PlaybackStallLog.Entry {
+            .init(date: Date(), kind: kind, isHighRes: highRes, picked: highRes ? 2160 : 0, height: 1080, speed: 1,
+                  network: "wifi", lowData: false, isAway: false, reason: "min-stalls", ahead: 0.2,
+                  disk: highRes ? 3 : nil, observed: 4_000_000, indicated: 5_500_000, duration: duration, gaveUp: false)
+        }
+        let log = PlaybackStallLog(fileURL: url)
+        log.add(entry(.stall, 0.1)); log.add(entry(.start, 1)); log.add(entry(.seek, 1.9))
+        check(log.entries.isEmpty, "short and normal waits aren't kept")
+        log.add(entry(.stall, 4)); log.add(entry(.seek, 3)); log.add(entry(.stall, 6, highRes: true))
+        let summary = PlaybackStallLog(fileURL: url).summary()
+        check(summary.contains("hls (up to 1080p) wifi: stall=1 (4s) seek=1 (3s)")
+              && summary.contains("page (1440p/2160p) wifi: stall=1 (6s)")
+              && summary.contains("disk=3s observed=4.0 needed=5.5 Mbps"), "summary, reloaded", summary)
+        for _ in 0..<120 { log.add(entry(.stall, 1)) }
+        check(log.entries.count == PlaybackStallLog.capacity, "the log is bounded")
+    }
     do { // Input validation and lossy load.
         let r = Rig(); r.add("bad id!"); r.add(A, "explode")
         check(!r.store.isActive && r.host.plays.isEmpty, "bad id and unknown action rejected")

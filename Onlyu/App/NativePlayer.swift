@@ -187,6 +187,13 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     var onHighResCheck: (() -> Void)?
     /// The user picked a quality.
     var onHighResPick: (() -> Void)?
+    /// Seconds of the 1440p/2160p stream on disk ahead of the playhead.
+    var highResAhead: (() -> Double)?
+    /// A wait that is going on, for the stall log.
+    private var wait: PlaybackStallLog.Entry?
+    /// The item in the player has played, so another wait isn't its start.
+    private var hasPlayed = false
+    private var seekedAt = Date.distantPast
     /// The heights above 1080p the page has for a video.
     var highResOffers: ((String) async -> [Int])?
 
@@ -201,6 +208,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         self.nowPlaying = nowPlaying
         streamRequest = NativeStreamRequest(diagnostics: diagnostics)
         super.init()
+        diagnostics.onNetworkChange = { [weak self] in self?.setBufferGoal() }
         streamRequest.log = { [weak self] in self?.log($0, level: $1) }
         NotificationCenter.default.addObserver(
             self, selector: #selector(appDidEnterBackground),
@@ -404,7 +412,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
             return
         }
         guard serial == self.serial else { return }
-        let item = AVPlayerItem(url: manifest)
+        let item = makeItem(manifest)
         let player = AVPlayer(playerItem: item)
         player.actionAtItemEnd = .pause
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
@@ -439,6 +447,14 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
                           rate: resume?.rate ?? (answer["rate"] as? NSNumber)?.floatValue ?? 1,
                           startedAt: startedAt, isResume: resume != nil)
         }
+    }
+
+    /// The mix is there from the start, also when voice boost is off: giving it to a playing item loses
+    /// up to 0.3 s of sound.
+    private func makeItem(_ url: URL) -> AVPlayerItem {
+        let item = AVPlayerItem(url: url)
+        item.audioMix = VoiceBoost.mix(on: UserDefaults.standard.bool(forKey: NativePlayerModel.voiceBoostKey))
+        return item
     }
 
     /// False once it failed or another video took over. The deadline ends an endless wait.
@@ -703,6 +719,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     func switchTo(videoId: String) {
         guard isActive, let player, let model, videoId.isYouTubeVideoID else { return }
         forgetHighRes()
+        endWait(gaveUp: true)
         reportHistory(final: true)
         history = nil
         serial += 1
@@ -752,7 +769,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
             return
         }
         guard serial == self.serial, let player else { return }
-        let item = AVPlayerItem(url: manifest)
+        let item = makeItem(manifest)
         player.replaceCurrentItem(with: item)
         guard await isReady(item, serial: serial) else { return }
         hasStream = true
@@ -1009,6 +1026,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
 
     private func observe(item: AVPlayerItem) {
         removeItemObservers()
+        hasPlayed = false
         statusObservation = item.observe(\.status) { [weak self] item, _ in
             guard item.status == .failed else { return }
             let text = item.error.map(Self.describe) ?? "unknown"
@@ -1190,6 +1208,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         } else {
             model?.scheduleHide()
         }
+        noteWait()
+        if player.timeControlStatus == .playing { setBufferGoal() }
         publish()
         // iOS may suspend the app now, and with it the server the stream comes from.
         if paused, isHighRes, !hasEnded, UIApplication.shared.applicationState == .background {
@@ -1197,6 +1217,71 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         }
         // Dragging the scrubber pauses too.
         if paused, model?.scrubTime == nil { reportHistory() }
+    }
+
+    // MARK: Buffering
+
+    /// How far ahead YouTube's own stream is loaded once it plays. Until then, and where data costs
+    /// something, iOS decides, so a start isn't held up. The 1440p/2160p stream has its own goal.
+    private func setBufferGoal() {
+        guard hasStream, !isHighRes, let player, let item = player.currentItem,
+              player.timeControlStatus == .playing || item.preferredForwardBufferDuration > 0 else { return }
+        let goal: Double = diagnostics.network.state.isGenerous ? 60 : 0
+        guard item.preferredForwardBufferDuration != goal else { return }
+        item.preferredForwardBufferDuration = goal
+        log("buffer goal \(goal == 0 ? "automatic" : "\(Int(goal))s")")
+    }
+
+    /// Seconds loaded from the playhead on.
+    private var bufferedAhead: Double {
+        let now = position
+        let range = player?.currentItem?.loadedTimeRanges.map(\.timeRangeValue)
+            .first { $0.start.seconds <= now + 0.5 && $0.end.seconds >= now }
+        return range.map { max(0, $0.end.seconds - now) } ?? 0
+    }
+
+    var isWaiting: Bool { player?.timeControlStatus == .waitingToPlayAtSpecifiedRate }
+    var isPlaying: Bool { isActive && !hasEnded && player.map { $0.timeControlStatus != .paused } == true }
+    /// Since the last seek, or the last change of stream.
+    var sinceSeek: Double { seekTarget != nil ? 0 : Date().timeIntervalSince(seekedAt) }
+    var isWellBuffered: Bool { bufferedAhead >= 20 }
+
+    private func noteWait() {
+        guard let player else { return }
+        if player.timeControlStatus == .playing { hasPlayed = true }
+        guard player.timeControlStatus == .waitingToPlayAtSpecifiedRate else {
+            return endWait(gaveUp: player.timeControlStatus == .paused)
+        }
+        guard wait == nil else { return }
+        func known(_ value: Double?) -> Double? { value.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } }
+        let access = player.currentItem?.accessLog()?.events.last
+        let network = diagnostics.network.state
+        wait = .init(date: Date(), kind: !hasPlayed ? .start : sinceSeek < 3 ? .seek : .stall, isHighRes: isHighRes,
+                     picked: model?.quality ?? 0, height: model?.playingHeight ?? 0, speed: Double(player.defaultRate),
+                     network: network.kind, lowData: network.lowData,
+                     isAway: UIApplication.shared.applicationState == .background,
+                     reason: Self.short(player.reasonForWaitingToPlay), ahead: bufferedAhead,
+                     disk: isHighRes ? highResAhead?() : nil, observed: known(access?.observedBitrate),
+                     indicated: known(access?.indicatedBitrate), duration: 0, gaveUp: false)
+    }
+
+    private func endWait(gaveUp: Bool) {
+        guard var entry = wait else { return }
+        wait = nil
+        entry.duration = Date().timeIntervalSince(entry.date)
+        entry.gaveUp = gaveUp
+        guard entry.isWorthKeeping else { return }
+        diagnostics.stallLog.add(entry)
+        log("waited: \(entry.line)", level: entry.kind == .stall ? "warn" : "info")
+    }
+
+    private static func short(_ reason: AVPlayer.WaitingReason?) -> String {
+        switch reason {
+        case .toMinimizeStalls: return "min-stalls"
+        case .evaluatingBufferingRate: return "evaluating"
+        case .noItemToPlay: return "no-item"
+        default: return reason?.rawValue ?? "-"
+        }
     }
 
     // MARK: YouTube's history
@@ -1251,7 +1336,13 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         guard hasStream, let item = player?.currentItem, let events = item.accessLog()?.events else { return }
         log("playback size=\(Int(item.presentationSize.width))x\(Int(item.presentationSize.height)) " +
             "dropped=\(events.reduce(0) { $0 + max(0, $1.numberOfDroppedVideoFrames) }) " +
-            "stalls=\(events.reduce(0) { $0 + max(0, $1.numberOfStalls) })")
+            "stalls=\(events.reduce(0) { $0 + max(0, $1.numberOfStalls) }) ahead=\(Int(bufferedAhead))s " +
+            "observed=\(Self.mbps(events.last?.observedBitrate)) needed=\(Self.mbps(events.last?.indicatedBitrate)) Mbps " +
+            "voice=\(VoiceBoost.report(item.audioMix))")
+    }
+
+    private static func mbps(_ value: Double?) -> String {
+        value.flatMap { $0.isFinite && $0 > 0 ? String(format: "%.1f", $0 / 1_000_000) : nil } ?? "-"
     }
 
     // MARK: 1440p and 2160p from the page's own data (NativeHighResPlayback)
@@ -1351,8 +1442,9 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
                       let player = self.player, let item = self.item(for: move) else { return }
                 var isUp = false
                 if case .highRes = move { isUp = true }
-                // Paused, there is no sound to keep going.
-                if player.timeControlStatus == .paused || (!isUp && attempt == 3) {
+                // Paused or run dry, there is no sound to keep going.
+                let isDry = self.isWaiting && self.wait.map { Date().timeIntervalSince($0.date) >= 1.5 } == true
+                if player.timeControlStatus == .paused || (!isUp && (attempt == 3 || isDry)) {
                     self.swap(to: item, move: move)
                     return
                 }
@@ -1393,13 +1485,13 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     private func item(for move: Move) -> AVPlayerItem? {
         switch move {
         case let .highRes(url):
-            let item = AVPlayerItem(url: url)
+            let item = makeItem(url)
             // The page is only so far ahead.
             item.preferredForwardBufferDuration = 20
             return item
         case .normal:
             guard let normalStream else { return nil }
-            let item = AVPlayerItem(url: normalStream)
+            let item = makeItem(normalStream)
             item.preferredMaximumResolution = ceiling
             return item
         }
@@ -1454,6 +1546,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         if away, loadTask == nil { holdInBackground() }
         swapTime = time
         seekTarget = nil
+        seekedAt = Date()
         observe(item: item)
         player.replaceCurrentItem(with: item)
         player.seek(to: CMTime(seconds: time, preferredTimescale: 600),
@@ -1601,6 +1694,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         let rate = player.defaultRate
         log("exit (\(reason)) at \(Int(position))s")
         if !hasEnded { logPlayback() }
+        endWait(gaveUp: true)
         let cardLost = model?.isCard == true && reason == "failed"
 
         player.pause()
@@ -1668,6 +1762,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
             hasEnded = false
             model?.hasEnded = false
             cancelUpNext()
+            seekedAt = Date()
             player.seek(to: .zero)
             restartMove()
         }
@@ -1695,6 +1790,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         hasEnded = false
         model?.hasEnded = false
         cancelUpNext()
+        seekedAt = Date()
         player?.seek(to: .zero)
         restartMove()
         remotePlay()
@@ -1710,6 +1806,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         cancelUpNext()
         let target = duration > 0 ? min(max(0, time), duration) : max(0, time)
         seekTarget = target
+        seekedAt = Date()
         model?.time = target
         restartMove()
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
@@ -1717,7 +1814,10 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
                     toleranceAfter: CMTime(seconds: 0.25, preferredTimescale: 600)) { [weak self] finished in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if finished { self.seekTarget = nil }
+                if finished {
+                    self.seekTarget = nil
+                    self.seekedAt = Date()
+                }
                 self.publish()
                 then?()
             }
@@ -2005,6 +2105,12 @@ extension NativePlayer: NativePlayerControls {
         showMessage("\(height)p didn\u{2019}t work for this video. Playing in up to 1080p.")
     }
 
+    /// The page can't load it fast enough, twice over.
+    func highResTooSlow(_ height: Int) {
+        model?.quality = 0
+        showMessage("\(height)p isn\u{2019}t loading fast enough. Playing in up to 1080p.")
+    }
+
     /// The remembered pick is on its way or playing.
     func showQuality(_ height: Int) { model?.quality = height }
     var highQualities: [Int] { model?.highQualities ?? [] }
@@ -2012,6 +2118,16 @@ extension NativePlayer: NativePlayerControls {
     func setLoop(_ loop: Bool) {
         model?.loops = loop
         if loop { cancelUpNext() }
+    }
+
+    func setVoiceBoost(_ on: Bool) {
+        UserDefaults.standard.set(on, forKey: NativePlayerModel.voiceBoostKey)
+        model?.voiceBoost = on
+        let mix = player?.currentItem?.audioMix
+        log("voice boost \(on ? "on" : "off"), so far: \(VoiceBoost.report(mix))")
+        VoiceBoost.turn(mix, on: on)
+        // The stream being moved to was made with the old setting.
+        restartMove()
     }
 
     func setLocked(_ locked: Bool) {

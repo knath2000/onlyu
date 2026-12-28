@@ -37,10 +37,16 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
     private var lastNews = Date()
     private var wasAway = false
 
-    /// Milliseconds. How far ahead of the playhead data is wanted, how much there has to be to begin, and
-    /// what has to be left for the way back to the normal stream while the app is off screen.
-    private static let ahead = 45_000
-    private static let enough = 12_000
+    /// Whether the page keeps up with this video, and what may still be tried.
+    private var feed = HighResFeedPolicy()
+    private var feedVideo: String?
+    private var retryTask: Task<Void, Never>?
+    /// Milliseconds on disk ahead of the playhead, a second ago at most.
+    private var filled = 0
+
+    /// Milliseconds. How far ahead of the playhead data is wanted, and what has to be left for the way
+    /// back to the normal stream while the app is off screen.
+    private var ahead: Int { diagnostics.network.state.isGenerous ? 90_000 : 45_000 }
     private static let reserve = 18_000.0
 
     init(webViewProvider: @escaping () -> WKWebView?, player: NativePlayer, diagnostics: DiagnosticsStore) {
@@ -52,8 +58,10 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
         player.onHighResCheck = { [weak self] in self?.consider() }
         player.onHighResPick = { [weak self] in
             self?.failedVideo = nil
+            self?.feedVideo = nil
             self?.consider()
         }
+        player.highResAhead = { [weak self] in Double(self?.filled ?? 0) / 1_000 }
         player.highResOffers = { [weak self] in await self?.offers($0) ?? [] }
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(left), name: UIApplication.didEnterBackgroundNotification, object: nil)
@@ -78,14 +86,20 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
         return text.split(separator: ",").compactMap { Int($0) }
     }
 
-    /// The picked height, or the next one down that this video has.
+    /// The picked height, or the next one down that this video has and the page can keep up with.
     private var wanted: Int? {
+        guard !feed.isOver else { return nil }
         let picked = UserDefaults.standard.integer(forKey: NativePlayerModel.highQualityKey)
-        return player.highQualities.first { $0 <= picked }
+        return player.highQualities.first { $0 <= min(picked, feed.ceiling ?? .max) }
     }
 
     /// Starts or changes it if all is right. Called whenever something changes that matters.
     private func consider() {
+        if feedVideo != player.videoId {
+            feedVideo = player.videoId
+            feed = HighResFeedPolicy()
+            retryTask?.cancel()
+        }
         guard Self.isSupported, player.isStreaming, let videoId = player.videoId, videoId.isYouTubeVideoID,
               let wanted, videoId != failedVideo else {
             // Another pick while it was still loading.
@@ -101,7 +115,27 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
         }
         guard player.highResBlock == nil, !Self.isAway,
               ProcessInfo.processInfo.thermalState != .critical else { return }
+        // It gave way before: the network has to have room again.
+        guard feed.drops == 0 || (feed.mayStart() && player.isWellBuffered) else { return retryLater() }
         start(videoId, wanted)
+    }
+
+    private func retryLater() {
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            self?.consider()
+        }
+    }
+
+    /// The page loads more slowly than the video plays. The normal stream can adapt to that.
+    private func giveWay(_ reason: String, _ height: Int) {
+        feed.dropped(from: height, offered: player.highQualities)
+        log("gives way (\(reason)) with \(filled / 1_000)s left, drops=\(feed.drops) " +
+            "next=\(feed.isOver ? "none" : "\(feed.ceiling ?? 0)p")", level: "warn")
+        if feed.isOver { player.highResTooSlow(height) }
+        leave(reason, failed: false)
     }
 
     @objc private func left() {
@@ -128,6 +162,8 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
             }
         } catch { return log("no room for the stream: \(error.localizedDescription)", level: "error") }
         self.height = height
+        filled = 0
+        feed.started()
         lastNews = Date()
         task = Task { [weak self] in await self?.run(videoId, height) }
     }
@@ -173,6 +209,7 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
         var reloads = 0
         var tick = 0
         var lowest = Int.max
+        var isLeaving = false
         #if DEBUG && targetEnvironment(simulator)
         // No VP9 decoder here: a player on the Mac takes the stream instead. `ONLYU_HIGHRES_SWAP=1` swaps
         // anyway, to see it fail; `same` moves to a second copy of the normal stream, to see it work.
@@ -190,8 +227,10 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
             #if DEBUG && targetEnvironment(simulator)
             if announced { from = nil }
             #endif
-            let state = stream.state(from: from, ahead: Self.ahead)
-            if player.isHighRes { lowest = min(lowest, state.reachesEnd ? Self.ahead : state.filled) }
+            let ahead = ahead
+            let state = stream.state(from: from, ahead: ahead)
+            filled = state.filled
+            if player.isHighRes { lowest = min(lowest, state.reachesEnd ? ahead : state.filled) }
             let report = "\(player.isHighRes ? "high-res" : "waiting") \(player.playbackText) ahead=\(state.filled / 1_000)s " +
                 "lowest=\(lowest == .max ? "-" : "\(lowest / 1_000)")s waiting=\(state.waiting) disk=\(state.bytes / 1_048_576)MB " +
                 "got=\(state.received / 1_048_576)MB reloads=\(reloads) thermal=\(Self.thermal) mem=\(Self.memory)"
@@ -199,6 +238,7 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
             if Self.isAway {
                 // The page may be asleep, so nothing here waits for it.
                 lastNews = Date()
+                feed.rest()
                 if tick % 5 == 0 { log("away \(report)") }
                 if !state.reachesEnd, Double(state.filled) < Self.reserve * max(1, player.currentRate) {
                     player.endHighRes("off screen, \(state.filled / 1_000)s left")
@@ -206,6 +246,22 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
                 continue
             }
             if ProcessInfo.processInfo.thermalState == .critical { leave("too hot", failed: true); continue }
+            if player.isHighRes {
+                // The normal stream needs the network now.
+                if isLeaving { continue }
+                if let reason = feed.reasonToLeave(
+                    filled: Double(state.filled) / 1_000, reachesEnd: state.reachesEnd, rate: player.currentRate,
+                    isPlaying: player.isPlaying, isWaiting: player.isWaiting, sinceSeek: player.sinceSeek) {
+                    isLeaving = true
+                    giveWay(reason, height)
+                    continue
+                }
+            } else if !isDry, !player.isHighRes, player.highResBlock == nil,
+                      feed.isTooSlow(filled: Double(state.filled) / 1_000, reachesEnd: state.reachesEnd,
+                                     isPlaying: player.isPlaying) {
+                giveWay("too slow to begin", height)
+                return
+            }
             if !state.hasHeads {
                 if Date().timeIntervalSince(startedAt) > 25 { return ended("the page sent nothing in \(height)p", failed: true) }
                 if tick % 3 == 0 { _ = await page("askQuality(\(height))") }
@@ -231,7 +287,7 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
             } else if state.hasHeads { reloads = 0 }
             guard !Task.isCancelled else { return }
             if !player.isHighRes, !isDry, !Self.isAway, player.highResBlock == nil, state.hasHeads,
-               state.missing == nil || state.filled >= Self.enough {
+               state.reachesEnd || Double(state.filled) >= feed.enough * 1_000 {
                 #if DEBUG && targetEnvironment(simulator)
                 player.startHighRes(swapMode == "same" ? player.streamURL ?? url : url)
                 #else
@@ -239,7 +295,7 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
                 #endif
             }
             #if DEBUG && targetEnvironment(simulator)
-            if isDry, !announced, state.hasHeads, state.filled >= Self.enough {
+            if isDry, !announced, state.hasHeads, Double(state.filled) >= feed.enough * 1_000 {
                 announced = true
                 log("URL \(url.absoluteString)")
             }

@@ -1,8 +1,7 @@
 import Foundation
 import Network
 
-/// Which network the phone is on, for Diagnostics. It only watches: nothing changes what the
-/// app requests.
+/// Which network the phone is on, for Diagnostics and for how far ahead video is loaded.
 @MainActor
 final class NetworkMonitor {
     struct State: Equatable {
@@ -11,11 +10,16 @@ final class NetworkMonitor {
         var ipv4 = false
         var ipv6 = false
         var lowData = false
+        /// Cellular, or a phone's hotspot.
+        var expensive = false
         /// An interface that is none of the above is in use, which a VPN is.
         var vpn = false
 
+        /// Loading far ahead costs nothing here.
+        var isGenerous: Bool { (kind == "wifi" || kind == "wired") && !lowData && !expensive }
+
         var description: String {
-            "\(kind) ipv4=\(ipv4 ? 1 : 0) ipv6=\(ipv6 ? 1 : 0) lowData=\(lowData ? 1 : 0) vpn=\(vpn ? 1 : 0)"
+            "\(kind) ipv4=\(ipv4 ? 1 : 0) ipv6=\(ipv6 ? 1 : 0) lowData=\(lowData ? 1 : 0) expensive=\(expensive ? 1 : 0) vpn=\(vpn ? 1 : 0)"
         }
     }
 
@@ -56,6 +60,6 @@ final class NetworkMonitor {
             kind = "other"
         }
         return State(kind: kind, ipv4: path.supportsIPv4, ipv6: path.supportsIPv6,
-                     lowData: path.isConstrained, vpn: path.usesInterfaceType(.other))
+                     lowData: path.isConstrained, expensive: path.isExpensive, vpn: path.usesInterfaceType(.other))
     }
 }

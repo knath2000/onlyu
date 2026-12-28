@@ -1231,3 +1231,49 @@ decoder there), a video going down after Data saver, VoiceOver, Reduce Motion.
 
 One video (`XDssAeL3gp0`) fell back to the web player twice when it came next: its stream address answered "not found"
 (`NSURLErrorDomain -1100`). Once was with no menu open, and other videos went on natively, so it isn't the menu.
+
+## 59. Less buffering (build 86, 2026-12-27)
+
+Installed on the phone 2026-12-27; no phone result is recorded yet.
+
+| # | Steps on the phone | Go |
+|---|---|---|
+| 59.a | 2160p on good Wi-Fi for 10 minutes | No stall; stays at 2160p |
+| 59.b | 2160p with Network Link Conditioner at about 8 Mbps | Goes to the normal stream without a gap in the sound, tries 1440p once, then stays with a message |
+| 59.c | Auto on Wi-Fi for 10 minutes | The loaded part of the bar runs about a minute ahead |
+| 59.d | The same on cellular | Plays; loads less far ahead |
+| 59.e | A far seek at 2160p, then lock and unlock, then Picture in Picture | As before; the seek alone doesn't lower the quality |
+| 59.f | After a day or two: Copy diagnostics | "Native waits" lists what stalled, on `hls` or `page` |
+
+Mac: `scripts/tests/queue/run.sh` covers the rules and the log, `scripts/tests/switch/run.sh` the hidden switch.
+
+**Seen in the iOS 27.3 simulator (signed in):** the normal stream loaded about 60 s ahead. With a test copy that forced the drop, shortened
+its waits and played the normal stream in place of VP9: 2160p, normal, 1440p, normal, all without a break. Not seen there: a real stall,
+a real shortage, and VP9 itself. Three less watched videos didn't start natively within 14 s, because YouTube's server was late with
+the first segment; the unchanged build wasn't tried with those videos.
+
+## 60. Voice boost (build 86, 2026-12-27)
+
+Installed on the phone 2026-12-27. On build 87 the user confirmed that voice boost works there, by ear, and that the sound follows the speed (60.j). The log numbers of 60.a weren't read, and the other rows are open.
+
+| # | Steps on the phone | Go |
+|---|---|---|
+| 60.a | Play a video natively, cog, More, Voice boost on. Wait 10 seconds, turn it off, then Copy diagnostics | The line "voice boost off, so far:" has `calls=` above 0, `peak=` above 0 and `worst=` under 20 ms |
+| 60.j | Build 87: speed 2x, 1.5x and 0.5x, voice boost on and off; also hold for 2x | The sound follows the speed |
+| 60.b | Turn it on and off during speech over music | Voice clearer, music quieter; no gap or click |
+| 60.c | A clap, or a face talking close up, with it on | Lips look right (the sound is 84 ms late) |
+| 60.d | With it on: seek, 2x speed, next video, restart the app | Still on, no glitches |
+| 60.e | 1080p to 2160p and back, with it on and with it off | No gap in the sound |
+| 60.f | Lock screen, Picture in Picture, Bluetooth, a phone call; on and off | As before |
+| 60.g | AirPlay to a TV, on and off | Sound plays; the boost probably doesn't apply |
+| 60.h | 20 minutes with it on | No dropouts; heat and battery fine |
+| 60.i | The same video in desktop YouTube with its Voice boost, e.g. `aircAruvnKk` | Close enough by ear |
+
+**Build 87:** in build 86 the sound stayed at 1x at every speed, boosted or not (reported from the phone, 2026-12-27; the same on the Mac).
+The tap sat before the speed change. It now sits after it, and the Mac check compares speech at 0.5x, 1.5x and 2x with 1x.
+
+Mac (macOS 27+): `scripts/tests/voice-boost/run.sh`, by itself, since it goes by the clock. Also `scripts/tests/switch/run.sh`.
+
+**Seen in the iOS 27.3 simulator (signed in):** the menu row, its state kept after a restart, and videos playing with it on and off.
+The tap itself is never called there, so nothing about the sound was checked. One video of three didn't start natively within 14 s
+after a cold launch and went to the web player; §59 saw the same with other videos. Not looked into further.

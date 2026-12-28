@@ -41,12 +41,15 @@ final class DiagnosticsStore: ObservableObject {
 
     let startedAt = Date()
     let requestLog = NativeRequestLog()
+    let stallLog = PlaybackStallLog()
     let network = NetworkMonitor()
+    var onNetworkChange: (() -> Void)?
 
     init() {
         network.onChange = { [weak self] old, new in
             self?.appendLog(script: "network", level: "info",
                             message: "network changed: \(old.kind) -> \(new.description)")
+            self?.onNetworkChange?()
         }
     }
 
@@ -215,6 +218,9 @@ final class DiagnosticsStore: ObservableObject {
         lines.append("")
         lines.append("Native requests:")
         lines += requestLog.summary().split(separator: "\n").map { "  \($0)" }
+        lines.append("")
+        lines.append("Native waits:")
+        lines += stallLog.summary().split(separator: "\n").map { "  \($0)" }
         lines.append("")
         lines.append("Recent logs:")
         for entry in logs {

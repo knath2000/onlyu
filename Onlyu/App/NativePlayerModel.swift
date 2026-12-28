@@ -106,6 +106,7 @@ protocol NativePlayerControls: AnyObject {
     func selectCaption(_ index: Int?)
     func selectAudio(_ index: Int)
     func setLoop(_ loop: Bool)
+    func setVoiceBoost(_ on: Bool)
     func setLocked(_ locked: Bool)
     func useWebPlayer()
     /// Full screen's action row.
@@ -132,6 +133,7 @@ final class NativePlayerModel {
     static let highQualityKey = "onlyu.native.quality"
     /// That pick came from "Higher picture quality" rather than the Advanced list.
     static let higherKey = "onlyu.native.quality.higher"
+    static let voiceBoostKey = "onlyu.native.voiceBoost"
     static let captionsOnKey = "onlyu.native.captions.on"
     static let captionsLanguageKey = "onlyu.native.captions.language"
 
@@ -185,6 +187,7 @@ final class NativePlayerModel {
     var audioTracks: [String] = []
     var audioTrack = 0
     var loops = false
+    var voiceBoost = UserDefaults.standard.bool(forKey: NativePlayerModel.voiceBoostKey)
     var autoplay = UserDefaults.standard.object(forKey: NativePlayerModel.autoplayKey) as? Bool ?? true
     var scrubTime: Double?
     var preview: UIImage?

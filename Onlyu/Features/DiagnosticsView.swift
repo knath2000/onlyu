@@ -27,6 +27,7 @@ struct DiagnosticsView: View {
                 }
                 navigationSection
                 requestsSection
+                stallsSection
                 logsSection
             }
             .listStyle(.insetGrouped)
@@ -193,6 +194,18 @@ struct DiagnosticsView: View {
             Text("Native requests")
         } footer: {
             Text("Kept across launches. No video IDs or addresses: the tag is a short hash of the IPv6 network and address.")
+        }
+    }
+
+    private var stallsSection: some View {
+        Section {
+            Text(store.stallLog.summary())
+                .font(.caption2.monospaced())
+                .textSelection(.enabled)
+        } header: {
+            Text("Native waits")
+        } footer: {
+            Text("Kept across launches. No video IDs or addresses.")
         }
     }
 
