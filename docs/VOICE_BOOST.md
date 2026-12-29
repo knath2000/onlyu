@@ -53,7 +53,7 @@ Measured on macOS 27.4 with a local HLS stream. The first and third go against t
 - **A tap before the effects (`PreEffects`) makes a stream's sound stay at 1x** while the clock and the picture follow the speed. After them (`PostEffects`) the sound is right, and the tap gets it already sped up.
 - **The start of a stream, also after a seek, is only marked in the flags that come with the sound**, not in those `process` gets.
 - The player's volume is applied before the tap, and is heard about 0.3 s after it is set. `SeamlessSwitch` crosses slowly and waits for that, or a change of stream had a gap of 0.3 s.
-- Giving a playing item its mix loses about 0.25 s. So the native player's items always have one, and voice boost is turned on and off inside it.
+- Giving a playing item its mix loses about 0.25 s. So with voice boost on an item has one from the start, and turning it off happens inside it.
 - After a start at a set time, the tap's own time stamps can be off by more than a second.
 
 | Unit (48 kHz stereo) | Delay |
@@ -67,6 +67,16 @@ Measured on macOS 27.4 with a local HLS stream. The first and third go against t
 
 The delay depends on the channels, so it is read after setup. In all, boosted sound is 83.7 ms late. On the test sample, noise went down by 9 dB and speech up by 1.6 dB.
 
+## Drift in hidden Picture in Picture
+
+Reported from the phone on build 87: slowed or sped up, with the Picture in Picture window pushed to the side, sound and picture
+drift apart after a while. Only since builds 86/87, only while hidden, and a seek or pause puts it right. Every item had the tap
+then, also with voice boost off. Build 88 removes it in Picture in Picture at any speed but 1x, and leaves it out when voice boost is off.
+
+The cause inside iOS isn't proven. A guess: the tap gets less sound than it asked for, and iOS fills the rest with silence. `short=`
+in the log line "voice boost paused in picture in picture" counts that, but only up to the removal. The Mac shows `short=0` and has no such window.
+
 ## Open
 
+- Whether build 88 ends the drift (TESTING.md §61).
 - Whether 84 ms is noticeable on lips. If it is, dropping `AUSoundIsolation` leaves 7 ms, and little of the effect.

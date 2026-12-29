@@ -149,3 +149,4 @@ Plan a stage, add logging where the cause is unknown, build with harness cases, 
 - Some older device checks in PLAN.md and TESTING.md (for example §12) are still unticked. Later testing may cover them, but they haven't been matched up.
 - A video that started behind the loading cover is muted by the audio gate, and YouTube's player keeps showing itself muted. Handing it back needs `movie_player.unMute()`, not only the gate's release.
 - **The player's clock doesn't prove the sound's speed.** At 2x `currentTime` ran at 2x while the sound stayed at 1x, and the 2x check only looked at the clock (build 86). Check what is heard.
+- **A tap that changes nothing can still do harm.** Every native video had voice boost's audio tap, also when it was off, and sound drifted from the picture in hidden PiP at other speeds (reported on build 87; the cause inside iOS isn't proven). Attach one only when it is needed.

@@ -1260,7 +1260,7 @@ Installed on the phone 2026-12-27. On build 87 the user confirmed that voice boo
 |---|---|---|
 | 60.a | Play a video natively, cog, More, Voice boost on. Wait 10 seconds, turn it off, then Copy diagnostics | The line "voice boost off, so far:" has `calls=` above 0, `peak=` above 0 and `worst=` under 20 ms |
 | 60.j | Build 87: speed 2x, 1.5x and 0.5x, voice boost on and off; also hold for 2x | The sound follows the speed |
-| 60.b | Turn it on and off during speech over music | Voice clearer, music quieter; no gap or click |
+| 60.b | Turn it on and off during speech over music | Voice clearer, music quieter; no click. Since build 88 one short gap when first turned on in a video |
 | 60.c | A clap, or a face talking close up, with it on | Lips look right (the sound is 84 ms late) |
 | 60.d | With it on: seek, 2x speed, next video, restart the app | Still on, no glitches |
 | 60.e | 1080p to 2160p and back, with it on and with it off | No gap in the sound |
@@ -1277,3 +1277,21 @@ Mac (macOS 27+): `scripts/tests/voice-boost/run.sh`, by itself, since it goes by
 **Seen in the iOS 27.3 simulator (signed in):** the menu row, its state kept after a restart, and videos playing with it on and off.
 The tap itself is never called there, so nothing about the sound was checked. One video of three didn't start natively within 14 s
 after a cold launch and went to the web player; §59 saw the same with other videos. Not looked into further.
+
+## 61. Sound and picture in step in hidden PiP (build 88, 2026-12-28)
+
+Reported by the user on 2026-12-29: "everything looks synced up now". Which build, speeds and rows wasn't said, so the rows stay open.
+
+Play natively at up to 1080p. "Hidden" is the PiP window pushed to the side of the screen.
+
+| # | Steps on the phone | Go |
+|---|---|---|
+| 61.a | Voice boost off, 1.5x, start PiP, hide it for 10 minutes, bring it back | Sound and picture in step |
+| 61.b | The same at 0.75x and at 2x | In step |
+| 61.c | Voice boost on, 1.5x, the same, then return to the app | In step; not boosted in PiP, boosted again in the app; a short gap at each change |
+| 61.d | Voice boost on, 1x, hidden for 10 minutes | In step, still boosted |
+| 61.e | Voice boost on and off in the app; next video in PiP at 1.5x | Works; at most one short gap when turned on |
+
+If 61.a still drifts, the tap isn't the cause: compare with build 85 first. If 61.d drifts, never use the tap in PiP.
+
+Mac: `scripts/tests/voice-boost/run.sh` also takes the mix away and gives it back at 1.5x (0.13 s and 0.23 s lost). It can't show the drift.

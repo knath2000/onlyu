@@ -449,12 +449,36 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         }
     }
 
-    /// The mix is there from the start, also when voice boost is off: giving it to a playing item loses
-    /// up to 0.3 s of sound.
+    private var wantsVoiceBoost: Bool { UserDefaults.standard.bool(forKey: NativePlayerModel.voiceBoostKey) }
+
+    /// With Picture in Picture pushed to the side, sound that goes through a mix drifts from the picture
+    /// at any speed but 1x (docs/VOICE_BOOST.md). iOS doesn't say when it is there, so this is all of it.
+    private var avoidsMix: Bool { model?.isPiP == true && player.map { $0.defaultRate != 1 } == true }
+
+    /// The mix is only there for voice boost. An item that has it from the start loses no sound to it.
     private func makeItem(_ url: URL) -> AVPlayerItem {
         let item = AVPlayerItem(url: url)
-        item.audioMix = VoiceBoost.mix(on: UserDefaults.standard.bool(forKey: NativePlayerModel.voiceBoostKey))
+        if wantsVoiceBoost, !avoidsMix { item.audioMix = VoiceBoost.mix() }
         return item
+    }
+
+    /// After a change of voice boost, speed or Picture in Picture. Adding or removing the mix loses about
+    /// 0.25 s of sound, so one that is only turned off stays.
+    private func updateMix() {
+        guard let item = player?.currentItem else { return }
+        if avoidsMix {
+            guard item.audioMix != nil else { return }
+            log("voice boost paused in picture in picture, so far: \(VoiceBoost.report(item.audioMix))")
+            item.audioMix = nil
+        } else if wantsVoiceBoost, item.audioMix == nil {
+            guard let mix = VoiceBoost.mix() else { return }
+            item.audioMix = mix
+        } else {
+            VoiceBoost.turn(item.audioMix, on: wantsVoiceBoost)
+            return
+        }
+        // The stream being moved to was made for how it was.
+        restartMove()
     }
 
     /// False once it failed or another video took over. The deadline ends an endless wait.
@@ -2044,6 +2068,7 @@ extension NativePlayer: NativePlayerControls {
         player.defaultRate = speed
         if player.timeControlStatus != .paused { player.rate = speed }
         model?.speed = speed
+        updateMix()
         publish()
     }
 
@@ -2123,9 +2148,8 @@ extension NativePlayer: NativePlayerControls {
     func setVoiceBoost(_ on: Bool) {
         UserDefaults.standard.set(on, forKey: NativePlayerModel.voiceBoostKey)
         model?.voiceBoost = on
-        let mix = player?.currentItem?.audioMix
-        log("voice boost \(on ? "on" : "off"), so far: \(VoiceBoost.report(mix))")
-        VoiceBoost.turn(mix, on: on)
+        log("voice boost \(on ? "on" : "off"), so far: \(VoiceBoost.report(player?.currentItem?.audioMix))")
+        updateMix()
         // The stream being moved to was made with the old setting.
         restartMove()
     }
@@ -2197,6 +2221,7 @@ extension NativePlayer: NativePlayerControls {
     private func pipChanged(_ active: Bool) {
         model?.isPiP = active
         log("picture in picture \(active ? "started" : "stopped")")
+        updateMix()
         guard let surface, let player else { return }
         if active {
             surface.playerLayer.player = player

@@ -204,6 +204,21 @@ func rest(_ url: URL) async throws {
     let (gone, _) = try await lost(player) { player.currentItem?.audioMix = VoiceBoost.mix() }
     print("  given while playing: lost \(ms(gone)), \(VoiceBoost.report(player.currentItem?.audioMix))")
     expect(gone < 0.6 && !VoiceBoost.report(player.currentItem?.audioMix).contains("calls=0"), "works when given while playing")
+    // As Picture in Picture does at other speeds.
+    player.rate = 1.5
+    try await Task.sleep(for: .seconds(1))
+    for what in ["taken away", "given back"] {
+        // At 1.5x a second has 1.5 s of the video.
+        let before = player.currentTime().seconds, began = Date()
+        player.currentItem?.audioMix = what == "taken away" ? nil : VoiceBoost.mix()
+        try await Task.sleep(for: .seconds(2))
+        let gone = Date().timeIntervalSince(began) - (player.currentTime().seconds - before) / 1.5
+        print("  \(what) at 1.5x: lost \(ms(gone)), \(VoiceBoost.report(player.currentItem?.audioMix))")
+        expect(gone < 0.6 && player.timeControlStatus == .playing, "plays on when \(what) at 1.5x")
+    }
+    let back = VoiceBoost.report(player.currentItem?.audioMix)
+    expect(back.hasPrefix("on") && !back.contains("calls=0"), "works again when given back")
+    player.rate = 1
     await player.seek(to: CMTime(seconds: 27, preferredTimescale: 600))
     try await Task.sleep(for: .seconds(5))
     print("  end: \(String(format: "%.2f", player.currentTime().seconds)) of \(String(format: "%.2f", player.currentItem!.duration.seconds)) s")

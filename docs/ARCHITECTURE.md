@@ -704,7 +704,9 @@ for the check; the web player takes over (build 74). `native-audio.js` v0.2.11 l
 `AVAudioMix` whose tap runs `AUSoundIsolation` (75% voice, so the background stays, quieter), `AUDynamicsProcessor` and
 `AUPeakLimiter`. The sound is 84 ms late while it is on.
 
-- `NativePlayer.makeItem` gives every playback item a mix of its own, also when it is off: adding one while playing loses 0.25 s of
-  sound. Off, the tap passes the sound on unchanged. `setVoiceBoost` turns it on and off inside the tap, with a 30 ms crossfade.
+- An item only has a mix for voice boost (build 88). `NativePlayer.makeItem` gives it one from the start when the setting is on.
+  Turned on later, `updateMix` adds it, which loses about 0.25 s of sound. Turned off, it stays and passes the sound on unchanged.
+- In Picture in Picture at any speed but 1x the mix is removed, and comes back after: with it, sound and picture drifted apart
+  while the window was pushed to the side (docs/VOICE_BOOST.md). Each change loses about 0.25 s of sound.
 - With a mix, a volume is heard about 0.3 s after it is set. `SeamlessSwitch` therefore crosses over 0.4 s and waits 0.5 s more.
 - The playback log line ends with `voice=` and the tap's state. `calls=0` means iOS never called it.
