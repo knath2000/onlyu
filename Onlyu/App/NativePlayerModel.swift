@@ -195,6 +195,9 @@ final class NativePlayerModel {
     var skipFeedback = 0
     var isFast = false
 
+    /// The controls are about to show, so what they show has to be up to date.
+    @ObservationIgnored var onShowControls: (() -> Void)?
+
     private var hideTask: Task<Void, Never>?
     private var sheets: [URL: CGImage] = [:]
     private var loadingSheets: Set<URL> = []
@@ -240,6 +243,7 @@ final class NativePlayerModel {
 
     func showControls() {
         controlsVisible = true
+        onShowControls?()
         scheduleHide()
     }
 

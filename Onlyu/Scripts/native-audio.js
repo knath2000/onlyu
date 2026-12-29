@@ -23,7 +23,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.11-spike';
+  var VERSION = '0.2.12-spike';
 
   // Rests while this web view is covered (page-idle.js).
   function every(fn, ms) {
@@ -494,6 +494,10 @@
   // Foreground state sync (page -> native)
   // ===========================================================================
 
+  function nativePlays() {
+    try { return window.__onlyuNativePlayer.isActive() === true; } catch (e) { return false; }
+  }
+
   function syncTick() {
     var video = currentVideo();
     var now = Date.now();
@@ -535,6 +539,9 @@
     state.lastWebEnded = ended;
     state.lastWebTime = time;
     state.lastWebRate = rate;
+    // Native ignores these while its own player plays. Nothing is noted as sent, so the first tick
+    // after that sends one.
+    if (nativePlays()) { return; }
     var stateKey = videoId + '|' + (playing ? '1' : '0') + '|' + (ended ? '1' : '0') + '|' + rate.toFixed(2);
     var changed = stateKey !== state.lastSentKey || state.lastVideo !== video;
     if (!changed && now - state.lastSyncAt < SYNC_INTERVAL_MS) { return; }

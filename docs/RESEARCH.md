@@ -156,3 +156,21 @@ sometimes answers a single segment late:
 In the simulator three less watched videos never started within native's 14 s limit; for one of them `AVPlayer`'s log was read and
 says `-12889` (no answer for a segment). Late answers look tied to segments nobody asked for recently (inferred). The YouTube app
 doesn't use this stream. A deep buffer hides such a wait in the middle of a video, but not at its start.
+
+## 10. Battery: what other players do (2026-12-29)
+
+| Technique | Source |
+|---|---|
+| Nothing drawn over full-screen video | [Apple, energy guide](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/EnergyGuide-iOS/HideControlsInFullScreenVideo.html) |
+| Quality limited to the display by default | [Media3](https://developer.android.com/reference/androidx/media3/common/TrackSelectionParameters.Builder) |
+| The wrong video surface costs up to 30% on some Android devices | [Media3](https://developer.android.com/media/media3/exoplayer/battery-consumption) |
+| Quality depends on player and screen size | [YouTube help](https://support.google.com/youtube/answer/91449) |
+| Video may still download without a view | [Apple forum](https://developer.apple.com/forums/thread/671528); seen in the simulator, TESTING.md §62 |
+
+YouTube playing sound only in the background is inferred; no source found. How to measure:
+[Power Profiler](https://developer.apple.com/documentation/xcode/measuring-your-app-s-power-use-with-power-profiler).
+
+**Codecs, iPhone 14 Pro:** no swap is expected to save power while keeping every quality. Up to 1080p the native stream had only H.264
+(hardware). 1440p and 2160p are VP9 (hardware); YouTube has no H.264 there and this phone has no AV1 decoder. In
+[one study](https://arxiv.org/abs/2402.09001) on a development board, hardware AV1 took about 117% more decoding energy than VP9, and HEVC about 6% more.
+**Unclear:** whether 10-bit VP9 (HDR) is decoded in hardware. No trustworthy figure for H.264 against VP9 in hardware was found.

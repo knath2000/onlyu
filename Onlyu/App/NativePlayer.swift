@@ -140,7 +140,18 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     private var overlay: UIHostingController<NativePlayerOverlay>?
     private var container: UIView?
     private weak var pageParent: UIViewController?
-    private var fullscreen: NativeFullscreenController?
+    private var fullscreen: NativeFullscreenController? {
+        didSet {
+            guard (fullscreen == nil) != (oldValue == nil) else { return }
+            followRect()
+            onFullscreenChange?()
+        }
+    }
+    /// Native covers the whole page, so nobody sees it.
+    var isFullscreen: Bool { isActive && fullscreen != nil }
+    var onFullscreenChange: (() -> Void)?
+    /// What the video was shown as, since when, and what its item had loaded by then.
+    private var usage: (place: String, since: Date, item: ObjectIdentifier?, bytes: Int64)?
     private weak var sheet: UIViewController?
     private var countdownTask: Task<Void, Never>?
     private var reclaimedAt = Date.distantPast
@@ -172,6 +183,13 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     private var history: WatchHistory?
     /// YouTube's own stream, while 1440p or 2160p from the page's data plays instead.
     private var normalStream: URL?
+    /// What the picture may cost right now.
+    private var power = PlaybackPowerPolicy()
+    /// A quality was picked by hand for this video.
+    private var isHandPicked = false
+    /// What the normal stream loaded under a limit of `power`.
+    private var soft: SoftStretch?
+    private var toldBlocks: [PlaybackPowerPolicy.Block] = []
     /// Where the video is while one stream replaces the other in a paused player.
     private var swapTime: Double?
     /// The stream playback is moving to.
@@ -209,6 +227,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         streamRequest = NativeStreamRequest(diagnostics: diagnostics)
         super.init()
         diagnostics.onNetworkChange = { [weak self] in self?.setBufferGoal() }
+        UIDevice.current.isBatteryMonitoringEnabled = true
         streamRequest.log = { [weak self] in self?.log($0, level: $1) }
         NotificationCenter.default.addObserver(
             self, selector: #selector(appDidEnterBackground),
@@ -378,6 +397,12 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         pageRect = CGRect(x: CGFloat(x) * scale, y: CGFloat(y) * scale,
                           width: CGFloat(width) * scale, height: CGFloat(height) * scale)
         layoutContainer()
+    }
+
+    /// The page measures its player only while that is where native goes.
+    private func followRect() {
+        guard isActive else { return }
+        page("followRect(\(fullscreen == nil && model?.isCard != true))")
     }
 
     private func layoutContainer() {
@@ -648,6 +673,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         pageHeld = false
         hasEnded = false
         resumeAfterInterruption = false
+        isHandPicked = false
+        soft = nil
         onActivate?()
         if !PlaybackAudioSession.activateExclusive() {
             log("audio session not exclusive: \(PlaybackAudioSession.lastErrorDescription ?? "-")", level: "warn")
@@ -681,6 +708,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
 
         self.player = player
         self.model = model
+        model.onShowControls = { [weak self] in self?.catchUpModel() }
         self.surface = surface
         self.overlay = overlay
         self.container = container
@@ -758,6 +786,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         hasStream = false
         startDeadline()
         holdInBackground()
+        noteUsage(ending: true)
         player.pause()
         removeItemObservers()
         sheet?.dismiss(animated: false)
@@ -773,6 +802,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         audioOptions = []
         firstAudio = 0
         pickedAudio = nil
+        isHandPicked = false
+        soft = nil
         offersTask?.cancel()
         model.clearVideo()
         log("switching to \(videoId)")
@@ -794,6 +825,9 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         }
         guard serial == self.serial, let player else { return }
         let item = makeItem(manifest)
+        // Off screen it starts low.
+        item.preferredMaximumResolution = ceiling
+        if power.height != nil { soft = SoftStretch(from: 0) }
         player.replaceCurrentItem(with: item)
         guard await isReady(item, serial: serial) else { return }
         hasStream = true
@@ -851,9 +885,15 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
             container.frame = webView.bounds
             container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             model.isCard = true
+            followRect()
+            noteUsage()
+            updatePower()
         } else {
             guard model.isCard else { return }
             model.isCard = false
+            followRect()
+            noteUsage()
+            updatePower()
             container.removeFromSuperview()
             container.autoresizingMask = []
             webView.scrollView.addSubview(container)
@@ -891,7 +931,15 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
                     sizes[height] = size
                 }
             }
+            var codecs: [String: Int] = [:]
+            for video in variants.compactMap(\.videoAttributes) {
+                let height = Int(min(video.presentationSize.width, video.presentationSize.height))
+                for codec in video.codecTypes { codecs[Self.fourCC(codec), default: 0] = max(codecs[Self.fourCC(codec)] ?? 0, height) }
+            }
+            self.logFormat(item)
+            self.noteUsage()
             model.qualities = sizes.keys.sorted(by: >).map { VideoQuality(height: $0, size: sizes[$0]!) }
+            self.applyCeiling()
 
             self.captionGroup = legible
             self.captionOptions = legible.map {
@@ -915,7 +963,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
                 }
             }
             self.log("tracks: captions=\(self.captionOptions.count) audio=\(self.audioOptions.count) " +
-                     "qualities=\(model.qualities.map { String($0.height) }.joined(separator: ","))")
+                     "qualities=\(model.qualities.map { String($0.height) }.joined(separator: ",")) " +
+                     "codecs=\(codecs.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: ","))")
             self.onHighResCheck?()
         }
     }
@@ -975,6 +1024,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
                 if let data = answer?.data(using: .utf8),
                    let cues = try? JSONDecoder().decode([CaptionCue].self, from: data) {
                     self.model?.cues = cues
+                    self.catchUpModel()
                     self.log("auto captions: \(cues.count) lines")
                     return
                 }
@@ -1100,12 +1150,38 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         }
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 2),
                                                       queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.publish() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.publish()
+                self.updatePower()
+                if self.uiObserver == nil { self.refreshModel() }
+                self.updateObserverRate()
+            }
         }
-        uiObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
-                                                    queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshModel() }
+        updateObserverRate()
+    }
+
+    /// Four updates a second only while something on screen moves with them: the controls, automatic
+    /// captions, or the bar under a short inline video. Otherwise one a second will do.
+    private func updateObserverRate() {
+        guard isActive, let player, let model else { return }
+        let isOnScreen = UIApplication.shared.applicationState != .background && !model.isPiP && !model.isCard
+        let isFast = isOnScreen && (model.controlsVisible || model.scrubTime != nil || !model.cues.isEmpty
+                                    || (!model.isFullscreen && model.duration < 600))
+        if isFast, uiObserver == nil {
+            uiObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
+                                                        queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshModel() }
+            }
+        } else if !isFast, let uiObserver {
+            player.removeTimeObserver(uiObserver)
+            self.uiObserver = nil
         }
+    }
+
+    private func catchUpModel() {
+        refreshModel()
+        updateObserverRate()
     }
 
     private func observeSystem() {
@@ -1122,6 +1198,12 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
             surface.playerLayer.player = avPlayer
             // Coming back to the app ends Picture in Picture.
             surface.stopPiP()
+            player.refreshModel()
+        }
+        add(UIApplication.didBecomeActiveNotification, object: nil) { player, _ in
+            player.noteUsage()
+            player.updatePower()
+            player.catchUpModel()
         }
         add(AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance()) { player, note in
             player.interrupted(note)
@@ -1163,19 +1245,22 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         return seconds.isFinite ? max(0, seconds) : 0
     }
 
-    private func publish() {
+    /// WebKit can replace the lock screen's text when its page loads another video, so it is written again
+    /// every so often. Off screen the page sleeps, and that is rarely needed.
+    private func publish(force: Bool = false) {
         guard isActive, let player, let source else { return }
         let playing = player.timeControlStatus != .paused
+        let away = UIApplication.shared.applicationState == .background
         sampleHistory()
         if history?.isDue() == true { reportHistory() }
         nowPlaying.publish(NowPlayingEntry(videoId: source.videoId, title: source.title, artist: source.channel,
                                            duration: duration, elapsed: position,
                                            rate: playing ? Double(player.rate) : 0,
                                            defaultRate: Double(player.defaultRate)),
-                           from: .native)
+                           from: .native, interval: force ? 0 : away ? 30 : 5)
         // The page can reset the session long after a swap. A paused player leaves it alone,
         // so another app's audio isn't interrupted.
-        if playing, UIApplication.shared.applicationState == .background,
+        if playing, away,
            !PlaybackAudioSession.categoryIsExclusive,
            Date().timeIntervalSince(reclaimedAt) > 5 {
             reclaimLockScreen("session lost")
@@ -1198,7 +1283,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     private func refreshModel() {
         guard isActive, let player, let model else { return }
         if seekTarget == nil { model.time = position }
-        model.duration = duration
+        if model.duration != duration { model.duration = duration }
         let ranges = player.currentItem?.loadedTimeRanges.map(\.timeRangeValue) ?? []
         let buffered = ranges.map { $0.end.seconds }.filter(\.isFinite).max() ?? 0
         if model.buffered != buffered { model.buffered = buffered }
@@ -1233,7 +1318,10 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
             model?.scheduleHide()
         }
         noteWait()
-        if player.timeControlStatus == .playing { setBufferGoal() }
+        if player.timeControlStatus == .playing {
+            setBufferGoal()
+            if usage == nil { noteUsage() }
+        }
         publish()
         // iOS may suspend the app now, and with it the server the stream comes from.
         if paused, isHighRes, !hasEnded, UIApplication.shared.applicationState == .background {
@@ -1355,8 +1443,62 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         if isActive, serial == endedSerial, model?.autoplay == true { startUpNext() }
     }
 
+    // MARK: Power use
+
+    private var place: String {
+        if model?.isPiP == true { return "pip" }
+        if player?.isExternalPlaybackActive == true { return "airplay" }
+        if UIApplication.shared.applicationState == .background { return "away" }
+        if model?.isCard == true { return "card" }
+        return fullscreen != nil ? "full" : "inline"
+    }
+
+    private var loadedBytes: Int64 {
+        player?.currentItem?.accessLog()?.events.reduce(0) { $0 + max(0, $1.numberOfBytesTransferred) } ?? 0
+    }
+
+    /// One line for each stretch in one place, to compare what they cost. `ending` when the item goes.
+    private func noteUsage(ending: Bool = false) {
+        guard isActive, let player else { return }
+        let place = place
+        let item = player.currentItem.map(ObjectIdentifier.init)
+        let bytes = loadedBytes
+        if let usage {
+            guard ending || usage.place != place || usage.item != item else { return }
+            let seconds = Date().timeIntervalSince(usage.since)
+            if seconds >= 5, usage.item == item {
+                let level = UIDevice.current.batteryLevel
+                log("usage \(usage.place) \(Int(seconds))s loaded=\(String(format: "%.1f", Double(max(0, bytes - usage.bytes)) / 1_048_576))MB " +
+                    "stream=\(isHighRes ? "page" : "hls") height=\(model?.playingHeight ?? 0) speed=\(player.defaultRate) " +
+                    "lowPower=\(ProcessInfo.processInfo.isLowPowerModeEnabled ? 1 : 0) thermal=\(NativeHighResPlayback.thermal) " +
+                    "battery=\(level < 0 ? "-" : "\(Int((level * 100).rounded()))%")" +
+                    (UIDevice.current.batteryState == .unplugged ? "" : " charging"))
+            }
+        }
+        usage = ending ? nil : (place, Date(), item, bytes)
+    }
+
+    /// The codec that really plays, a little after the start or a change of stream.
+    private func logFormat(_ item: AVPlayerItem) {
+        Task { [weak self, weak item] in
+            try? await Task.sleep(for: .seconds(5))
+            guard let track = item?.tracks.first(where: { $0.assetTrack?.mediaType == .video }), let asset = track.assetTrack,
+                  let format = (try? await asset.load(.formatDescriptions))?.first,
+                  let self, let item, self.player?.currentItem === item else { return }
+            let size = CMVideoFormatDescriptionGetDimensions(format)
+            let depth = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_BitsPerComponent) as? Int
+            self.log("format codec=\(Self.fourCC(CMFormatDescriptionGetMediaSubType(format))) \(size.width)x\(size.height) " +
+                     "bits=\(depth.map(String.init) ?? "-") fps=\(String(format: "%.0f", track.currentVideoFrameRate))")
+        }
+    }
+
+    private static func fourCC(_ code: FourCharCode) -> String {
+        String(decoding: [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: code >> $0) }, as: UTF8.self)
+    }
+
     /// How smoothly the video played: AVPlayer's own counts, added up over its quality changes.
     private func logPlayback() {
+        noteUsage(ending: true)
         guard hasStream, let item = player?.currentItem, let events = item.accessLog()?.events else { return }
         log("playback size=\(Int(item.presentationSize.width))x\(Int(item.presentationSize.height)) " +
             "dropped=\(events.reduce(0) { $0 + max(0, $1.numberOfDroppedVideoFrames) }) " +
@@ -1374,11 +1516,13 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     private enum Move: Equatable {
         case highRes(URL)
         case normal(reason: String, failed: Bool)
+        /// The normal stream afresh, for what it loaded under a limit.
+        case refresh
         /// Both ways are the same kind of move, whatever the reason.
         func isSameWay(as other: Move) -> Bool {
             switch (self, other) {
             case let (.highRes(a), .highRes(b)): return a == b
-            case (.normal, .normal): return true
+            case (.normal, .normal), (.refresh, .refresh): return true
             default: return false
             }
         }
@@ -1396,8 +1540,11 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         if let caption = model?.caption, caption < captionOptions.count { return "captions" }
         if let track = model?.audioTrack, track != firstAudio { return "audio track" }
         if player?.isExternalPlaybackActive == true { return "AirPlay" }
-        return nil
+        return powerBlock
     }
+
+    /// The part of `highResBlock` that is about power.
+    var powerBlock: String? { power.block?.text }
 
     var playbackText: String {
         guard let player, let item = player.currentItem else { return "no player" }
@@ -1409,7 +1556,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     }
 
     func startHighRes(_ url: URL) {
-        guard isActive, hasStream, normalStream == nil else { return }
+        // Asked again every second.
+        guard isActive, hasStream, normalStream == nil, move != .refresh else { return }
         begin(.highRes(url))
     }
 
@@ -1464,10 +1612,16 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
                 }
                 guard !Task.isCancelled, let self, serial == self.serial, let move = self.move,
                       let player = self.player, let item = self.item(for: move) else { return }
-                var isUp = false
+                // Optional: what plays now is fine.
+                var isUp = move == .refresh
                 if case .highRes = move { isUp = true }
                 // Paused or run dry, there is no sound to keep going.
                 let isDry = self.isWaiting && self.wait.map { Date().timeIntervalSince($0.date) >= 1.5 } == true
+                if move == .refresh, player.timeControlStatus != .playing {
+                    // Never at the cost of a break. The next second of playback asks again.
+                    self.endMove()
+                    return
+                }
                 if player.timeControlStatus == .paused || (!isUp && (attempt == 3 || isDry)) {
                     self.swap(to: item, move: move)
                     return
@@ -1490,7 +1644,11 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
                     self.surface?.discardPrepared()
                     guard !Task.isCancelled else { return }
                     self.log("switch to \(Self.label(move)) try \(attempt): \(error)", level: "warn")
-                    // Going up is optional; what plays now is fine.
+                    if move == .refresh, attempt == 2 {
+                        self.soft = nil
+                        self.endMove()
+                        return
+                    }
                     if isUp, attempt == 3 {
                         self.forgetHighRes("couldn't switch over", failed: true)
                         return
@@ -1502,8 +1660,11 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     }
 
     private static func label(_ move: Move) -> String {
-        if case .highRes = move { return "high-res" }
-        return "normal"
+        switch move {
+        case .highRes: return "high-res"
+        case .normal: return "normal"
+        case .refresh: return "sharp"
+        }
     }
 
     private func item(for move: Move) -> AVPlayerItem? {
@@ -1518,12 +1679,89 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
             let item = makeItem(normalStream)
             item.preferredMaximumResolution = ceiling
             return item
+        case .refresh:
+            guard normalStream == nil, let streamURL else { return nil }
+            let item = makeItem(streamURL)
+            item.preferredMaximumResolution = ceiling
+            return item
         }
     }
 
-    /// The picked limit of the normal stream. Zero is none.
+    /// The limit of the normal stream: the picked one, or the one of `power` if that is lower. Zero is none.
     private var ceiling: CGSize {
-        model?.qualities.first { $0.height == model?.quality }?.size ?? .zero
+        let qualities = model?.qualities ?? []
+        let picked = qualities.first { $0.height == model?.quality }
+        guard let limit = power.height, limit < picked?.height ?? .max else { return picked?.size ?? .zero }
+        // Before the list is there: a square that a 16:9 video of that height fits in, either way up.
+        guard !qualities.isEmpty else {
+            let side = (Double(limit) * 16 / 9).rounded(.up)
+            return CGSize(width: side, height: side)
+        }
+        return (qualities.first { $0.height <= limit } ?? qualities.last)?.size ?? .zero
+    }
+
+    private func applyCeiling() {
+        guard !isHighRes, let item = player?.currentItem, item.preferredMaximumResolution != ceiling else { return }
+        item.preferredMaximumResolution = ceiling
+    }
+
+    // MARK: Less picture where it isn't worth its power (PlaybackPowerPolicy)
+
+    private func updatePower() {
+        guard isActive, let player else { return }
+        let place: PlaybackPowerPolicy.Place
+        switch self.place {
+        case "away": place = .hidden
+        case "card": place = .card
+        case "pip": place = .pip
+        default: place = .shown
+        }
+        let was = power
+        let heat = ProcessInfo.processInfo.thermalState
+        let changed = power.update(place: place, isLowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                                   isHot: heat == .serious || heat == .critical, isPicked: isHandPicked)
+        if changed {
+            log("power limit: height=\(power.height.map(String.init) ?? "-") above1080=\(power.block?.text ?? "allowed") " +
+                "at=\(Int(position))s ahead=\(Int(bufferedAhead))s loaded=\(String(format: "%.1f", Double(loadedBytes) / 1_048_576))MB")
+            applyCeiling()
+            if power.height != was.height, !isHighRes { noteSoft() }
+            if powerBlock != nil {
+                cancelHighResStart()
+                endHighRes(powerBlock ?? "")
+            } else if was.block != nil {
+                onHighResCheck?()
+            }
+        }
+        guard let soft, power.height == nil, place == .shown, !isHighRes, move == nil,
+              player.timeControlStatus == .playing, seekTarget == nil else { return }
+        switch soft.step(at: position) {
+        case .wait: break
+        case .forget: self.soft = nil
+        case .refresh:
+            // Another audio track would jump back to the first for a moment.
+            if let track = model?.audioTrack, track != firstAudio { self.soft = nil } else { begin(.refresh) }
+        }
+    }
+
+    /// Remembers what is loaded under a limit, unless the pick or the video is no better anyway.
+    private func noteSoft() {
+        let loaded = position + bufferedAhead
+        guard let limit = power.height else {
+            soft?.lifted(loadedTo: loaded)
+            return
+        }
+        let best = model?.qualities.first?.height ?? .max
+        let picked = model.map { $0.quality > 0 ? $0.quality : .max } ?? .max
+        guard min(best, picked) > limit else { return }
+        if soft == nil { soft = SoftStretch(from: loaded) } else { soft?.limited() }
+    }
+
+    /// Says once why the picked 1440p/2160p doesn't play.
+    func tellPowerBlock() {
+        guard let block = power.block, block == .heat || block == .lowPower, !toldBlocks.contains(block) else { return }
+        toldBlocks.append(block)
+        showMessage("Playing in up to 1080p " + (block == .heat ? "while the phone is hot." : "in Low Power Mode.") +
+                    " Pick a quality to change that.")
     }
 
     /// The second player takes over; both are at the same place.
@@ -1549,11 +1787,18 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         switch done {
         case .highRes:
             normalStream = oldStream
+            soft = nil
+            logFormat(item)
+            noteUsage()
             onHighResCheck?()
         case let .normal(reason, failed):
             normalStream = nil
+            soft = power.height == nil ? nil : SoftStretch(from: position)
             loadTracks(item: item)
             onHighResEnd?(reason, failed)
+        case .refresh:
+            soft = nil
+            loadTracks(item: item)
         }
     }
 
@@ -1664,6 +1909,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         // 1440p/2160p plays on from what is loaded; NativeHighResPlayback goes back in time. Paused, iOS
         // may suspend the app and close the server.
         cancelHighResStart()
+        if move == .refresh { endMove() }
         surface?.discardPrepared()
         if isHighRes, player?.timeControlStatus == .paused { endHighRes("left the app paused") }
         // Web video isn't started unseen, so it is ready and paused on return.
@@ -1678,6 +1924,10 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         guard isActive, let surface, !surface.isPiPActive, player?.isExternalPlaybackActive != true else { return }
         surface.playerLayer.player = nil
         log("entered background, player detached")
+        noteUsage()
+        updatePower()
+        updateObserverRate()
+        publish(force: true)
     }
 
     // MARK: Exit
@@ -1710,6 +1960,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         pickedAudio = nil
         offersTask?.cancel()
         reportHistory(final: true)
+        noteUsage(ending: true)
         history = nil
         serial += 1
         isActive = false
@@ -1831,6 +2082,13 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         let target = duration > 0 ? min(max(0, time), duration) : max(0, time)
         seekTarget = target
         seekedAt = Date()
+        if power.height != nil {
+            soft?.seeked(to: target)
+        } else if soft != nil {
+            let time = CMTime(seconds: target, preferredTimescale: 600)
+            let isLoaded = player.currentItem?.loadedTimeRanges.contains { $0.timeRangeValue.containsTime(time) } == true
+            if !isLoaded { soft = nil }
+        }
         model?.time = target
         restartMove()
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
@@ -1992,6 +2250,7 @@ extension NativePlayer: NativePlayerControls {
             setZoomed(false)
         }
         model.showControls()
+        noteUsage()
         log(enter ? "full screen" : "inline")
     }
 
@@ -2077,11 +2336,13 @@ extension NativePlayer: NativePlayerControls {
     func setQuality(_ height: Int) {
         guard let model else { return }
         pickHigher(false)
+        isHandPicked = true
         model.savesData = false
         let isHigh = model.highQualities.contains(height)
         UserDefaults.standard.set(isHigh ? height : 0, forKey: NativePlayerModel.highQualityKey)
         model.quality = isHigh || model.qualities.contains { $0.height == height } ? height : 0
         log(isHigh ? "quality \(height)" : "quality ceiling \(model.quality)")
+        updatePower()
         if isHigh {
             if let block = highResBlock, block != "loading" { showMessage("\(height)p isn\u{2019}t available with \(block).") }
         } else {
@@ -2097,9 +2358,11 @@ extension NativePlayer: NativePlayerControls {
     func setHigherQuality() {
         guard let model else { return }
         pickHigher(true)
+        isHandPicked = true
         model.savesData = false
         UserDefaults.standard.set(2160, forKey: NativePlayerModel.highQualityKey)
         log("quality higher")
+        updatePower()
         if !isHighRes {
             model.quality = 0
             player?.currentItem?.preferredMaximumResolution = ceiling
@@ -2222,6 +2485,9 @@ extension NativePlayer: NativePlayerControls {
         model?.isPiP = active
         log("picture in picture \(active ? "started" : "stopped")")
         updateMix()
+        noteUsage()
+        updatePower()
+        catchUpModel()
         guard let surface, let player else { return }
         if active {
             surface.playerLayer.player = player

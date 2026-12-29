@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.7.0';
+  var VERSION = '0.8.0';
   var SCRIPT = 'native-player';
   var BUTTON_ATTR = 'data-onlyu-native-button';
   var LAYER_SELECTOR = '[data-onlyu-top-controls="1"]';
@@ -45,6 +45,8 @@
   var state = 'idle';
   var reportTimer = null;
   var lastRect = '';
+  // Off while the native player is in full screen or on the card, away from its place on the page.
+  var followsRect = true;
 
   function videoIdNow() {
     try {
@@ -255,7 +257,7 @@
   }
 
   function reportRect() {
-    if (state !== 'active') { return; }
+    if (state !== 'active' || !followsRect) { return; }
     var rect = playerRect();
     if (!rect) { return; }
     var key = [rect.x, rect.y, rect.width, rect.height, rect.viewportWidth].join(',');
@@ -264,10 +266,19 @@
     post(message('rect'));
   }
 
+  function followRect(on) {
+    followsRect = !!on;
+    // Reported again even if it is where it was.
+    lastRect = '';
+    reportRect();
+    return true;
+  }
+
   function setState(next) {
     state = next === 'loading' || next === 'active' || next === 'held' ? next : 'idle';
     if (reportTimer !== null) { clearInterval(reportTimer); reportTimer = null; }
     lastRect = '';
+    if (state !== 'active') { followsRect = true; }
     // Also when active: a page that reloaded under the native player is playing again.
     if (state === 'active' || state === 'held') { pauseWeb(); }
     if (state === 'active') {
@@ -800,6 +811,8 @@
     rate: rate,
     openPanel: openPanel,
     setState: setState,
+    isActive: function () { return state === 'active'; },
+    followRect: followRect,
     fullscreen: fullscreen,
     snapshot: snapshot,
     autoCaptions: autoCaptions,

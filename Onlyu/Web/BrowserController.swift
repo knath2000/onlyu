@@ -109,7 +109,11 @@ final class BrowserController: NSObject {
         var isLoading: Bool { if case .loading = self { return true } else { return false } }
     }
     private var watchPage: WatchPage = .notReady
-    private var pendingWatch: PendingWatchRequest?
+    private var pendingWatch: PendingWatchRequest? {
+        didSet {
+            if (pendingWatch == nil) != (oldValue == nil) { updatePageIdle() }
+        }
+    }
     private var watchRequestSerial = 0
     private var watchCover: WatchLoadingCoverView?
 
@@ -194,6 +198,7 @@ final class BrowserController: NSObject {
         }
         nativePlayer.onBackgroundExit = { [weak self] in self?.backgroundKeeper.takeOverFromNative() }
         nativePlayer.onEnded = { [weak self] event in self?.nativeVideoEnded(event) }
+        nativePlayer.onFullscreenChange = { [weak self] in self?.updatePageIdle() }
         nativePlayer.onMinimise = { [weak self] in self?.collapseWatchToMiniplayer() }
         nativePlayer.onPlaying = { [weak self] event in self?.onPlayerEvent?(event) }
         nativePlayer.onStartResolved = { [weak self] in self?.maybeRevealWatch(force: false) }
@@ -266,10 +271,13 @@ final class BrowserController: NSObject {
     }
 
     /// Rests the repeating script timers of a web view nobody can see (page-idle.js): Home
-    /// under a fullscreen video, and the video page while no video is shown.
+    /// under a fullscreen video, and the video page while no video is shown or native covers it.
+    /// While it loads a video it is awake.
     private func updatePageIdle() {
         setPageIdle(webView, watchPresentation == .fullscreen)
-        if let watchWebView { setPageIdle(watchWebView, watchPresentation == .hidden) }
+        if let watchWebView {
+            setPageIdle(watchWebView, watchPresentation == .hidden || (nativePlayer.isFullscreen && pendingWatch == nil))
+        }
     }
 
     private func setPageIdle(_ target: WKWebView, _ idle: Bool) {

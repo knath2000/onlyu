@@ -3,11 +3,13 @@ import UIKit
 
 /// The red progress bar. A `UIControl`, so dragging it doesn't scroll the watch page.
 final class ScrubberControl: UIControl {
-    var duration: Double = 0 { didSet { setNeedsDisplay() } }
-    var value: Double = 0 { didSet { setNeedsDisplay() } }
-    var buffered: Double = 0 { didSet { setNeedsDisplay() } }
-    var chapterStarts: [Double] = [] { didSet { setNeedsDisplay() } }
-    var showsThumb = true { didSet { setNeedsDisplay() } }
+    var duration: Double = 0 { didSet { if duration != oldValue { setNeedsDisplay() } } }
+    var value: Double = 0 { didSet { redrawIfMoved() } }
+    var buffered: Double = 0 { didSet { redrawIfMoved() } }
+    var chapterStarts: [Double] = [] { didSet { if chapterStarts != oldValue { setNeedsDisplay() } } }
+    var showsThumb = true { didSet { if showsThumb != oldValue { setNeedsDisplay() } } }
+    /// Where the two ends were drawn, in pixels, and whether as being dragged.
+    private var drawn: (value: Int, buffered: Int, dragged: Bool)?
 
     var onBegan: (() -> Void)?
     var onChanged: ((Double) -> Void)?
@@ -27,6 +29,18 @@ final class ScrubberControl: UIControl {
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    private var ends: (value: Int, buffered: Int, dragged: Bool) {
+        let pixels = duration > 0 ? Double(bounds.width * max(1, traitCollection.displayScale)) / duration : 0
+        func pixel(_ time: Double) -> Int { time.isFinite ? Int(min(max(time, 0), max(duration, 0)) * pixels) : 0 }
+        return (pixel(value), pixel(buffered), isTracking)
+    }
+
+    /// In a long video most updates don't move the bar by a pixel, and drawing it over the picture costs power.
+    private func redrawIfMoved() {
+        if let drawn, drawn == ends { return }
+        setNeedsDisplay()
+    }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         !(gestureRecognizer is UIPanGestureRecognizer)
@@ -59,6 +73,7 @@ final class ScrubberControl: UIControl {
     override func accessibilityDecrement() { onEnded?(max(0, value - 10)) }
 
     override func draw(_ rect: CGRect) {
+        drawn = ends
         let inset = showsThumb ? Self.thumbRadius : 0
         let width = bounds.width - inset * 2
         let thick: CGFloat = isTracking ? 5 : 3

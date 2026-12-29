@@ -12,17 +12,6 @@ protocol RemotePlaybackHandling: AnyObject {
     func remoteRestart()
 }
 
-struct NowPlayingEntry {
-    var videoId: String
-    var title: String
-    var artist: String
-    var duration: Double
-    var elapsed: Double
-    /// 0 while paused.
-    var rate: Double
-    var defaultRate: Double
-}
-
 /// The only code that touches `MPRemoteCommandCenter` and `MPNowPlayingInfoCenter`.
 ///
 /// The native audio handoff and the web fallback attach while they can own playback. The
@@ -42,6 +31,7 @@ final class NowPlayingCenter {
 
     private var entry: NowPlayingEntry?
     private var entryDate = Date()
+    private var writes = NowPlayingWrites()
 
     private var artworkVideoId = ""
     private var artwork: MPMediaItemArtwork?
@@ -80,9 +70,10 @@ final class NowPlayingCenter {
         write()
     }
 
-    /// Returns false when another source owns the lock screen.
+    /// Returns false when another source owns the lock screen. With `interval`, nothing is written while
+    /// what iOS has is still right and was written less than that many seconds ago.
     @discardableResult
-    func publish(_ newEntry: NowPlayingEntry, from source: Source) -> Bool {
+    func publish(_ newEntry: NowPlayingEntry, from source: Source, interval: TimeInterval = 0) -> Bool {
         switch source {
         case .web: guard web != nil, native == nil else { return false }
         case .native: guard native != nil else { return false }
@@ -90,8 +81,10 @@ final class NowPlayingCenter {
         entry = newEntry
         entryDate = Date()
         loadArtwork(for: newEntry.videoId)
-        // WebKit changes which buttons are enabled when its own video changes state.
+        // Every time, even with nothing to write: WebKit changes which buttons are enabled when its own
+        // video changes state.
         enableCommands()
+        guard writes.isDue(newEntry, interval: interval) else { return true }
         write()
         return true
     }
@@ -116,11 +109,15 @@ final class NowPlayingCenter {
         let center = MPNowPlayingInfoCenter.default()
         center.nowPlayingInfo = info
         center.playbackState = entry.rate > 0 ? .playing : .paused
+        var written = entry
+        written.elapsed = position
+        writes.wrote(written)
     }
 
     private func clear() {
         guard entry != nil else { return }
         entry = nil
+        writes.forget()
         let center = MPNowPlayingInfoCenter.default()
         center.nowPlayingInfo = nil
         center.playbackState = .stopped
@@ -135,11 +132,12 @@ final class NowPlayingCenter {
     }
 
     private func enableCommands() {
-        for command in commands { command.isEnabled = true }
+        for command in commands where !command.isEnabled { command.isEnabled = true }
         // Skip-interval buttons would take the place of previous / next.
         let center = MPRemoteCommandCenter.shared()
-        center.skipForwardCommand.isEnabled = false
-        center.skipBackwardCommand.isEnabled = false
+        for command in [center.skipForwardCommand, center.skipBackwardCommand] where command.isEnabled {
+            command.isEnabled = false
+        }
     }
 
     private func installTargets() {

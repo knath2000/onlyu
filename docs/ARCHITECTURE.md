@@ -256,6 +256,8 @@ The only code that touches `MPRemoteCommandCenter` and `MPNowPlayingInfoCenter`.
 
 Since build 75 the native player also reclaims the lock screen after a swap to the next video (`reclaimLockScreen`: exclusive session, then `NowPlayingCenter.reclaim()` re-adds the targets), and again if the session is found lost while playing in the background.
 
+**Fewer writes (build 89).** iOS counts the position on by itself, so `NowPlayingWrites` (`Features/NowPlayingEntry.swift`) lets the native player write only when the video, title, duration or rate changes, when the position is over 1 s off what iOS shows, or every 30 s off screen (5 s in front). A video change, background entry and `reclaim()` always write. The buttons are still checked every second, because WebKit changes them, but only a wrong one is set.
+
 ### `WebFallbackRemoteControl` (builds 40–41)
 
 Small `@MainActor` controller owned by `BackgroundPlaybackKeeper`, created alongside `NativeAudioHandoff`. It gives the web-fallback lock (no native handoff owning playback) the lock-screen controls that only the native handoff had before:
@@ -531,7 +533,8 @@ scripts/
 | Screen | Home page | Video page |
 | --- | --- | --- |
 | Home, video closed or prewarmed | awake | idle |
-| Video full screen in the app | idle | awake |
+| Video full screen in the app (web player) | idle | awake |
+| Native player full screen (build 89) | idle | idle, except while the page follows to another video |
 | Miniplayer | awake | awake |
 
 Only repeating timers rest; taps, media events, observers, ad-block dialogs and the preview-video guard stay live. The video page is woken before `navigate()` runs. While the app is away, player button and chevron placement is skipped and runs once when `enterForeground` finishes.
@@ -619,6 +622,29 @@ first, and the web player takes over by itself, with a message, when native does
 - **Picture in Picture:** starts by button, or by itself on leaving the app; returning to the app ends it.
 - **Lock:** the player is detached from its layer except in Picture in Picture or AirPlay. A native start
   off screen leaves it detached. If native mode ends off screen other than by failing, `takeOverFromNative()` gives the page its background cycle and lock screen controls.
+
+### Updates only where they are seen (build 89)
+
+- The 0.25 s observer runs only on screen with controls, scrubbing, automatic captions or a short inline video. Otherwise the 1 s observer refreshes the model.
+- `NativeScrubber` redraws only when an end moves by a pixel.
+- `native-audio.js` posts no `sync` while native plays; `native-player.js` measures the player's place only when it is inline.
+- `usage <place> Ns loaded=MB …` is logged at each change of place, `format codec=…` once the format is known, `codecs=` with the tracks.
+
+### Quality limits that save power (build 90)
+
+`PlaybackPowerPolicy` is asked once a second while a video plays, and at each change of place (`NativePlayer.updatePower()`).
+
+| When | Normal stream | 1440p/2160p |
+|---|---|---|
+| Off screen for 30 s, no Picture in Picture or AirPlay | up to 480p | plays on from disk, then gives way as before |
+| Card for 15 s | up to 720p | steps down |
+| Picture in Picture for 15 s | no limit | steps down |
+| Low Power Mode, or `serious` heat until 60 s cooler | no limit (it stops at 1080p) | steps down, unless picked by hand for this video |
+
+- The saved pick stays, and the menu keeps showing it. A step down isn't a drop in `HighResFeedPolicy`.
+- `ceiling` is the lower of the pick and the limit, also for the next video of a queue.
+- `SoftStretch` remembers what was loaded under a limit. Back on screen and playing, `Move.refresh` loads the same stream again through
+  `SeamlessSwitch` shortly before that part. It never breaks the sound: if it fails twice, the soft part plays.
 
 ### 1440p and 2160p from the page's data (build 83)
 

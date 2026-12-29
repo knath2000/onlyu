@@ -76,7 +76,7 @@ globalThis.fetch = async (url) => {
 vm.runInThisContext(code, { filename: 'native-audio.js' });
 
 // --- Install / passive? --------------------------------------------------------
-assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'native-audio' && m.version === '0.2.11-spike'), 'scriptInstalled posted');
+assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'native-audio' && m.version === '0.2.12-spike'), 'scriptInstalled posted');
 assert.ok(hasLog('fetch hook installed'), 'fetch hook installed');
 const api = window.__onlyuNativeAudio;
 assert.ok(api && api.spike === true, '__onlyuNativeAudio exposed');
@@ -430,6 +430,26 @@ assert.ok(hasLog('enter foreground with unreturned yield'), 'foreground rollback
   await sleep(2700);
   assert.equal(ends().length, 1, 'no duplicate end');
   video.ended = false;
+}
+
+// While the native player plays nothing is synced, but a change of video still is; after it, at once.
+{
+  await sleep(600);
+  let active = true;
+  window.__onlyuNativePlayer = { isActive: () => active };
+  await sleep(300);
+  const before = native('sync').length;
+  const changes = native('videoChanged').length;
+  video.paused = !video.paused;
+  await sleep(1100);
+  assert.equal(native('sync').length, before, 'no sync under the native player');
+  globalThis.location.href = 'https://m.youtube.com/watch?v=VIDEO77';
+  await sleep(300);
+  assert.equal(native('videoChanged').length, changes + 1, 'a change of video is still told');
+  active = false;
+  await sleep(300);
+  assert.ok(native('sync').length > before, 'synced again after the hand-back');
+  delete window.__onlyuNativePlayer;
 }
 
 // Kill switch: window.__onlyuDisableNativeAudio must make the spike passive.

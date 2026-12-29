@@ -1295,3 +1295,61 @@ Play natively at up to 1080p. "Hidden" is the PiP window pushed to the side of t
 If 61.a still drifts, the tap isn't the cause: compare with build 85 first. If 61.d drifts, never use the tap in PiP.
 
 Mac: `scripts/tests/voice-boost/run.sh` also takes the mix away and gives it back at 1.5x (0.13 s and 0.23 s lost). It can't show the drift.
+
+## 62. Less work nobody sees (build 89, 2026-12-29)
+
+Installed on the phone 2026-12-29. The user went through a short list of these checks and reported "It all works"; no log was read. No visible change intended. **Power isn't measured:** the user skipped the build 88 baseline, so
+what 89 saves is unknown. Readings on 89 can still be the baseline for 90.
+
+**How to measure:** Settings > Developer > Performance Trace, turn on Power Profiler and Onlyu, start and stop it from Control Center.
+Unplugged (system power reads 0 while charging). Same video, brightness, Wi-Fi and volume; 10 minutes each, twice.
+Compare system %/hour with the YouTube app (it has no per-app detail), and CPU, network and MB between Onlyu builds.
+
+| Scenario | Onlyu 88 | 89 | 90 | YouTube app |
+|---|---|---|---|---|
+| Inline, Auto | | | | |
+| Full screen 1080p | | | | |
+| Full screen 2160p | | | | |
+| Full screen 2160p HDR | | | | |
+| Miniplayer, 2160p picked | | | | |
+| Locked, sound only | | | | |
+
+| # | Steps on the phone | Go |
+|---|---|---|
+| 62.a | Lock for 10 minutes; then pause, play, seek and skip from the lock screen | Position right, every button there and working all the time |
+| 62.b | The same after a phone call, and after a skip while locked | As 62.a |
+| 62.c | Full screen: let a video end, and press Next | The next video starts, title and buttons right |
+| 62.d | Full screen: comments, save, like, then leave full screen | Work; the picture sits right on the page |
+| 62.e | Inline and full screen: watch the progress bar and time, drag it, automatic captions | Smooth and on time |
+| 62.f | Card, expand, PiP, back to the web player | Position right |
+| 62.g | Copy diagnostics after a few videos | `usage` lines per place (inline, full, card, pip, away), a `format` line with the codec, `codecs=` on the `tracks:` line |
+
+**Seen in the iOS 27.3 simulator (signed in):** the video page rests in full screen, wakes for Next and for comments, and rests again;
+card, expand, lock and unlock; the lock screen's position after 15 s and 40 s. The simulator's lock screen shows no playback buttons on
+build 88 either, so 62.a can only be checked on the phone.
+
+**Found there:** locked for 20 s, the player loaded another 15.3 MB and went up to 1080p; locked for 44 s in another video, 13.9 MB.
+So video is still downloaded with the screen off. Build 90 limits that.
+
+## 63. Quality limits that save power (build 90, 2026-12-29)
+
+Installed on the phone 2026-12-29, rows open. Rules: `Features/PlaybackPowerPolicy.swift`, tested in `scripts/tests/queue`.
+
+| # | Steps on the phone | Go |
+|---|---|---|
+| 63.a | Auto, lock for 2 minutes, unlock | No gap in the sound; soft for a few seconds at most, then sharp |
+| 63.b | Lock for 10 s | Nothing changes |
+| 63.c | Lock through a queue advance, then unlock | As 63.a |
+| 63.d | 2160p picked, minimise for 30 s, expand | Steps down and comes back without a gap in the sound |
+| 63.e | The same with Picture in Picture | As 63.d |
+| 63.f | 2160p saved, Low Power Mode on, open a video | Up to 1080p, one message; picking 2160p by hand plays it; the next video is limited again |
+| 63.g | 2160p until the phone is hot | Steps down; doesn't flip back and forth |
+| 63.h | Voice boost and 1.5x during 63.a and 63.d | No gap, still boosted |
+| 63.i | Copy diagnostics | `power limit:` lines with position, seconds ahead and MB; `usage away` well below build 89 |
+
+**Seen in the iOS 27.3 simulator:** locked for 75 s: 480p from 30 s on, 2.6 MB in the 43 s after that (6.7 MB in the 32 s before,
+another part of the same video, so only a hint). After unlocking the sharp stream took over with 0 ms offset before the soft part began.
+On the card 2160p gave way after 15 s and was back about 5 s after expanding, 0 ms each. The simulator has no VP9 decoder, so a copy of the
+normal stream stood in for the 2160p one (`ONLYU_HIGHRES_SWAP=same`). Heat and Low Power Mode can't be set there: rules tested only.
+
+**Not covered:** a phone locked during Picture in Picture still counts as Picture in Picture, so it isn't limited to 480p.

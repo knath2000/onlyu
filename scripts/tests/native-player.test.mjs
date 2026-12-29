@@ -203,10 +203,24 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
   page.rect.width = 844;
   page.tick();
   assert.equal(page.sent('rect').length, 2, 'resized');
+
+  assert.equal(page.api.isActive(), true);
+  page.api.followRect(false);
+  page.rect.width = 200;
+  page.tick();
+  assert.equal(page.sent('rect').length, 2, 'not while native is elsewhere');
+  page.rect.width = 844;
+  page.api.followRect(true);
+  assert.equal(page.sent('rect').length, 3, 'told once on the way back, though unchanged');
+  page.api.followRect(false);
+  page.api.setState('idle');
+  assert.equal(page.api.isActive(), false);
+  page.api.setState('active');
+  assert.equal(page.sent('rect').length, 4, 'a new start follows again');
   page.api.setState('idle');
   page.rect.width = 393;
   page.tick();
-  assert.equal(page.sent('rect').length, 2);
+  assert.equal(page.sent('rect').length, 4);
 
   page.api.setState('loading');
   assert.equal(page.button().getAttribute('aria-busy'), 'true');
@@ -357,7 +371,7 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
 // --- held: paused until the user answers, without position reports -------------------
 {
   const page = makePage();
-  assert.equal(page.api.version, '0.7.0');
+  assert.equal(page.api.version, '0.8.0');
   page.api.setState('held');
   assert.deepEqual(page.calls, [['pause']], 'paused at once');
   page.tick();

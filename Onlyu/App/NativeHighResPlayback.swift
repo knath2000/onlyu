@@ -113,6 +113,7 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
             if player.isHighRes { player.endHighRes("other quality") } else { ended("other quality", failed: false) }
             return
         }
+        if !Self.isAway { player.tellPowerBlock() }
         guard player.highResBlock == nil, !Self.isAway,
               ProcessInfo.processInfo.thermalState != .critical else { return }
         // It gave way before: the network has to have room again.
@@ -246,6 +247,8 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
                 continue
             }
             if ProcessInfo.processInfo.thermalState == .critical { leave("too hot", failed: true); continue }
+            // Not playing it yet, so there is nothing to switch back from.
+            if !player.isHighRes, let block = player.powerBlock { return ended(block, failed: false) }
             if player.isHighRes {
                 // The normal stream needs the network now.
                 if isLeaving { continue }

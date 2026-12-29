@@ -304,6 +304,7 @@ Native side (`App/NativeAudioHandoff.swift`, owned by `BrowserController`, drive
   - A single system pause can still leave WebKit ghost-playing (`paused=false`, clock frozen, no further pause event); see §2 v0.4.9 stall watchdog. The native `AVPlayerItem` unknown blocker remains to be fixed.
 **Build 38 device finding (2026-12-21, iOS build 38):** user confirmed the unmute → let play → lock flow now works. Needed diagnostics for the no-candidate case: `handoff not armed (no native candidate); web fallback stays in control`, `handoff ack timeout …`, `handoff rejected by native reason=…`, `handoff rollback (…) -> restoring web video`, `handoffStart rejected: …`, and `handoff LEAVE page never started a handoff; aborting (no-page-start)`.
 - **v0.2.6 (Stage 2A):** leaving in PiP posts `handoffSkip` (`reason: "pip"`) and drops a waiting yield. Before, native timed out after 1.8 s and the video stayed unprepared. `didBecomeActive()` also re-sends `setPrepared(true)` when the item is still ready. Native messages go to the watch view only, and `dismissWatch` stops the handoff before hiding it.
+- **v0.2.12 (build 89):** no `sync` post while the native player is active (native ignored it); video changes are still handled, and the first tick after a hand-back posts at once.
 - Diagnostics script name `native-audio`, prefix `native:`. Harness: `scripts/tests/native-audio.test.mjs` (covers no-URL/non-candidate leaves, rejection rollback, ack timeout rollback, accepted handoff, and foreground recovery).
 
 ---
@@ -1195,6 +1196,9 @@ Only `https` addresses on youtube.com under `/api/stats/` are used. Addresses an
 - On leaving a video the paused web player sends a last report with the position where native took over
   (seen in the simulator: `cmt=0.712 final=1`). `XMLHttpRequest.open` puts native's position in it, until
   `restore()` gives the video back to the web player.
+
+v0.8.0 (build 89): `isActive()`, and `followRect(on)`: native turns the place report off in full screen and the card and on again
+inline, which reports at once. Leaving `active` resets it.
 
 ## 13. `media-tap.js` — injected at document start, top frame, watch role, iOS 26.2 or later
 

@@ -362,6 +362,32 @@ let A = "video000A", B = "video000B", C = "video000C", D = "video000D", E = "vid
         }
         check(slow(5) == 46 && slow(12) == nil && slow(playing: false, 5) == nil, "a slow load is given up", "\(String(describing: slow(5)))")
     }
+    do { // The lock screen is told only what iOS can't work out.
+        let begin = Date(timeIntervalSince1970: 1_000_000)
+        func entry(_ elapsed: Double, rate: Double = 1, title: String = "T", id: String = A) -> NowPlayingEntry {
+            .init(videoId: id, title: title, artist: "C", duration: 600, elapsed: elapsed, rate: rate, defaultRate: 1)
+        }
+        func due(_ next: NowPlayingEntry, after seconds: Double, from first: NowPlayingEntry? = nil) -> Bool {
+            var w = NowPlayingWrites()
+            w.wrote(first ?? entry(100), at: begin)
+            return w.isDue(next, interval: 30, at: begin.addingTimeInterval(seconds))
+        }
+        check(NowPlayingWrites().isDue(entry(0), interval: 30, at: begin), "the first one is written")
+        check(!due(entry(101), after: 1) && !due(entry(129), after: 29), "steady playback isn't")
+        check(due(entry(130), after: 30), "written again after the interval")
+        check(due(entry(160), after: 1) && due(entry(40), after: 1), "seeks both ways are")
+        check(due(entry(101, rate: 0), after: 1) && due(entry(101, rate: 2), after: 1), "pause and speed are")
+        check(!due(entry(100, rate: 0), after: 20, from: entry(100, rate: 0)), "staying paused isn't")
+        check(!due(entry(140, rate: 2), after: 20, from: entry(100, rate: 2)), "double speed is followed")
+        check(due(entry(101, title: "U"), after: 1) && due(entry(101, id: B), after: 1), "title and video are")
+        check(due(entry(100), after: 5), "a stall is")
+        check(due(entry(100), after: -5), "a clock set back is")
+        var w = NowPlayingWrites()
+        w.wrote(entry(100), at: begin)
+        check(w.isDue(entry(100), interval: 0, at: begin), "without an interval always")
+        w.forget()
+        check(w.isDue(entry(100), interval: 30, at: begin), "after forgetting too")
+    }
     do { // The stall log.
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("onlyu-stalls-\(UUID().uuidString)/s.json")
         func entry(_ kind: PlaybackStallLog.Kind, _ duration: Double, highRes: Bool = false) -> PlaybackStallLog.Entry {
@@ -379,6 +405,49 @@ let A = "video000A", B = "video000B", C = "video000C", D = "video000D", E = "vid
               && summary.contains("disk=3s observed=4.0 needed=5.5 Mbps"), "summary, reloaded", summary)
         for _ in 0..<120 { log.add(entry(.stall, 1)) }
         check(log.entries.count == PlaybackStallLog.capacity, "the log is bounded")
+    }
+    do { // Less picture where it isn't worth its power.
+        let begin = Date(timeIntervalSince1970: 0)
+        func after(_ seconds: Double) -> Date { begin.addingTimeInterval(seconds) }
+        var p = PlaybackPowerPolicy()
+        func at(_ seconds: Double, _ place: PlaybackPowerPolicy.Place, low: Bool = false, hot: Bool = false,
+                picked: Bool = false) -> (Int?, PlaybackPowerPolicy.Block?) {
+            _ = p.update(place: place, isLowPower: low, isHot: hot, isPicked: picked, at: after(seconds))
+            return (p.height, p.block)
+        }
+        check(at(0, .shown) == (nil, nil), "nothing is limited on screen")
+        check(at(10, .hidden) == (nil, nil) && at(39, .hidden) == (nil, nil), "a short lock stays sharp")
+        check(at(40, .hidden) == (480, nil), "480p once locked for 30 s, and the stream on disk plays on")
+        check(at(41, .shown) == (nil, nil), "unlocking lifts it at once")
+        check(at(50, .hidden) == (nil, nil) && at(79, .hidden) == (nil, nil), "the next lock counts from its own start")
+        check(at(100, .card) == (nil, nil) && at(114, .card) == (nil, nil), "a moment on the card changes nothing")
+        check(at(115, .card) == (720, .card), "the card steps down after 15 s")
+        check(at(116, .shown) == (nil, nil), "expanding lifts it")
+        check(at(120, .pip) == (nil, nil) && at(135, .pip) == (nil, .pip), "Picture in Picture gives up 1440p/2160p only")
+        check(at(140, .shown, low: true) == (nil, .lowPower), "Low Power Mode")
+        check(at(141, .shown, low: true, picked: true) == (nil, nil), "a hand pick outranks Low Power Mode")
+        check(at(142, .shown, hot: true) == (nil, .heat), "heat")
+        check(at(143, .shown, hot: true, picked: true) == (nil, nil), "a hand pick outranks heat")
+        check(at(144, .shown) == (nil, .heat) && at(202, .shown) == (nil, .heat), "heat lasts until it has been cooler for 60 s")
+        check(at(203, .shown) == (nil, nil), "cool again")
+        check(at(210, .card, picked: true) == (nil, nil) && at(225, .card, picked: true) == (720, .card),
+              "a hand pick doesn't keep 2160p on the card")
+        check(p.update(place: .card, isLowPower: false, isHot: false, isPicked: true, at: after(226)) == false,
+              "no news when nothing changed")
+    }
+    do { // What was loaded under a limit is loaded again.
+        var s = SoftStretch(from: 160)
+        check(s.step(at: 100) == .wait, "sharp picture is still loaded ahead")
+        s.lifted(loadedTo: 200)
+        check(s.step(at: 149) == .wait && s.step(at: 150) == .refresh, "in time for the soft part")
+        check(s.step(at: 194) == .refresh && s.step(at: 196) == .forget, "a few seconds aren't worth it")
+        s.limited()
+        check(s.step(at: 199) == .refresh, "limited again")
+        s.seeked(to: 20); s.lifted(loadedTo: 80)
+        check(s.step(at: 5) == .wait && s.step(at: 20) == .refresh, "a seek under the limit loads softly from there")
+        var short = SoftStretch(from: 100)
+        short.lifted(loadedTo: 102)
+        check(short.step(at: 90) == .forget, "a lock too short to matter")
     }
     do { // Input validation and lossy load.
         let r = Rig(); r.add("bad id!"); r.add(A, "explode")
