@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.8.0';
+  var VERSION = '0.9.0';
   var SCRIPT = 'native-player';
   var BUTTON_ATTR = 'data-onlyu-native-button';
   var LAYER_SELECTOR = '[data-onlyu-top-controls="1"]';
@@ -311,6 +311,16 @@
     return JSON.stringify(answer);
   }
 
+  // Where YouTube resumes this video, which its data says before the video is there. Null: not said.
+  function startAt(videoId) {
+    var data = response('getPlayerResponse', 'ytInitialPlayerResponse', function (r) {
+      return r.videoDetails.videoId;
+    }, videoId);
+    var config = data && data.playerConfig && data.playerConfig.playbackStartConfig;
+    var seconds = config ? Number(config.startSeconds) : NaN;
+    return isFinite(seconds) && seconds > 0 ? seconds : null;
+  }
+
   // What native needs to start by itself: where the player is, and whether it has begun, so
   // the position it takes over is the one YouTube resumed at.
   function snapshot(videoId) {
@@ -319,8 +329,10 @@
     if (videoIdNow() !== videoId || !video || (data.video_id && data.video_id !== videoId)) { return null; }
     var payload = message('snapshot');
     payload.live = isLive();
-    // A held video never plays, so having data is as far as it gets.
-    payload.started = video.readyState >= 2 && (state === 'held' || !video.paused || video.currentTime > 0);
+    // A video that is held, or paused under native, never plays, so having data is as far as it gets.
+    payload.started = video.readyState >= 2 &&
+      (state === 'held' || state === 'active' || !video.paused || video.currentTime > 0);
+    payload.startAt = startAt(videoId);
     return JSON.stringify(payload);
   }
 

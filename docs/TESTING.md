@@ -942,7 +942,7 @@ about 4 s. There is no alert. The next video tries native again.
 
 To force a failure in a Debug build, start the app with `ONLYU_NATIVE_FAIL=start` (every start),
 `play` (8 s after a start), `next` (the next video in the same player) or `block` (every request is
-answered like a bot check). In the simulator:
+answered like a bot check) or `slow` (a stream that never gets ready). In the simulator:
 `SIMCTL_CHILD_ONLYU_NATIVE_FAIL=block xcrun simctl launch booted com.knath88.onlyu`.
 
 | # | Check (VPN off) | Pass |
@@ -1353,3 +1353,25 @@ On the card 2160p gave way after 15 s and was back about 5 s after expanding, 0 
 normal stream stood in for the 2160p one (`ONLYU_HIGHRES_SWAP=same`). Heat and Low Power Mode can't be set there: rules tested only.
 
 **Not covered:** a phone locked during Picture in Picture still counts as Picture in Picture, so it isn't limited to 480p.
+
+## 64. Faster start (build 91, 2026-12-31)
+
+Rules: `Features/NativeStartPolicy.swift`, tested in `scripts/tests/queue`. Every start logs its steps, in seconds since the tap:
+`first frame … answer= playlist= data= again= ready= page=` (`again`: opened a second time). A timeout logs them too.
+
+| # | Steps on the phone | Go |
+|---|---|---|
+| 64.a | Tap ten videos in the feed, among them `1YRxoM-JmvI` and `9ChRW_7d1-o` | Right thumbnail and title at once; the video begins in the same place, without a jump |
+| 64.b | Open a partly watched video (red bar) | Resumes; the log says `partly watched` or `link=` |
+| 64.c | Open a partly watched video from a place without a red bar | Begins at 0 and jumps to the position within 5 s, or resumes at once |
+| 64.d | While the thumbnail shows, scroll the page, tap Home, lock the phone (one at a time) | No page video heard; the miniplayer appears; sound starts while locked |
+| 64.e | Close a video while it loads | Nothing plays afterwards |
+| 64.f | Queue: let a video end, inline and locked | As before |
+| 64.g | YouTube history after 64.a | The videos are there |
+| 64.h | Copy diagnostics, VPN on and off | `first frame` lines; how often `again=` and `fell back to web` appear |
+
+**Seen in the iOS 27.3 simulator:** `1YRxoM-JmvI` failed as on the phone at first: playlist at 0.6 s, 437 kB received, never ready
+within the 4 s allowed then. Seconds later it had its first frame after 1.16 s. Nine little-watched videos opened directly on the Mac
+got ready after 1.2 to 5.4 s; for the slowest a second try from 2 s on was ready at 3.7 s, for the others it was no faster.
+Another video in the app needed 5.3 s. Hence 6 s and a second try at 2.5 s. The simulator isn't signed in, so 64.b, 64.c and 64.g
+are untested there, and so is the red bar's class name.

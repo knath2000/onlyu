@@ -76,8 +76,6 @@ final class BrowserController: NSObject {
         var didReveal = false
         /// The native player is bringing the audio, so the page stays muted until the reveal.
         var muted = false
-        /// The 6 s cap (or a failed load) came while the cover waited for the native player.
-        var capReached = false
         /// The document load was repeated because YouTube's app part never started.
         var bootRetried = false
         /// Reveal checks scheduled for an earlier load are ignored.
@@ -201,7 +199,11 @@ final class BrowserController: NSObject {
         nativePlayer.onFullscreenChange = { [weak self] in self?.updatePageIdle() }
         nativePlayer.onMinimise = { [weak self] in self?.collapseWatchToMiniplayer() }
         nativePlayer.onPlaying = { [weak self] event in self?.onPlayerEvent?(event) }
-        nativePlayer.onStartResolved = { [weak self] in self?.maybeRevealWatch(force: false) }
+        nativePlayer.onStartResolved = { [weak self] in
+            self?.maybeRevealWatch(force: false)
+            self?.uncoverPlayer()
+        }
+        nativePlayer.onPicture = { [weak self] in self?.uncoverPlayer() }
         nativePlayer.isCardShown = { [weak self] in self?.watchPresentation == .miniplayer }
         nativePlayer.onCardExpand = { [weak self] in self?.expandWatch(source: "native-card") }
         nativePlayer.onCardClose = { [weak self] in self?.dismissWatch(source: "miniplayer-close") }
@@ -260,6 +262,7 @@ final class BrowserController: NSObject {
         )
         homeLoader.beginLaunch()
         loadStartPage()
+        nativePlayer.warmUp()
     }
 
     /// The web view that currently owns playback: the watch web view only while it is presented
@@ -396,6 +399,7 @@ final class BrowserController: NSObject {
                    href: String? = nil,
                    title: String? = nil,
                    thumbnailURL: String? = nil,
+                   hasProgress: Bool = false,
                    source: String = "browse",
                    keepsView: Bool = false) {
         guard Self.isValidVideoId(videoId) else { return }
@@ -451,8 +455,12 @@ final class BrowserController: NSObject {
         let resetMiniplayer = watchPresentation == .miniplayer && !keepsCard
         let covered = !swaps && !keepsCard && !(keepsView && UIApplication.shared.applicationState != .active)
         if !keepsCard { presentWatchFullscreen(animated: watchPresentation != .hidden) }
-        // Before the page navigates, so that a held one never plays the video.
-        if !swaps { nativePlayer.autoStart(videoId: videoId, held: !covered) }
+        // Before the page navigates, so that it is held and never plays the video.
+        if !swaps {
+            nativePlayer.autoStart(videoId: videoId, title: title,
+                                   position: NativeStartPosition(link: url.startSeconds, hasProgress: hasProgress))
+        }
+        if covered { showWatchCover(videoId: videoId, title: title) }
         beginWatchRequest(wv: wv,
                           videoId: videoId,
                           url: url,
@@ -490,38 +498,48 @@ final class BrowserController: NSObject {
 
     // MARK: Watch navigation coordinator (retained document + reveal gate)
 
-    private func showWatchCover() {
+    private func showWatchCover(videoId: String, title: String?) {
         if watchCover == nil { watchCover = WatchLoadingCoverView(frame: rootView.bounds) }
         guard let cover = watchCover else { return }
-        cover.beginLoading()
-        cover.alpha = 1
-        cover.isHidden = false
+        cover.beginLoading(videoId: videoId, title: title)
         cover.frame = rootView.bounds
         if cover.superview !== rootView { rootView.addSubview(cover) }
         rootView.bringSubviewToFront(cover)
         updateTopStrip()
     }
 
-    private func hideWatchCover(animated: Bool, completion: (() -> Void)? = nil) {
-        guard let cover = watchCover else { completion?(); return }
+    /// The whole cover goes at once.
+    private func hideWatchCover() {
+        guard let cover = watchCover else { return }
         cover.endLoading()
-        guard cover.superview != nil else { completion?(); return }
-        guard animated else {
-            cover.removeFromSuperview()
-            updateTopStrip()
-            completion?()
-            return
+        cover.removeFromSuperview()
+        updateTopStrip()
+    }
+
+    /// The page is ready. The thumbnail stays if native has no picture yet.
+    private func uncoverPage(animated: Bool, completion: @escaping () -> Void) {
+        guard let cover = watchCover, cover.superview != nil else { return completion() }
+        cover.uncoverPage(animated: animated) { [weak self] in
+            self?.removeCoverIfDone()
+            completion()
         }
-        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
-            cover.alpha = 0
-        }, completion: { _ in
-            // A new open may have re-shown the same cover while this fade was in flight.
-            if cover.alpha == 0 {
-                cover.removeFromSuperview()
-                self.updateTopStrip()
-                completion?()
-            }
-        })
+        uncoverPlayer()
+    }
+
+    /// The player's place shows what is under it: native's picture, or the page's player once
+    /// native isn't coming.
+    private func uncoverPlayer() {
+        guard let cover = watchCover, cover.superview != nil else { return }
+        if let videoId = currentWatchVideoId, nativePlayer.awaitsPicture(videoId) { return }
+        // The page's own player, before the page is ready.
+        if cover.coversPage, !nativePlayer.isActive { return }
+        cover.uncoverPlayer()
+        removeCoverIfDone()
+    }
+
+    private func removeCoverIfDone() {
+        guard let cover = watchCover, cover.isDone else { return }
+        hideWatchCover()
     }
 
     private func beginWatchRequest(wv: WKWebView,
@@ -538,11 +556,7 @@ final class BrowserController: NSObject {
                                           covered: covered, keepsCard: keepsCard)
         request.muted = muted
         pendingWatch = request
-        if covered {
-            showWatchCover()
-        } else {
-            hideWatchCover(animated: false)
-        }
+        if !covered { hideWatchCover() }
         scheduleWatchRevealCheck(token: token, after: 6.0, force: true)
 
         if watchPage == .ready, wv.url != nil {
@@ -581,6 +595,8 @@ final class BrowserController: NSObject {
     private func attachPendingWatch(_ request: PendingWatchRequest) {
         guard pendingWatch === request, let wv = watchWebView else { return }
         request.attached = true
+        // Before anything plays, so it doesn't compete with native for the connection.
+        if nativePlayer.holdsPage(request.videoId) { nativePlayer.holdPage() }
         let js = "(function(){try{return !!(window.__onlyuWatch && window.__onlyuWatch.attach(\(JSLiteral.string(request.videoId)), \(JSLiteral.string(request.token)), \(!request.covered && !request.muted)))}catch(e){return false}})()"
         wv.evaluateJavaScript(js) { [weak self] result, error in
             Task { @MainActor [weak self] in
@@ -605,19 +621,14 @@ final class BrowserController: NSObject {
     /// ready we give the first frame up to 0.8 s; if the player is still buffering after that,
     /// reveal anyway so YouTube's own spinner is visible. A hard 6 s cap (scheduled by the
     /// caller) and a `failed` stage force the reveal so errors/timeouts never trap the cover.
-    /// While the native player loads this video the cover stays, even at the cap: native has its
-    /// own limit (14 s), and calls back when it starts or fails.
+    /// With the native player on this video the page is held and won't play, so only its UI
+    /// counts; the thumbnail stays over the player until native has a picture or fails.
     private func maybeRevealWatch(force: Bool) {
         guard let request = pendingWatch, !request.didReveal else { return }
         let now = Date()
-        if request.covered, nativePlayer.isStarting(request.videoId) {
-            if force { request.capReached = true }
-            return
-        }
-        let force = force || request.capReached
         if !force {
             guard let uiAt = request.uiAt else { return }
-            let videoReady = request.playingAt != nil || request.frameAt != nil
+            let videoReady = nativePlayer.holdsPage(request.videoId) || request.playingAt != nil || request.frameAt != nil
             if !videoReady, now.timeIntervalSince(uiAt) < 0.8 { return }
         }
         request.didReveal = true
@@ -633,7 +644,7 @@ final class BrowserController: NSObject {
         if request.keepsCard, request.hardLoaded || request.lostCard { restoreMiniplayerCard(token: request.token) }
         if nativePlayer.holdsPage(request.videoId) { nativePlayer.holdPage() }
         // Off screen the fade's completion is unreliable, and the audio would stay gated.
-        hideWatchCover(animated: UIApplication.shared.applicationState == .active) { [weak self] in
+        uncoverPage(animated: UIApplication.shared.applicationState == .active) { [weak self] in
             guard let self, self.pendingWatch == nil,
                   self.watchPresentation != .hidden,
                   request.token == "w\(self.watchRequestSerial)",
@@ -893,6 +904,7 @@ final class BrowserController: NSObject {
     func collapseWatchToMiniplayer() {
         guard let wv = watchWebView, watchPresentation != .miniplayer else { return }
         watchPresentation = .miniplayer
+        hideWatchCover()
         rootView.bringSubviewToFront(wv)
         // Still loading, it lands on the card once it's ready.
         nativePlayer.setCard(true)
@@ -961,8 +973,13 @@ final class BrowserController: NSObject {
         }
         // Until the new video shows, the page can only make a card of the previous one.
         // The reveal cap ends this wait.
-        if pendingWatch != nil {
+        if pendingWatch != nil || (nativePlayer.isLoading && !nativePlayer.isActive) {
             retry(attemptsLeft)
+            return
+        }
+        // It began while this waited.
+        if nativePlayer.isActive {
+            collapseWatchToMiniplayer()
             return
         }
         let js = "(function(){try{var v=document.querySelector('video');if(v&&v.ended)return 'ended';" +
@@ -1013,7 +1030,7 @@ final class BrowserController: NSObject {
         nativePlayer.clearFailure()
         nativePlayer.exit(reason: "watch-closed", resume: .none)
         pendingWatch = nil
-        hideWatchCover(animated: false)
+        hideWatchCover()
         // Before `.hidden`, so the page is told while it is still the playback owner.
         nativeAudioHandoff?.stop()
         watchPresentation = .hidden
@@ -1235,7 +1252,7 @@ extension BrowserController: WKNavigationDelegate {
         diagnostics.appendLog(script: "web", level: "warn",
                               message: "\(isWatch ? "watch" : "browse") page process died; reloading")
         if isWatch {
-            nativePlayer.pageLost(covered: pendingWatch?.covered == true)
+            nativePlayer.pageLost()
             watchPage = .notReady
             // A video still opening is loaded again so its token gets attached to the new page.
             if let request = pendingWatch {
@@ -1290,8 +1307,9 @@ extension BrowserController: WKScriptMessageHandler {
         diagnostics.record(bridgeMessage)
 
         switch bridgeMessage {
-        case let .openWatch(videoId, href, title, thumbnailURL):
-            openWatch(videoId: videoId, href: href, title: title, thumbnailURL: thumbnailURL, source: "browse-tap")
+        case let .openWatch(videoId, href, title, thumbnailURL, hasProgress):
+            openWatch(videoId: videoId, href: href, title: title, thumbnailURL: thumbnailURL,
+                      hasProgress: hasProgress, source: "browse-tap")
         case let .watchShell(state, reason, href):
             if fromWatch, !watchPage.isLoading {
                 handleWatchShell(state: state, reason: reason, href: href)
@@ -1424,7 +1442,7 @@ extension BrowserController {
             }
             nativePlayer.exit(reason: "page-moved", resume: .none)
         }
-        nativePlayer.autoStart(videoId: videoId, held: true)
+        nativePlayer.autoStart(videoId: videoId)
     }
 
     /// The web player takes over this video, after native failed. The page may still be loading

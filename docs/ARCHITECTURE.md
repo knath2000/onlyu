@@ -143,7 +143,7 @@ All payloads are plain objects with a `type` string. Unknown types are ignored (
 | `log` | `{ script, level, message }` | Errors and milestones only | `os_log` / diagnostics |
 | `navigation` | `{ url }` | `origin + pathname + search` changed (hash ignored) | Queue context, diagnostics |
 | `miniplayer` | `{ state: "active" \| "closed", action?: "expand" \| "close" \| "lost" }` | Card opened (native shrinks watch web view) or closed (expand grows it back / close dismisses it / lost means YouTube removed the player: restored during a queue advance, otherwise dismissed) | Native watch-web-view frame animation |
-| `openWatch` | `{ videoId, href, title?, thumbnailURL? }` | Browse tap on a /watch link (`watch-router.js`) | Opens the video in the watch web view; optional metadata feeds the native loading cover |
+| `openWatch` | `{ videoId, href, title?, thumbnailURL?, hasProgress? }` | Browse tap on a /watch link (`watch-router.js`) | Opens the video in the watch web view; optional metadata feeds the native loading cover |
 | `watchShell` | `{ state: "ready" \| "router", reason, href }` | `ready`: settle/fallback readiness; `router`: YouTube's router really ran: `state-navigateend` on a page that isn't `/watch`, or `yt-navigate-finish` / `yt-page-data-updated` (`watch-lifecycle.js`) | `ready` enables direct hard-load attach; `router` is the stronger prewarm-ready proof (and may also attach a hard-loaded request) |
 | `watchStage` | `{ token, videoId, stage: "route" \| "ui" \| "playing" \| "frame" \| "failed" \| "fallback-hard" \| "boot-stalled", elapsedMs }` | Readiness of the native watch request identified by `token` (`watch-lifecycle.js`) | Reveal gate for the loading cover; stale tokens are ignored |
 | `watchRoute` | `{ videoId, href }` | The watch document's `/watch?v=` id changed (initial or SPA) | Keeps `currentWatchVideoId` aligned without a native page load |
@@ -555,10 +555,19 @@ first, and the web player takes over by itself, with a message, when native does
 - **When it starts** (`Features/NativeStartPolicy.swift`, tested in `scripts/tests/queue`): the
   "Always use native player" setting (on by default), once per opened video, never for Shorts (they
   play in the browse view). A refusal concerns that video only; the next one is tried once too. There
-  is no workaround for a bot check, 403 or 429. The request goes out as the page loads; the video is
-  taken over once the web player has it, from where YouTube began it. The loading cover stays until
-  native starts or fails. Request, stream and page share one limit of 14 s, below the queue's 15 s
-  skip. Without a cover (miniplayer, off screen) the page is `held` first, so it isn't heard.
+  is no workaround for a bot check, 403 or 429. The page is `held` (paused) from the start, and the
+  video begins as soon as its stream is ready, without waiting for the page, which follows
+  (`followPage()`, build 91).
+- **Where it begins** (`NativeStartPosition`): `t=` in the link; else, if the feed showed the red bar,
+  the page's position, waited for 1.5 s at most; else 0. If the page names a later position within the
+  first 5 s (15 s with a red bar) and nobody has sought, native jumps there.
+- **How long it may take** (`NativeStartLimit`): 14 s for YouTube's answer (below the queue's 15 s skip),
+  then 6 s for the stream; a next video keeps 14 s, as it may be off screen. YouTube's stream server can
+  sit on a part nobody asked for lately, so an opened video that isn't ready after 2.5 s is opened a
+  second time from the same address, without another player request, and the first one ready plays.
+- **What shows meanwhile** (`WatchLoadingCoverView`): the 16:9 thumbnail and title at once. The page part
+  goes when the page's UI is ready; the thumbnail goes at native's first frame, or when it fails.
+  Until the page reports its player, native uses `expectedRect` (full width, 16:9, 48 pt down).
 - **When it fails** (build 74; `fail()`): native stops, the page is set to `held` and position and
   speed are kept. Once the app is in front, `presentFailure()` hands the video to the web player
   (`onUseWeb` → `resumeWeb`), shows a message for 4 s and has VoiceOver read it. This covers a failed

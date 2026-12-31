@@ -72,6 +72,20 @@ check(url("https://m.youtube.com/watch?t=5&v=dQw4w9WgXcQ").watchPageVideoID == "
 check(url("https://m.youtube.com/results?v=dQw4w9WgXcQ").watchPageVideoID == nil, "not a watch page")
 check(url("https://youtube.com.example.org/watch?v=dQw4w9WgXcQ").watchPageVideoID == nil, "lookalike watch page")
 check(url("https://m.youtube.com/watch?v=bad").watchPageVideoID == nil, "invalid video ID")
+check(url("/watch?v=dQw4w9WgXcQ&t=1633s").startSeconds == 1633, "start time in seconds")
+check(url("/watch?v=dQw4w9WgXcQ&t=90").startSeconds == 90, "start time without a unit")
+check(url("/watch?v=dQw4w9WgXcQ&t=1h2m3s").startSeconds == 3723, "start time in hours, minutes and seconds")
+check(url("/watch?v=dQw4w9WgXcQ").startSeconds == nil, "no start time")
+check(url("/watch?v=dQw4w9WgXcQ&t=soon").startSeconds == nil && url("/watch?v=a&t=").startSeconds == nil, "not a time")
+check(URL.thumbnails(videoID: "dQw4w9WgXcQ").map(\.absoluteString) == [
+    "https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg", "https://i.ytimg.com/vi/dQw4w9WgXcQ/hq720.jpg"
+], "16:9 thumbnails, the small one first")
+if case let .openWatch(id, _, _, _, hasProgress)? = BridgeMessage(body: ["type": "openWatch", "videoId": "dQw4w9WgXcQ", "hasProgress": true]) {
+    check(id == "dQw4w9WgXcQ" && hasProgress, "a tap says whether the video was partly watched")
+} else { check(false, "openWatch decodes") }
+if case let .openWatch(_, _, _, _, hasProgress)? = BridgeMessage(body: ["type": "openWatch", "videoId": "dQw4w9WgXcQ"]) {
+    check(!hasProgress, "not watched unless it says so")
+} else { check(false, "openWatch decodes") }
 check(url("/watch?v=dQw4w9WgXcQ").videoIDParameter == "dQw4w9WgXcQ", "relative address")
 
 for text in ["plain", "it's \"quoted\"", "back\\slash", "line\nbreak", "</script>", "日本語 🎬", ""] {

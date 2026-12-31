@@ -20,12 +20,12 @@ class Node {
   matches(selector) {
     for (const part of selector.split(',').map((s) => s.trim())) {
       if (part.startsWith('.')) { if (this.className.split(/\s+/).includes(part.slice(1))) return true; continue; }
-      const m = part.match(/^([a-z0-9-]+)?\[([a-z-]+)(?:="([^"]*)")?\]$/i);
+      const m = part.match(/^([a-z0-9-]+)?\[([a-z-]+)(?:(\*?)="([^"]*)")?\]$/i);
       if (m) {
         if (m[1] && this.tagName !== m[1].toUpperCase()) continue;
         const val = this.getAttribute(m[2]);
         if (val === null) continue;
-        if (m[3] === undefined || val === m[3]) return true;
+        if (m[4] === undefined || (m[3] ? val.includes(m[4]) : val === m[4])) return true;
         continue;
       }
       if (this.tagName === part.toUpperCase()) return true;
@@ -91,7 +91,39 @@ function makePage({ hostname = 'm.youtube.com', pathname = '/', search = '', rol
   assert.equal(msg.href, '/watch?v=abc123DEF45&pp=xyz');
   assert.equal(msg.thumbnailURL, 'https://i.ytimg.com/vi/abc123DEF45/hqdefault.jpg', 'thumbnail carried for the loading cover');
   assert.equal(page.win.location.pathname, '/', 'browse URL untouched');
-  assert.ok(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'watch-router' && m.version === '0.3.0'));
+  assert.ok(page.messages.some((m) => m.type === 'scriptInstalled' && m.script === 'watch-router' && m.version === '0.4.0'));
+}
+
+// 1b. The thumbnail link of a card: the title is elsewhere in the card, the link only has a badge
+{
+  const text = (tag, attrs, value) => { const n = new Node(tag, attrs); n.textContent = value; return n; };
+  const card = (label, extra = []) => {
+    const badge = text('span', { class: 'yt-core-attributed-string' }, '12:34');
+    const link = new Node('a', { href: '/watch?v=abc123DEF45', ...(label ? { 'aria-label': label } : {}) }, [badge, ...extra]);
+    return { link, badge };
+  };
+  const tap = (node) => {
+    const page = makePage({ role: 'browse' });
+    page.click(node);
+    return page.messages.find((m) => m.type === 'openWatch');
+  };
+  const a = card('');
+  new Node('ytm-rich-item-renderer', {}, [a.link, text('h3', {}, 'The real title')]);
+  let msg = tap(a.badge);
+  assert.equal(msg.title, 'The real title', 'title from the card');
+  assert.equal(msg.hasProgress, false);
+
+  msg = tap(card('').badge);
+  assert.equal(msg.title, null, 'a duration is no title');
+  msg = tap(card('A useful title 12 minutes, 34 seconds').badge);
+  assert.equal(msg.title, 'A useful title', 'spoken duration removed');
+  const early = card('');
+  new Node('ytm-rich-item-renderer', {}, [early.link, text('h3', {}, '9:41 on the iPhone')]);
+  assert.equal(tap(early.badge).title, '9:41 on the iPhone', 'a title may begin with a time');
+
+  const b = card('', [new Node('div', { class: 'ytThumbnailOverlayProgressBarHostWatchedProgressBar' })]);
+  new Node('ytm-rich-item-renderer', {}, [b.link, text('h3', {}, 'Half watched')]);
+  assert.equal(tap(b.badge).hasProgress, true, 'the red bar means a remembered position');
 }
 
 // 2. Browse role: absolute watch URL and other links

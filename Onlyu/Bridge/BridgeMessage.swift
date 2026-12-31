@@ -16,7 +16,7 @@ enum BridgeMessage: Equatable {
     case miniplayer(state: String, action: String?)
     /// Browse tap on a /watch link (`watch-router.js`) → native opens the watch web view.
     /// `title`/`thumbnailURL` are optional display metadata for the native loading cover.
-    case openWatch(videoId: String, href: String?, title: String?, thumbnailURL: String?)
+    case openWatch(videoId: String, href: String?, title: String?, thumbnailURL: String?, hasProgress: Bool)
     /// Long-lived watch document reported that YouTube's SPA router is ready (`watch-lifecycle.js`).
     case watchShell(state: String, reason: String?, href: String?)
     /// Readiness stage for a native watch request (`watch-lifecycle.js`).
@@ -77,7 +77,8 @@ enum BridgeMessage: Equatable {
                 videoId: dictionary["videoId"] as? String ?? "",
                 href: dictionary["href"] as? String,
                 title: dictionary["title"] as? String,
-                thumbnailURL: dictionary["thumbnailURL"] as? String
+                thumbnailURL: dictionary["thumbnailURL"] as? String,
+                hasProgress: dictionary["hasProgress"] as? Bool ?? false
             )
         case "watchShell":
             self = .watchShell(

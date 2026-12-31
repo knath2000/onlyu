@@ -12,7 +12,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3.0';
+  var VERSION = '0.4.0';
   var SCRIPT = 'watch-router';
 
   function post(payload) {
@@ -95,33 +95,59 @@
       videoId: videoId,
       href: String(url.pathname || '/watch') + String(url.search || ''),
       title: meta.title,
-      thumbnailURL: meta.thumbnailURL
+      thumbnailURL: meta.thumbnailURL,
+      hasProgress: meta.hasProgress
     });
     log('info', 'browse tap → openWatch ' + videoId);
   }
 
-  // Best-effort metadata for the native loading cover. The bridge decoder treats both fields
-  // as optional, so a changed YouTube card layout only means a plainer loading cover.
-  function cleanText(value) {
-    return String(value || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  // Best-effort details for the native loading cover and start. All are optional, so a changed
+  // YouTube card layout only means a plainer cover and a start at 0.
+  var CARD = 'ytm-rich-item-renderer, ytm-video-with-context-renderer, ytm-compact-video-renderer, ' +
+    'ytm-playlist-video-renderer, ytm-video-card-renderer, yt-lockup-view-model';
+  var TITLES = ['h3', '.media-item-headline', '[class*="MetadataViewModelTitle"]', '#video-title',
+    '[class*="video-title"]', '.yt-core-attributed-string'];
+  var PROGRESS = '[class*="WatchedProgressBar"], [class*="resume-playback"], ' +
+    'ytm-thumbnail-overlay-resume-playback-renderer, yt-thumbnail-overlay-progress-bar-view-model';
+  var SPOKEN = '\\d+ (?:hours?|minutes?|seconds?)(?:,? (?:and )?\\d+ (?:minutes?|seconds?))*';
+  var BADGE_RE = new RegExp('^(?:\\d+(?::\\d{2})+(?: ' + SPOKEN + ')?|' + SPOKEN + '|live|upcoming|now playing)$', 'i');
+  var SPOKEN_END_RE = new RegExp(' ' + SPOKEN + '$', 'i');
+
+  // Empty for the duration badge on a thumbnail, which looks like any other text there.
+  function cleanTitle(value) {
+    var text = String(value || '').replace(/\s+/g, ' ').trim();
+    if (BADGE_RE.test(text)) { return ''; }
+    return text.replace(SPOKEN_END_RE, '').slice(0, 160);
+  }
+
+  function titleIn(node) {
+    for (var i = 0; i < TITLES.length; i++) {
+      try {
+        var found = node.querySelector(TITLES[i]);
+        var title = cleanTitle(found && found.textContent);
+        if (title) { return title; }
+      } catch (e) { /* try the next */ }
+    }
+    return '';
   }
 
   function anchorMeta(anchor) {
+    var card = null;
     var title = '';
     var thumbnailURL = null;
-    try {
-      var titleNode = anchor.querySelector('#video-title, .yt-core-attributed-string, [class*="video-title"], h3');
-      title = cleanText((titleNode && titleNode.textContent) || anchor.getAttribute('aria-label') || anchor.getAttribute('title'));
-    } catch (e) { title = ''; }
+    var hasProgress = false;
+    try { card = anchor.closest(CARD); } catch (e) { card = null; }
+    title = titleIn(anchor) || (card ? titleIn(card) : '');
     if (!title) {
-      try { title = cleanText(anchor.getAttribute('aria-label') || anchor.getAttribute('title')); } catch (e2) { title = ''; }
+      try { title = cleanTitle(anchor.getAttribute('aria-label') || anchor.getAttribute('title')); } catch (e2) { title = ''; }
     }
     try {
       var img = anchor.querySelector('img');
       var raw = img ? String(img.currentSrc || img.src || img.getAttribute('src') || '') : '';
       if (/^https?:\/\//i.test(raw)) { thumbnailURL = raw; }
     } catch (e3) { thumbnailURL = null; }
-    return { title: title || null, thumbnailURL: thumbnailURL };
+    try { hasProgress = !!(card || anchor).querySelector(PROGRESS); } catch (e4) { hasProgress = false; }
+    return { title: title || null, thumbnailURL: thumbnailURL, hasProgress: hasProgress };
   }
 
   // ===========================================================================

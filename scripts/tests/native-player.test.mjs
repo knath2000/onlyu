@@ -317,6 +317,15 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
   assert.equal(shot.live, false);
   assert.equal(shot.width, 393);
   assert.equal(shot.title, 'A title');
+  assert.equal(shot.startAt, null, 'nothing remembered');
+  page.responses.player = { videoDetails: { videoId: 'abcdefghijk' }, playerConfig: { playbackStartConfig: { startSeconds: 1633 } } };
+  assert.equal(JSON.parse(page.api.snapshot('abcdefghijk')).startAt, 1633, 'where YouTube resumes');
+  page.responses.player.videoDetails.videoId = 'zzzzzzzzzzz';
+  assert.equal(JSON.parse(page.api.snapshot('abcdefghijk')).startAt, null, 'not another video\'s');
+  page.api.setState('active');
+  page.video.paused = true;
+  page.video.currentTime = 0;
+  assert.equal(JSON.parse(page.api.snapshot('abcdefghijk')).started, true, 'data is enough while native plays');
   page.data.video_id = 'zzzzzzzzzzz';
   assert.equal(page.api.snapshot('abcdefghijk'), null, 'the player still has the previous video');
 }
@@ -371,7 +380,7 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
 // --- held: paused until the user answers, without position reports -------------------
 {
   const page = makePage();
-  assert.equal(page.api.version, '0.8.0');
+  assert.equal(page.api.version, '0.9.0');
   page.api.setState('held');
   assert.deepEqual(page.calls, [['pause']], 'paused at once');
   page.tick();

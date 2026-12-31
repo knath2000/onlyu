@@ -26,13 +26,24 @@ final class NativeStreamRequest {
         self.diagnostics = diagnostics
     }
 
+    /// The first request then finds an open connection. This address answers with nothing.
+    func warmUp() {
+        guard let url = URL(string: "https://www.youtube.com/generate_204") else { return }
+        var request = URLRequest(url: url)
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        session.dataTask(with: request).resume()
+    }
+
+    private static let version = "0.147.945"
+    private static let userAgent = "com.google.ios.youtubeproducer/\(version) (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+
     /// The same request the phone test used: one `IOS_PRODUCER` call for an HLS manifest.
     func manifest(videoId: String, trigger: NativeRequestLog.Trigger) async throws -> URL {
         guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else {
             throw URLError(.badURL)
         }
-        let version = "0.147.945"
-        let userAgent = "com.google.ios.youtubeproducer/\(version) (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+        let version = Self.version
+        let userAgent = Self.userAgent
         var client: [String: Any] = [
             "clientName": "IOS_PRODUCER",
             "clientVersion": version,

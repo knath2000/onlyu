@@ -123,13 +123,25 @@ final class HomeLoadingCoverView: UIView {
 }
 
 /// Native loading surface shown above the watch web view while a video is being opened.
-/// Displays a dark watch-page skeleton until the lifecycle probe reports its primary UI and
-/// playback are ready — so the page is revealed as a finished screen rather than in
-/// YouTube's video-first paint order. It shows no title or thumbnail of the tapped video: those
-/// brought zoomed-in portrait crops and scraped duration badges.
+/// What a tapped video shows at once, in two parts that go separately: the video's thumbnail
+/// where the player will be, until there is a picture, and a skeleton of the page around it, with
+/// the title, until the page is ready. Touches go through where a part has gone.
+///
+/// The thumbnail is asked for by video ID and is always 16:9; the feed's own can be a portrait crop.
 final class WatchLoadingCoverView: UIView {
+    /// Everything but the player.
+    private let page = UIView()
     private let skeletonContainer = UIView()
-    private let playerBox = UIView()
+    private let pageMask = CAShapeLayer()
+    private let playerBox = UIImageView()
+    private let titleLabel = UILabel()
+    private var pictureTask: Task<Void, Never>?
+    /// Bumped on every opening, so the end of an earlier fade hides nothing.
+    private var opening = 0
+    private(set) var coversPage = true
+    private(set) var coversPlayer = true
+    private var isFading = false
+    var isDone: Bool { !coversPage && !coversPlayer && !isFading }
     private let titleLine1 = UIView()
     private let titleLine2 = UIView()
     private let metaLine = UIView()
@@ -149,18 +161,29 @@ final class WatchLoadingCoverView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = SkeletonStyle.surfaceColor
+        backgroundColor = .clear
         clipsToBounds = true
         isUserInteractionEnabled = true
         accessibilityIdentifier = "watch-loading-cover"
         accessibilityLabel = "Loading video"
 
-        skeletonContainer.backgroundColor = .clear
-        skeletonContainer.clipsToBounds = true
-        addSubview(skeletonContainer)
+        page.backgroundColor = SkeletonStyle.surfaceColor
+        page.clipsToBounds = true
+        pageMask.fillRule = .evenOdd
+        page.layer.mask = pageMask
+        addSubview(page)
+        page.addSubview(skeletonContainer)
 
         playerBox.backgroundColor = SkeletonStyle.subtleBoneColor
-        skeletonContainer.addSubview(playerBox)
+        playerBox.contentMode = .scaleAspectFill
+        playerBox.clipsToBounds = true
+        playerBox.isUserInteractionEnabled = true
+        addSubview(playerBox)
+
+        titleLabel.font = .systemFont(ofSize: 18, weight: .bold)
+        titleLabel.textColor = .white
+        titleLabel.numberOfLines = 2
+        page.addSubview(titleLabel)
 
         let bones: [(UIView, CGFloat)] = [
             (titleLine1, 4), (titleLine2, 4), (metaLine, 4),
@@ -196,16 +219,22 @@ final class WatchLoadingCoverView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        page.frame = bounds
         skeletonContainer.frame = bounds
         let w = bounds.width
         let pad: CGFloat = 12
         let contentW = max(0, w - pad * 2)
 
-        // 16:9 player placeholder pinned at top.
-        let playerH = w * 9.0 / 16.0
-        playerBox.frame = CGRect(x: 0, y: 0, width: w, height: playerH)
+        let player = NativePlayer.expectedRect(width: w)
+        playerBox.frame = player
+        // Open where the player is, so the page can stay covered around a video that plays.
+        let around = UIBezierPath(rect: bounds)
+        around.append(UIBezierPath(rect: player))
+        pageMask.frame = bounds
+        pageMask.path = around.cgPath
 
-        var y = playerH + 14
+        var y = player.maxY + 14
+        titleLabel.frame = CGRect(x: pad, y: y - 4, width: contentW, height: 46)
         // Title + views/date meta lines.
         titleLine1.frame = CGRect(x: pad, y: y, width: contentW * 0.90, height: 16)
         y += 23
@@ -259,11 +288,75 @@ final class WatchLoadingCoverView: UIView {
         upNextTitle2b.frame = CGRect(x: pad, y: y, width: contentW * 0.42, height: 12)
     }
 
-    func beginLoading() {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard bounds.contains(point) else { return false }
+        return playerBox.frame.contains(point) ? coversPlayer : coversPage
+    }
+
+    func beginLoading(videoId: String, title: String?) {
+        opening += 1
+        coversPage = true
+        coversPlayer = true
+        isFading = false
+        for part in [page, playerBox] {
+            part.layer.removeAllAnimations()
+            part.alpha = 1
+        }
+        titleLabel.text = title
+        let hasTitle = title?.isEmpty == false
+        titleLabel.isHidden = !hasTitle
+        titleLine1.isHidden = hasTitle
+        titleLine2.isHidden = hasTitle
+        loadPicture(videoId: videoId)
         SkeletonStyle.startPulse(on: skeletonContainer.layer)
     }
 
     func endLoading() {
+        pictureTask?.cancel()
         SkeletonStyle.stopPulse(on: skeletonContainer.layer)
+    }
+
+    /// The small picture first, because it is quick, then the large one if there is one.
+    private func loadPicture(videoId: String) {
+        pictureTask?.cancel()
+        playerBox.image = nil
+        pictureTask = Task { [weak self] in
+            for url in URL.thumbnails(videoID: videoId) {
+                guard let (data, response) = try? await URLSession.shared.data(from: url),
+                      (response as? HTTPURLResponse)?.statusCode == 200,
+                      let image = await UIImage(data: data)?.byPreparingForDisplay(),
+                      !Task.isCancelled else { continue }
+                self?.playerBox.image = image
+            }
+        }
+    }
+
+    func uncoverPage(animated: Bool, completion: @escaping () -> Void) {
+        coversPage = false
+        fade(page, animated: animated, completion: completion)
+    }
+
+    func uncoverPlayer() {
+        guard coversPlayer else { return }
+        coversPlayer = false
+        // What is under it plays already, so there is no fade to wait for.
+        playerBox.alpha = 0
+    }
+
+    private func fade(_ part: UIView, animated: Bool, completion: @escaping () -> Void) {
+        guard animated else {
+            part.alpha = 0
+            return completion()
+        }
+        let opening = opening
+        isFading = true
+        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            part.alpha = 0
+        } completion: { [weak self] _ in
+            // A new video may have been opened meanwhile.
+            guard let self, self.opening == opening else { return }
+            self.isFading = false
+            completion()
+        }
     }
 }

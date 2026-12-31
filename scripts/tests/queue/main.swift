@@ -217,6 +217,31 @@ let A = "video000A", B = "video000B", C = "video000C", D = "video000D", E = "vid
         check(p.swapsInPlace(nativeActive: true, keepsView: true, enabled: true), "nor swapping")
         check(!p.swapsInPlace(nativeActive: true, keepsView: true, enabled: false), "the setting does")
     }
+    do { // Native player: where a video begins, without waiting for the page unless it has to.
+        let plain = NativeStartPosition()
+        check(plain.pageWait == 0, "an unwatched video doesn't wait for the page")
+        check(plain.begin(page: nil) == 0, "and begins at 0")
+        check(plain.begin(page: 40) == 40, "the page's position is used if it is there")
+        let linked = NativeStartPosition(link: 90, hasProgress: true)
+        check(linked.pageWait == 0 && linked.begin(page: 40) == 90, "the link's time comes first")
+        let watched = NativeStartPosition(hasProgress: true)
+        check(watched.pageWait == 1.5, "a partly watched video waits for its position")
+        // The page answers after the video has begun.
+        check(plain.correction(page: 1633, at: 2, hasSought: false) == 1633, "a late position is taken over")
+        check(plain.correction(page: 1633, at: 6, hasSought: false) == nil, "but not once it has been watched")
+        check(watched.correction(page: 1633, at: 6, hasSought: false) == 1633, "longer when progress was shown")
+        check(plain.correction(page: 1633, at: 2, hasSought: true) == nil, "never after a seek")
+        check(plain.correction(page: 3, at: 1, hasSought: false) == nil, "no jump over a few seconds")
+        check(plain.correction(page: nil, at: 1, hasSought: false) == nil, "no position, no jump")
+        check(linked.correction(page: 1633, at: 91, hasSought: false) == nil, "the link stays")
+    }
+    do { // Native player: how long a start may take.
+        check(NativeStartLimit.answer == 14, "below the queue's 15 s skip")
+        check(NativeStartLimit.stream(isNext: false) == 6, "an opened video's stream")
+        check(!NativeStartLimit.wantsSecondTry(after: 2.4, tries: 1) && NativeStartLimit.wantsSecondTry(after: 2.5, tries: 1), "a late stream is opened again")
+        check(!NativeStartLimit.wantsSecondTry(after: 5, tries: 2), "once")
+        check(NativeStartLimit.stream(isNext: true) == 14, "a next video may be off screen, where web can't take over")
+    }
     do { // Native request log: what counts as a bot block.
         func kind(_ http: Int, _ status: String, _ reason: String = "-") -> NativeRequestLog.Outcome {
             NativeRequestLog.classify(http: http, status: status, reason: reason)

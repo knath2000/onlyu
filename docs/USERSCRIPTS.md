@@ -962,7 +962,9 @@ start by `WebViewConfigurationBuilder`, "browse" or "watch"; falls back to URL p
   `/watch` with a `v` id → `preventDefault` + `stopPropagation` + `stopImmediatePropagation`
   and post `{ type: "openWatch", videoId, href, title, thumbnailURL }`. `title` and
   `thumbnailURL` are optional metadata from the tapped card for the native loading cover;
-  a missing/changed card layout sends nulls. Browse never navigates; log
+  a missing/changed card layout sends nulls. v0.4.0 (build 91) also looks in the card around the
+  link, never takes a duration badge for the title, and sends `hasProgress` when the card has the
+  red bar of a partly watched video. Browse never navigates; log
   `browse tap → openWatch <id>`. Non-watch links pass through untouched.
 - **Watch role:** walks the click target ancestors for a back control (any element whose
   `aria-label`/`title` is exactly Back / Go back / Navigate back, or a button/anchor/yt-button-
@@ -974,7 +976,7 @@ start by `WebViewConfigurationBuilder`, "browse" or "watch"; falls back to URL p
   `watch home link → tabSelect home`), which native routes through the same miniplayer +
   browse-tab switch as the bottom bar. `/watch` links inside the watch view are left to
   YouTube's SPA.
-- Off-host and sub-frames post only `scriptInstalled` (`watch-router v0.3.0`).
+- Off-host and sub-frames post only `scriptInstalled` (`watch-router v0.4.0`).
 - Harness: `node scripts/tests/watch-router.test.mjs Onlyu/Scripts/watch-router.js`.
 
 ---
@@ -1199,6 +1201,9 @@ Only `https` addresses on youtube.com under `/api/stats/` are used. Addresses an
 
 v0.8.0 (build 89): `isActive()`, and `followRect(on)`: native turns the place report off in full screen and the card and on again
 inline, which reports at once. Leaving `active` resets it.
+
+v0.9.0 (build 91): `snapshot()` adds `startAt`, where YouTube's player data says it resumes (null: not said),
+and counts a video paused under native (`active`) with data as started, like a held one.
 
 ## 13. `media-tap.js` — injected at document start, top frame, watch role, iOS 26.2 or later
 

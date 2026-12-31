@@ -98,7 +98,7 @@ final class DiagnosticsStore: ObservableObject {
             appendLog(script: "miniplayer", level: "info", message: "card \(state)\(suffix)")
             Log.log(script: "miniplayer", level: "info", message: "card \(state)\(suffix)")
 
-        case let .openWatch(videoId, _, _, _):
+        case let .openWatch(videoId, _, _, _, _):
             Log.log(script: "watch", level: "debug", message: "openWatch \(videoId)")
 
         case let .watchShell(state, reason, _):
