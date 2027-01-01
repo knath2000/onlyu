@@ -1375,3 +1375,75 @@ within the 4 s allowed then. Seconds later it had its first frame after 1.16 s. 
 got ready after 1.2 to 5.4 s; for the slowest a second try from 2 s on was ready at 3.7 s, for the others it was no faster.
 Another video in the app needed 5.3 s. Hence 6 s and a second try at 2.5 s. The simulator isn't signed in, so 64.b, 64.c and 64.g
 are untested there, and so is the red bar's class name.
+
+## 65. Test W: starting from the page's data (build 92, test build only, 2026-12-31)
+
+Can the native player start a video from what YouTube's page loads, without YouTube's native stream? Install with
+`ONLYU_NATIVE_VIDEO_SPIKE=1 ONLYU_LAUNCH=0 scripts/run-device.sh`. Then: three-finger double tap, **Test W: start from the page's data**.
+It plays 4 videos in 3 ways, 5 s each with sound, then closes. The queue isn't touched.
+
+- `first`: copies from the first byte the page loads. `again720`, `again1080`: the loaded page loads the video once more in that size.
+- `RESULT` lines: seconds since the opening for each step; `fromAsk` is the time from asking the page to the first frame.
+
+| # | Check | Go |
+|---|---|---|
+| 65.a | `SUMMARY` lines | 12 of 12 start, first frame within about 3 s |
+| 65.b | `RESULT` lines | `played` close to 5 s, `stalls=0`, `error=-` |
+| 65.c | `page:` lines | Every video in `video/webm` with `vp09`, sound in `opus` |
+| 65.d | Watch and listen | Sound in step with the lips; no clicks |
+
+**Seen in the iOS 27.3 simulator** (2 videos, no VP9 decoder there, so only up to the first complete segment): 6 of 6, 1.6 to 2.1 s after
+the opening and 0.1 to 0.4 s after asking. Most of the time goes to loading a new page. All VP9 and Opus, also at 720p.
+
+**Result on the phone (2026-12-31, build 92, VPN on):** passed. 12 of 12 started, all within 3 s.
+
+| Way | Median | From asking the page | Slowest |
+|---|---|---|---|
+| `first` | 1.89 s | 0.71 s | 2.53 s |
+| `again720` | 2.09 s | 0.79 s | 2.47 s |
+| `again1080` | 1.82 s | 0.73 s | 1.97 s |
+
+The `RESULT` lines still in the log (6 of 12) show no stalls, dropped frames or errors. The user saw and heard nothing wrong.
+
+## 66. The page's data in place of YouTube's stream (build 93, 2026-12-31)
+
+Install as in §65. Diagnostics, **Test X: YouTube's stream**: `Refused` or `Slow` pretends so for every video until it is set back or the app is closed.
+Lines to look for: `plays from the page's data`, `first frame`, `YouTube's stream at … without a break`, `passed over`.
+
+| # | Steps | Expected |
+|---|---|---|
+| 66.a | `Refused`, open 3 videos | First frame within about 3 s, sound in step, no web player |
+| 66.b | `Refused`, open a half-watched video | Starts where it was left |
+| 66.c | `Refused`, seek far ahead, then back | Plays again within a few seconds |
+| 66.d | `Slow`, open a video, listen for 20 s | First frame within about 4 s; the change to YouTube's stream at about 10 s can't be heard |
+| 66.e | `Refused`, play a video from a queue of 5, lock, press next | Moves on twice, then stops; on return a message, and the third is ready, paused |
+| 66.f | `Refused`, play, lock for 3 minutes | Plays on from what is loaded |
+| 66.g | `Normal`, a 4K video picked in 2160p, opened half-watched | 4K comes within about 30 s, no `switch to high-res try` lines |
+
+**Seen in the iOS 27.3 simulator**, which can't decode VP9, so YouTube's stream played in its place once the page's data was there: refused 2.0 s, slow 3.3 to 3.6 s, back
+without a break (offset 0 ms), a start at 300 s, next with both, two passed over and stopped at the third off screen, web player when the data can't be played.
+
+**Phone, build 93, 2026-12-31 (iOS 27.4, Wi-Fi, VPN on):**
+
+| # | Result |
+|---|---|
+| 66.a | Passed: first frames 0.43 to 1.11 s, no stalls or dropped frames |
+| 66.b | Passed: began at 303 s, first frame 1.25 s |
+| 66.c | Passed: played on after seeks to 1025 s and back to 189 s |
+| 66.d | **Failed:** web player after 11 s. That video has no VP9 version, so the page sent its picture as H.264 in MP4, which `HighResStream` couldn't read. Fixed in build 94, open again on the phone |
+| 66.e | Not run |
+| 66.f, 66.g | Not reported |
+
+**Build 94:** H.264 from the page (`MP4Parser`). Mac: `scripts/tests/remux-mp4/run.sh`. The simulator decodes H.264, so this runs there for real:
+`fWl4E85Q0uw` refused 1.55 s; slow 4.48 s, then YouTube's stream at 10 s, offset 0 ms; `uSLDNcL21cQ` refused at 300 s 1.18 s.
+
+| # | Steps | Expected |
+|---|---|---|
+| 66.h | `Slow`, open `fWl4E85Q0uw`, listen for 20 s | `head avc1 … taken=1`, native start, then `YouTube's stream at … without a break` |
+| 66.i | `Refused`, open the same video, seek ahead and back | Plays natively |
+
+**66.d and 66.h passed on the phone** (build 94, 2026-12-31, Wi-Fi, VPN on): from 39 s, first frame 3.52 s, no stalls or dropped frames; YouTube's stream at 56 s,
+offset 0 ms. Getting that stream ready took 10.4 s (2.7 s in the simulator) while the page's data played on. It was at 720p 5 s after the move. 66.e and 66.i are open.
+
+**Build 95:** the page-data playlist says it has no captions (`CLOSED-CAPTIONS=NONE`). Without it AVPlayer listed an empty "CC" track, which was picked over the automatic captions.
+The simulator met a real bot check on the same day (IPv4, no VPN): native started from the page's data, first frame 5.16 s, of which 3.08 s was the wait for YouTube's answer.

@@ -154,12 +154,26 @@ const cluster = Uint8Array.from([0x1F, 0x43, 0xB6, 0x75, 5, 6, 7, 8, 9]);
   assert.deepEqual([...asked], ['hd2160', 'hd2160']);
   assert.equal(page.tap.askQuality(1440), 'hd1440 of hd2160,hd1440,hd1080');
   assert.deepEqual([...asked], ['hd1440', 'hd1440']);
-  assert.equal(page.tap.askQuality(1080), null, 'only the two above 1080p');
+  assert.equal(page.tap.askQuality(1080), 'hd1080 of hd2160,hd1440,hd1080', 'also at 1080p');
+  assert.deepEqual([...asked], ['hd1080', 'hd1080']);
+  assert.equal(page.tap.askQuality(720), null, 'not offered');
   assert.equal(page.tap.offers('abc'), '2160,1440');
   assert.equal(page.tap.offers('def'), null, 'the page still shows another video');
   page.player.getAvailableQualityLevels = () => ['hd1440', 'large'];
   assert.equal(page.tap.offers('abc'), '1440');
   assert.equal(page.tap.askQuality(2160), null, 'not offered');
+  assert.equal(page.tap.askQuality(480), 'large of hd1440,large');
+  page.player.getAvailableQualityLevels = () => ['hd1080', 'hd720'];
+  assert.equal(page.tap.askQuality(720), 'hd720 of hd1080,hd720');
+  assert.equal(page.tap.offers('abc'), '', 'the menu still offers only 1440p and 2160p from here');
+  // What a start from the page's data plays.
+  assert.equal(page.tap.best('abc', 1080), 1080);
+  assert.equal(page.tap.best('abc', 720), 720);
+  assert.equal(page.tap.best('other', 1080), null, 'another video is still showing');
+  page.player.getAvailableQualityLevels = () => ['medium', 'small', 'auto'];
+  assert.equal(page.tap.best('abc', 1080), 360, 'the best there is below it');
+  page.player.getAvailableQualityLevels = () => [];
+  assert.equal(page.tap.best('abc', 1080), null, 'not loaded yet');
 }
 
 // 7. On an iPhone, where the methods belong to classes without a global name.
@@ -247,5 +261,39 @@ const cluster = Uint8Array.from([0x1F, 0x43, 0xB6, 0x75, 5, 6, 7, 8, 9]);
 // 11. Only the watch page on YouTube.
 assert.equal(makePage({ role: 'browse' }).tap, undefined);
 assert.equal(makePage({ hostname: 'accounts.google.com' }).tap, undefined);
+
+// 12. MP4: its index (sidx) follows the header, which also names the file. Whole, cut anywhere, 64-bit.
+{
+  const u32 = (v) => [v >>> 24 & 255, v >>> 16 & 255, v >>> 8 & 255, v & 255];
+  const box = (name, body) => [...u32(body.length + 8), ...Buffer.from(name), ...body];
+  const sidx = (version, lengths, start = 0) => box('sidx', [version, 0, 0, 0, ...u32(1), ...u32(15360),
+    ...(version ? [...u32(0), ...u32(start), ...u32(0), ...u32(0)] : [...u32(start), ...u32(0)]), 0, 0, 0, lengths.length,
+    ...lengths.flatMap((l) => [...u32(1000), ...u32(l), ...u32(0x90000000)])]);
+  const head = (n) => [...box('ftyp', [...Buffer.from('dash')]), ...box('moov', [n, 1, 2])];
+  // FNV-1a, in a range no file size reaches. MP4Parser.key does the same.
+  const key = (bytes) => 2 ** 40 + bytes.reduce((h, b) => Math.imul(h ^ b, 0x01000193) >>> 0, 0x811C9DC5);
+  const file = (n, index) => Uint8Array.from([0x66, 9, ...head(n), ...index, 5, 5]);
+  const page = makePage();
+  const reader = new page.win.ReadableStreamDefaultReader();
+  page.tap.start();
+  const whole = file(1, sidx(0, [74752, 87040, 15360]));
+  const second = file(2, sidx(1, [15360, 15360], 7680));
+  const third = file(3, sidx(0, [15360]));
+  const broken = file(4, [...box('sidx', [0, 0, 0, 0, 1])]);
+  for (const value of [whole, second.slice(0, 20), second.slice(20, 50), second.slice(50), third.slice(0, 27), third.slice(27), broken]) {
+    page.downloads.push({ value });
+    await reader.read(); await settle();
+  }
+  assert.deepEqual(page.tapped.map((m) => [m.index, [...m.times]]), [
+    [key(head(1)), [0, 4867, 10533]], [key(head(2)), [500, 1500]], [key(head(3)), [0]]]);
+  // After a loss, a header or a new fragment is a place to go on from.
+  page.tapped.length = 0;
+  const buffer = new page.win.MediaSource().addSourceBuffer('video/mp4; codecs="avc1.64002A"');
+  buffer.appendBuffer(new Uint8Array(65 * 1024 * 1024));
+  buffer.appendBuffer(new Uint8Array(10));
+  buffer.appendBuffer(Uint8Array.from(box('moof', [1, 2, 3])));
+  await settle();
+  assert.deepEqual(page.tapped.map((m) => m.bytes), [11]);
+}
 
 console.log('media-tap: ok');

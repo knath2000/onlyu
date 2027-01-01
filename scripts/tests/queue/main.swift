@@ -241,6 +241,42 @@ let A = "video000A", B = "video000B", C = "video000C", D = "video000D", E = "vid
         check(!NativeStartLimit.wantsSecondTry(after: 2.4, tries: 1) && NativeStartLimit.wantsSecondTry(after: 2.5, tries: 1), "a late stream is opened again")
         check(!NativeStartLimit.wantsSecondTry(after: 5, tries: 2), "once")
         check(NativeStartLimit.stream(isNext: true) == 14, "a next video may be off screen, where web can't take over")
+        check(NativeStartLimit.pageData == 8, "the page's data, from when it is asked for")
+    }
+    do { // Native player: when the page's data stands in for YouTube's stream.
+        func wants(_ after: TimeInterval, lost: Bool = false, away: Bool = false, able: Bool = true) -> Bool {
+            NativeStandIn.isWanted(after: after, streamIsLost: lost, isAway: away, isSupported: able)
+        }
+        check(!wants(2.4) && wants(2.5), "a slow stream gets company")
+        check(wants(0, lost: true), "a refused one is replaced at once")
+        check(!wants(9, lost: true, away: true), "off screen the page may sleep")
+        check(!wants(9, lost: true, able: false), "not before iOS 26.2")
+        check(NativeStandIn.height(isGenerous: true) == 1080 && NativeStandIn.height(isGenerous: false) == 720, "smaller where data is dear")
+        // Back to YouTube's stream.
+        var back = NativeStandIn.Return(since: Date(timeIntervalSince1970: 0))
+        func at(_ s: TimeInterval) -> Date { Date(timeIntervalSince1970: s) }
+        check(!back.isDue(at: at(7), filled: 30) && back.isDue(at: at(8), filled: 30), "not in the first seconds")
+        check(!back.isDue(at: at(8), filled: 5), "not with little left to play under it")
+        back.failed(at: at(20))
+        check(!back.isDue(at: at(49), filled: 30) && back.isDue(at: at(50), filled: 30), "again after 30 s")
+        back.failed(at: at(60))
+        check(!back.isDue(at: at(119), filled: 30) && back.isDue(at: at(120), filled: 30), "then once a minute")
+    }
+    do { // Blocked while the phone is locked.
+        let r = Rig(); r.open(A); for id in [B, C, D, E] { r.add(id) }
+        r.finish(A)
+        check(r.queue.blocked(B) && r.host.ids == [B, C], "a blocked video is passed over", "\(r.host.ids)")
+        check(r.store.items.map(\.videoId) == [A, B, C, D, E], "and stays in the queue", r.order)
+        check(r.queue.blocked(C) && r.current == D, "twice")
+        check(!r.queue.blocked(D) && r.host.ids == [B, C, D] && r.current == D, "the third in a row stops it", "\(r.host.ids)")
+        let mixed = Rig(); mixed.open(A); for id in [B, C, D, E] { mixed.add(id) }
+        mixed.finish(A); _ = mixed.queue.blocked(B); _ = mixed.queue.blocked(C); mixed.event("playing", D)
+        check(mixed.queue.blocked(D) && mixed.current == E, "one that plays starts the count again")
+        let last = Rig(); last.open(A); last.add(B); last.finish(A)
+        check(!last.queue.blocked(B) && last.current == B, "nothing after it")
+        let none = Rig(); none.open(A)
+        check(!none.queue.blocked(A), "no queue")
+        check(!r.queue.blocked(X), "another video")
     }
     do { // Native request log: what counts as a bot block.
         func kind(_ http: Int, _ status: String, _ reason: String = "-") -> NativeRequestLog.Outcome {

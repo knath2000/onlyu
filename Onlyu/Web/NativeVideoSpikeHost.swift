@@ -10,6 +10,7 @@ final class NativeVideoSpikeHost {
     private let spike: NativeVideoSpike
     #if ONLYU_NATIVE_VIDEO_SPIKE
     private let highResTest: NativeHighResTest
+    private let pageDataTest: NativePageDataTest
     #endif
 
     init(browser: BrowserController, diagnostics: DiagnosticsStore) {
@@ -18,6 +19,7 @@ final class NativeVideoSpikeHost {
         spike = NativeVideoSpike(webViewProvider: { [weak browser] in browser?.watchWebView }, diagnostics: diagnostics)
         #if ONLYU_NATIVE_VIDEO_SPIKE
         highResTest = NativeHighResTest(diagnostics: diagnostics)
+        pageDataTest = NativePageDataTest(browser: browser, diagnostics: diagnostics)
         #endif
         spike.onOverlayChange = { [weak self] active in self?.overlayChanged(active) }
         #if ONLYU_NATIVE_VIDEO_SPIKE
@@ -182,6 +184,7 @@ final class NativeVideoSpikeHost {
 
     func stop() {
         #if ONLYU_NATIVE_VIDEO_SPIKE
+        if pageDataTest.isRunning { return pageDataTest.stop() }
         if highResTest.isRunning {
             highResTest.stop()
             return
@@ -192,22 +195,37 @@ final class NativeVideoSpikeHost {
 
     #if ONLYU_NATIVE_VIDEO_SPIKE
     /// For the simulator, where Diagnostics can't be opened: `ONLYU_HIGHRES_TEST` is a mode below,
-    /// or "play:<video id>" to open that video. `ONLYU_HIGHRES_SECONDS` shortens Test V.
+    /// or "play:<video id>@<seconds>,<video id>…" to open the first and queue the rest.
+    /// `ONLYU_HIGHRES_NEXT` presses next after that many seconds. `ONLYU_HIGHRES_SECONDS` shortens Test V.
     private func runHighResTestAtLaunch() {
         guard let mode = ProcessInfo.processInfo.environment["ONLYU_HIGHRES_TEST"] else { return }
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(5))
             if mode.hasPrefix("play:") {
-                self?.browser?.openWatch(videoId: String(mode.dropFirst("play:".count)), source: "highres-test")
+                let videos = mode.dropFirst("play:".count).split(separator: ",").map { $0.split(separator: "@").map(String.init) }
+                guard let browser = self?.browser, let first = videos.first, let id = first.first else { return }
+                browser.openWatch(videoId: id, href: first.count > 1 ? "/watch?v=\(id)&t=\(first[1])" : nil, source: "highres-test")
+                for video in videos.dropFirst() {
+                    let info = ["videoId": video[0], "title": video[0]]
+                    if let command = QueueCommand(dictionary: ["action": "addLast", "video": info]) { browser.onQueueAdd?(command) }
+                }
+                guard let wait = ProcessInfo.processInfo.environment["ONLYU_HIGHRES_NEXT"].flatMap(Double.init) else { return }
+                try? await Task.sleep(for: .seconds(wait))
+                browser.remoteNext()
             } else {
                 _ = self?.runHighResTest(mode: mode)
             }
         }
     }
 
-    /// Test V. False if `mode` is another test's.
+    /// Tests V and W. False if `mode` is another test's.
     private func runHighResTest(mode: String) -> Bool {
         let seconds = ProcessInfo.processInfo.environment["ONLYU_HIGHRES_SECONDS"].flatMap(Int.init)
+        if mode.hasPrefix("pagedata") {
+            let videos = mode.dropFirst("pagedata:".count).split(separator: ",").map(String.init)
+            pageDataTest.start(videos.isEmpty ? NativePageDataTest.videos : videos)
+            return true
+        }
         guard mode.hasPrefix("clips:") else { return false }
         guard browser?.watchPresentation == .hidden else {
             diagnostics.setNativeVideoStatus("Test V: close the video first")

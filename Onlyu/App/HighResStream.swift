@@ -1,8 +1,8 @@
 import Foundation
 
-/// One video as an HLS stream on this device, filled from the page's own WebM data.
+/// One video as an HLS stream on this device, filled from the page's own WebM or MP4 data.
 ///
-/// The WebM seek index gives every segment's place at once, so the playlist covers the whole video
+/// The file's seek index gives every segment's place at once, so the playlist covers the whole video
 /// and AVPlayer can seek anywhere. It has to be exact: AVPlayer goes by the playlist's times, not by
 /// those in the segments. A segment that hasn't come yet is waited for. Segments are kept
 /// in a temporary folder, which `stop()` removes. Safe to use from any thread.
@@ -28,7 +28,8 @@ final class HighResStream: @unchecked Sendable {
 
     /// One of the page's media buffers. It makes new ones when it loads the video again.
     private final class Feed {
-        let parser = WebMParser()
+        let webm = WebMParser()
+        let mp4 = MP4Parser()
         var codec = ""
         /// Nil while the page sends something else, e.g. a lower quality.
         var track: Track?
@@ -52,8 +53,10 @@ final class HighResStream: @unchecked Sendable {
     private var received = 0
     private var stopped = false
     private let folder: URL
-    /// 2160 or 1440. Only a video of that size is taken: the page starts lower than asked.
-    private let height: Int
+    /// Only a video of that size is taken: the page starts lower than asked. Nil: the first one that comes.
+    private let height: Int?
+    /// Seconds. AVPlayer starts here. Without it, it isn't ready until it has the first segment. Set before `serve()`.
+    var begin = 0.0
     private let log: (String) -> Void
     private var server: LoopbackServer?
 
@@ -61,7 +64,7 @@ final class HighResStream: @unchecked Sendable {
     /// About 6 minutes at 30 Mbps. Past it, what is furthest from the playhead goes.
     private static let maxBytes = 1_500_000_000
 
-    init(height: Int, log: @escaping (String) -> Void) throws {
+    init(height: Int?, log: @escaping (String) -> Void) throws {
         self.height = height
         self.log = log
         let temporary = FileManager.default.temporaryDirectory
@@ -104,20 +107,26 @@ final class HighResStream: @unchecked Sendable {
         received += data.count
         let feed = feeds[id] ?? {
             let feed = Feed()
-            feed.parser.onHead = { [weak self, weak feed] head in
+            let began: (WebMHead) -> Void = { [weak self, weak feed] head in
                 if let self, let feed { self.began(feed, head) }
             }
-            feed.parser.onCluster = { [weak self, weak feed] frames in
+            feed.webm.onHead = began
+            feed.mp4.onHead = began
+            feed.webm.onCluster = { [weak self, weak feed] frames in
                 if let self, let track = feed?.track { self.took(track, frames) }
+            }
+            feed.mp4.onFragment = { [weak self, weak feed] time, data in
+                if let self, let track = feed?.track { self.took(track, time, data) }
             }
             feeds[id] = feed
             return feed
         }()
         feed.codec = Self.codec(mime)
-        feed.parser.append(data, starts: starts)
+        // The page may change a buffer from one to the other.
+        if mime.contains("/mp4") { feed.mp4.append(data, starts: starts) } else { feed.webm.append(data, starts: starts) }
     }
 
-    /// Where the segments of the WebM file of this size start. Comes before the file's header.
+    /// Where the segments of the file with this `WebMHead.fileSize` start. Comes before the file's header.
     func addIndex(fileSize: Int, times: [Int]) {
         lock.lock()
         defer { lock.unlock() }
@@ -127,7 +136,16 @@ final class HighResStream: @unchecked Sendable {
     /// As YouTube names it. Wide films are lower than that, and 4:3 ones narrower.
     static func height(_ width: Int, _ height: Int) -> Int {
         let long = max(width, height), short = min(width, height)
-        return long > 2560 || short > 1440 ? 2160 : long > 1920 || short > 1080 ? 1440 : 1080
+        let steps = [(2560, 1440, 2160), (1920, 1080, 1440), (1280, 720, 1080), (854, 480, 720), (640, 360, 480),
+                     (426, 240, 360), (256, 144, 240)]
+        return steps.first { long > $0.0 || short > $0.1 }?.2 ?? 144
+    }
+
+    /// The size being filled, once the page has begun to send one that fits.
+    var takenHeight: Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        return video.map { Self.height($0.head.width, $0.head.height) }
     }
 
     private static func codec(_ mime: String) -> String {
@@ -140,17 +158,17 @@ final class HighResStream: @unchecked Sendable {
         head.cues = indexes[head.fileSize] ?? []
         let known = head.isVideo ? video : audio
         let fits = head.isVideo
-            ? head.codec == "V_VP9" && Self.height(head.width, head.height) == height
-            : head.codec == "A_OPUS"
+            ? ["V_VP9", "avc1"].contains(head.codec) && (height == nil || Self.height(head.width, head.height) == height)
+            : ["A_OPUS", "mp4a"].contains(head.codec)
         if let known {
             // Another bitrate of the same thing fits in; anything else would need a new playlist.
             feed.track = known.head.cues == head.cues && known.head.codec == head.codec && known.head.width == head.width
-                && known.head.channels == head.channels ? known : nil
+                && known.head.channels == head.channels && known.head.mp4 == head.mp4 ? known : nil
         } else if fits, !head.cues.isEmpty {
             let track = Track(codec: feed.codec, head: head)
             feed.track = track
             if head.isVideo { video = track } else { audio = track }
-            try? FragmentedMP4.header(head, codec: feed.codec).write(to: file(head.isVideo, nil))
+            try? (head.mp4 ?? FragmentedMP4.header(head, codec: feed.codec)).write(to: file(head.isVideo, nil))
         } else {
             feed.track = nil
         }
@@ -182,17 +200,30 @@ final class HighResStream: @unchecked Sendable {
             let data = FragmentedMP4.segment(head, number: index, frames: list, start: Self.start(head, list),
                                              end: max(track.end(index), last.time + 1))
             track.frames[index] = nil
-            do { try data.write(to: file(head.isVideo, index)) } catch {
-                log("couldn't keep a segment: \(error.localizedDescription)")
-                continue
-            }
-            bytes += data.count
-            track.ready[index] = data.count
+            keep(data, index, track)
         }
         makeRoom()
         // A seek leaves unfinished ones behind.
         while track.frames.count > 4, let far = track.frames.keys.min() { track.frames[far] = nil }
         answerWaiters()
+    }
+
+    /// A whole MP4 fragment, which is one segment.
+    private func took(_ track: Track, _ time: Int, _ data: Data) {
+        // The index and the fragment may round differently.
+        let index = track.index(at: time + 20)
+        guard track.ready[index] == nil, abs(track.start(index) - time) <= 100 else { return }
+        keep(data, index, track)
+        makeRoom()
+        answerWaiters()
+    }
+
+    private func keep(_ data: Data, _ index: Int, _ track: Track) {
+        do { try data.write(to: file(track.head.isVideo, index)) } catch {
+            return log("couldn't keep a segment: \(error.localizedDescription)")
+        }
+        bytes += data.count
+        track.ready[index] = data.count
     }
 
     /// Video keeps WebM's milliseconds. Audio is counted in packets, so that segments join without a
@@ -228,12 +259,14 @@ final class HighResStream: @unchecked Sendable {
             let transfer = video.codec.split(separator: ".").dropFirst(6).first.flatMap { Int($0) }
             let range = transfer == 16 ? ",VIDEO-RANGE=PQ" : transfer == 18 ? ",VIDEO-RANGE=HLG" : ""
             let rate = video.frameRate > 0 ? ",FRAME-RATE=" + String(format: "%.3f", video.frameRate) : ""
+            // Without CLOSED-CAPTIONS=NONE, AVPlayer lists an empty caption track.
+            let start = begin > 0 ? "\n#EXT-X-START:TIME-OFFSET=\(String(format: "%.3f", begin)),PRECISE=YES" : ""
             reply(.init(type: playlist, data: Data("""
             #EXTM3U
             #EXT-X-VERSION:7
-            #EXT-X-INDEPENDENT-SEGMENTS
+            #EXT-X-INDEPENDENT-SEGMENTS\(start)
             #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Default",DEFAULT=YES,AUTOSELECT=YES,URI="a.m3u8"
-            #EXT-X-STREAM-INF:BANDWIDTH=45000000,CODECS="\(video.codec),Opus",RESOLUTION=\(head.width)x\(head.height)\(rate)\(range),AUDIO="a"
+            #EXT-X-STREAM-INF:BANDWIDTH=45000000,CODECS="\(video.codec),\(audio.head.mp4 == nil ? "Opus" : audio.codec)",RESOLUTION=\(head.width)x\(head.height)\(rate)\(range),AUDIO="a",CLOSED-CAPTIONS=NONE
             v.m3u8
 
             """.utf8)))

@@ -59,6 +59,9 @@ final class QueueCoordinator {
     private var pendingDetour: UUID?
     /// Items skipped in a row, so a queue of broken videos stops after one pass.
     private var failures = 0
+    /// Videos YouTube blocked in a row while the phone was locked.
+    private var blockedInARow = 0
+    private static let blockedLimit = 3
 
     init(store: QueueStore,
          checkInterval: Duration = .seconds(5),
@@ -162,6 +165,22 @@ final class QueueCoordinator {
         transition == nil && store.currentItem?.videoId == videoId && store.hasNext
     }
 
+    /// YouTube blocked this video while the app was off screen, where nothing else can play it. Moves on
+    /// and keeps it in the queue. False if it stays: nothing follows, or too many in a row.
+    func blocked(_ videoId: String) -> Bool {
+        guard store.currentItem?.videoId == videoId, store.hasNext else { return false }
+        blockedInARow += 1
+        guard blockedInARow < Self.blockedLimit else {
+            log("warn", "\(blockedInARow) videos blocked in a row; stopped")
+            blockedInARow = 0
+            return false
+        }
+        log("warn", "passed over \"\(store.currentItem?.title ?? "-")\": blocked")
+        endTransition()
+        advance(afterFailure: true)
+        return true
+    }
+
     // MARK: Player events
 
     func handle(_ event: PlayerEvent) {
@@ -176,6 +195,7 @@ final class QueueCoordinator {
     }
 
     private func playing(_ video: QueueVideo) {
+        blockedInARow = 0
         if let current = transition {
             if video.videoId == current.videoId {
                 endTransition()

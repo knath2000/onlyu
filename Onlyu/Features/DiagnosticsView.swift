@@ -14,6 +14,9 @@ struct DiagnosticsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var didCopy = false
     @State private var spikeVideoId = ""
+    #if ONLYU_NATIVE_VIDEO_SPIKE
+    @State private var forcedStart = NativePlayer.forcedForTest
+    #endif
     @State private var didPrefillSpikeVideoId = false
 
     var body: some View {
@@ -134,6 +137,17 @@ struct DiagnosticsView: View {
                 onNativeVideoSpike("hls", spikeVideoId)
             }
             #if ONLYU_NATIVE_VIDEO_SPIKE
+            Picker("Test X: YouTube's stream", selection: Binding(get: { forcedStart }, set: {
+                forcedStart = $0
+                NativePlayer.forcedForTest = $0
+            })) {
+                Text("Normal").tag("")
+                Text("Refused").tag("block")
+                Text("Slow").tag("slow")
+            }
+            Button("Test W: start from the page's data (2 min)") {
+                onNativeVideoSpike("pagedata", spikeVideoId)
+            }
             Button("Test V: VP9 in AVPlayer, all sizes (15 min)") {
                 onNativeVideoSpike("clips:1440p60,2160p30,2160p60", spikeVideoId)
             }

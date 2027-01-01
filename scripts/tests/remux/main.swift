@@ -8,6 +8,7 @@ let video = try Data(contentsOf: folder.appendingPathComponent("v.webm"))
 let audio = try Data(contentsOf: folder.appendingPathComponent("a.webm"))
 var failures = 0
 setbuf(stdout, nil)
+VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9)
 func expect(_ ok: Bool, _ what: String) {
     if !ok { failures += 1; print("FAILED: \(what)") }
 }
@@ -42,12 +43,62 @@ expect(counts == [1410], "47 s at 30 fps is 1410 frames, got \(counts)")
 expect(FragmentedMP4.opusSamples(Data([0xFC])) == 960, "20 ms Opus")
 
 for (width, height, name) in [(3840, 2026, 2160), (2880, 2160, 2160), (2160, 3840, 2160), (2560, 1072, 1440),
-                              (1920, 1440, 1440), (1440, 1080, 1080), (1920, 1080, 1080)] {
+                              (1920, 1440, 1440), (1440, 1080, 1080), (1920, 1080, 1080),
+                              (1920, 804, 1080), (1280, 720, 720), (960, 720, 720), (1280, 536, 720), (1080, 1920, 1080), (720, 1280, 720),
+                              (854, 480, 480), (640, 480, 480), (640, 360, 360), (426, 240, 240), (256, 144, 144)] {
     expect(HighResStream.height(width, height) == name, "\(width)x\(height) is \(name)p")
 }
 
+// Any size: for a start from nothing, the first one the page sends will do.
+do {
+    let any = try HighResStream(height: nil) { _ in }
+    let parser = WebMParser()
+    var size = 0
+    parser.onHead = { size = $0.fileSize }
+    parser.append(video.subdata(in: 0..<clusters(video)[0]), starts: true)
+    any.addIndex(fileSize: size, times: [0, 5_000])
+    any.add(track: 1, mime: "video/webm; codecs=\"vp9\"", data: video.subdata(in: 0..<clusters(video)[0]), starts: true)
+    expect(any.takenHeight == 2160, "any size is taken, got \(String(describing: any.takenHeight))")
+    any.stop()
+}
+
+// A start in the middle, with nothing before it: a partly watched video, or one from a link with a time.
+do {
+    let from = 20_000
+    let part = try HighResStream(height: nil) { _ in }
+    for file in [video, audio] {
+        let parser = WebMParser()
+        var size = 0
+        var times: [Int] = []
+        parser.onHead = { size = $0.fileSize }
+        parser.onCluster = { times.append($0[0].time) }
+        parser.append(file, starts: true)
+        part.addIndex(fileSize: size, times: times)
+        let cuts = clusters(file)
+        let first = (times.firstIndex { $0 > from } ?? 1) - 1
+        let isVideo = file == video
+        for range in [0..<cuts[0], cuts[first]..<file.count] {
+            part.add(track: isVideo ? 1 : 0, mime: isVideo ? "video/webm; codecs=\"vp09.00.51.08.01.01.01.01.00\"" : "audio/webm; codecs=\"opus\"",
+                     data: file.subdata(in: range), starts: true)
+        }
+    }
+    expect(part.state(from: from, ahead: 10_000).missing == nil, "filled from there on")
+    part.begin = 20
+    let player = AVPlayer(url: try await part.serve())
+    player.volume = 0
+    let since = Date()
+    while player.currentItem?.status != .readyToPlay, Date().timeIntervalSince(since) < 5 { try await Task.sleep(for: .milliseconds(20)) }
+    print("  ready from the middle after \(Date().timeIntervalSince(since))s")
+    expect(player.currentItem?.status == .readyToPlay, "ready without the beginning")
+    await player.seek(to: CMTime(seconds: 20, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    player.play()
+    try await Task.sleep(for: .seconds(2))
+    expect(player.currentTime().seconds > 20.8, "plays from there, at \(player.currentTime().seconds)")
+    player.replaceCurrentItem(with: nil)
+    part.stop()
+}
+
 // 2. The stream: a start mid-cluster, a seek that cuts one off, then the rest.
-VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9)
 let stream = try HighResStream(height: 2160) { print("  \($0)") }
 for file in [video, audio] {
     let parser = WebMParser()

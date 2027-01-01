@@ -43,6 +43,7 @@ final class BrowserModel: ObservableObject {
         browser.onQueuePrevious = { [weak self] position in
             self?.queueCoordinator.previous(position: position) ?? false
         }
+        browser.onQueueBlocked = { [weak self] in self?.queueCoordinator.blocked($0) == true }
         browser.onQueueWillAdvance = { [weak self] videoId in
             self?.queueCoordinator.willAdvance(after: videoId) ?? false
         }

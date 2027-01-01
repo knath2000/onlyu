@@ -1207,7 +1207,7 @@ and counts a video paused under native (`active`) with data as started, like a h
 
 ## 13. `media-tap.js` — injected at document start, top frame, watch role, iOS 26.2 or later
 
-v0.3.0, for 1440p and 2160p in the native player (ARCHITECTURE.md). It only watches until native asks for copies.
+v0.5.0, for 1440p and 2160p in the native player (ARCHITECTURE.md); since v0.4.0 it can also ask for 1080p and below (TESTING.md §65). It only watches until native asks for copies.
 
 - Wraps `addSourceBuffer`, `appendBuffer` and `changeType` on `MediaSource`, `ManagedMediaSource` and their
   buffers. The page's call runs first with its own arguments; an error in the tap never reaches the page.
@@ -1216,9 +1216,11 @@ v0.3.0, for 1440p and 2160p in the native player (ARCHITECTURE.md). It only watc
 - Counts what is appended (codec, bytes, kind of data). Between `start()` and
   `stop()` it also posts copies, base64 in 512 KB pieces, to the `onlyuTap` handler. At most 64 MB wait; more is
   dropped and counted.
-- After a loss, the rest of that cluster is skipped.
+- After a loss, the rest of that cluster or MP4 fragment is skipped.
 - The page never appends the WebM seek index, so it is read from the page's own downloads as they pass
   `ReadableStreamDefaultReader.read()`: `{index: <file size>, times: [ms]}`. The file size tells the formats apart.
+  v0.5.0 (build 94) also reads an MP4's `sidx`, which follows `ftyp` and `moov`; its `index` is a hash of those two, above any file size.
+- `best(id, max)` gives the best height up to `max` the page has for that video, or null until it shows it.
 - `offers(id)` says which of 2160 and 1440 the page has for that video, or null while it shows another.
 - `load(id, t, height)` mutes the page's video and loads it again at `t` in that height, so everything is appended anew. `feed(t, stuck)`
   moves the paused video to just before `t` when it isn't loading that part. `endFeed()` undoes both.

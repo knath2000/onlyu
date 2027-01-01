@@ -154,6 +154,8 @@ final class BrowserController: NSObject {
     private(set) var videoSpike: NativeVideoSpikeHost!
     /// Set by `BrowserModel`: whether a video ending now moves the queue on.
     var onQueueWillAdvance: ((String) -> Bool)?
+    /// A video can't play with the phone locked. True if the queue moved on.
+    var onQueueBlocked: ((String) -> Bool)?
 
     init(diagnostics: DiagnosticsStore) {
         self.diagnostics = diagnostics
@@ -215,6 +217,7 @@ final class BrowserController: NSObject {
             self?.resumeWeb(videoId: videoId, time: time, rate: rate, playing: playing)
         }
         nativePlayer.onNext = { [weak self] in self?.remoteNext() }
+        nativePlayer.onBlockedAway = { [weak self] in self?.onQueueBlocked?($0) == true }
         nativePlayer.onPrevious = { [weak self] position in self?.remotePrevious(position: position) }
         nativePlayer.queuedNext = { [weak self] in self?.onQueuePeek?() }
         nativePlayer.onRestoreFromPiP = { [weak self] in self?.expandWatch(source: "pip-restore") }
@@ -1352,6 +1355,9 @@ extension BrowserController: WKScriptMessageHandler {
                 if nativePlayer.holdsPage(id) { nativePlayer.holdPage() }
                 pageShows(id)
             }
+            #if ONLYU_NATIVE_VIDEO_SPIKE
+            if nativePlayer.isOffForTest { break }
+            #endif
             if event.event == "ended" { backgroundKeeper?.holdForNextVideo() }
             if event.event == "playing" { backgroundKeeper?.nextVideoStarted() }
             onPlayerEvent?(event)
@@ -1401,6 +1407,31 @@ extension BrowserController: QueuePlaybackHost {
         return probe
     }
 }
+
+#if ONLYU_NATIVE_VIDEO_SPIKE
+// MARK: - Test W
+
+extension BrowserController {
+    /// A new page, without the native player or the queue.
+    func openForPageDataTest(_ videoId: String, stream: HighResStream) {
+        closePageDataTest()
+        nativePlayer.isOffForTest = true
+        highResPlayback.testStream = stream
+        openWatch(videoId: videoId, source: Self.queueSource)
+    }
+
+    func endPageDataTest() {
+        closePageDataTest()
+        nativePlayer.isOffForTest = false
+        highResPlayback.testStream = nil
+    }
+
+    private func closePageDataTest() {
+        dismissWatch(source: "page-data-test")
+        releaseRetainedWatchView(reason: "page-data-test")
+    }
+}
+#endif
 
 // MARK: - Optional native player
 

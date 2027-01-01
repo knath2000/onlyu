@@ -8,7 +8,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3.0';
+  var VERSION = '0.5.0';
   var SCRIPT = 'media-tap';
   var CHUNK = 512 * 1024;
   // Copies waiting to be sent. Past this they are dropped and counted, so memory stays bounded.
@@ -70,8 +70,8 @@
     track.last = Date.now();
     if (kind === 'webm-cues') { track.cues = true; }
     if (!copying || encrypted) { return; }
-    // After a loss the rest of that cluster is useless.
-    if (kind === 'webm-head' || kind === 'webm-cluster') { track.lost = false; }
+    // After a loss the rest of that cluster or fragment is useless.
+    if (/^(webm-head|webm-cluster|mp4-ftyp|mp4-moof)$/.test(kind)) { track.lost = false; }
     if (track.lost || queued + b.length > MAX_QUEUED) { track.lost = true; sent.dropped += b.length; return; }
     var started = performance.now();
     // The page may reuse its buffer, so this has to be copied now.
@@ -179,7 +179,7 @@
   // the page's own downloads pass by. No request is made and nothing is changed.
   // ---------------------------------------------------------------------------
 
-  var indexes = {};         // segment times in ms, by the WebM file's size
+  var indexes = {};         // segment times in ms, by the WebM file's size or the MP4 header's key
   var MAX_INDEX = 256 * 1024;
 
   // A WebM number at `at`: [value, length], or null.
@@ -249,6 +249,62 @@
     return null;
   }
 
+  function uint(b, at) { return ((b[at] << 24) | (b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3]) >>> 0; }
+
+  // FNV-1a of an MP4's header, in a range no file size reaches. MP4Parser.key does the same.
+  function keyOf(b, from, to) {
+    var hash = 0x811C9DC5;
+    for (var i = from; i < to; i++) { hash = Math.imul(hash ^ b[i], 0x01000193) >>> 0; }
+    return Math.pow(2, 40) + hash;
+  }
+
+  // The times in a whole `sidx` box, or null if it isn't one.
+  function timesInBox(b, from, to) {
+    var wide = b[from + 8] === 1;
+    var at = from + (wide ? 40 : 32);
+    if (at > to) { return null; }
+    var scale = uint(b, from + 16);
+    var time = wide ? uint(b, from + 20) * 4294967296 + uint(b, from + 24) : uint(b, from + 20);
+    var count = (b[at - 2] << 8) | b[at - 1];
+    if (!scale || !count || at + count * 12 > to) { return null; }
+    var times = [];
+    for (var i = 0; i < count; i++, at += 12) {
+      // One that points to another index.
+      if (b[at] & 0x80) { return null; }
+      times.push(Math.round(time * 1000 / scale));
+      time += uint(b, at + 4);
+    }
+    return times;
+  }
+
+  // The same for MP4: `ftyp` and `moov`, then the index.
+  function findBoxIndex(b) {
+    for (var f = b.indexOf(0x66); f !== -1; f = b.indexOf(0x66, f + 1)) {
+      var at = f - 4;
+      if (at < 0 || !isAt(b, f, 0x66, 0x74, 0x79, 0x70)) { continue; }
+      var moov = at + uint(b, at);
+      if (moov - at < 8 || moov - at > 256) { continue; }
+      if (moov + 8 > b.length) { return b.slice(at); }
+      if (!isAt(b, moov + 4, 0x6D, 0x6F, 0x6F, 0x76)) { continue; }
+      var index = moov + uint(b, moov);
+      if (index - at > MAX_INDEX) { continue; }
+      if (index + 8 > b.length) { return b.slice(at); }
+      if (!isAt(b, index + 4, 0x73, 0x69, 0x64, 0x78)) { continue; }
+      var end = index + uint(b, index);
+      if (end - at > MAX_INDEX) { continue; }
+      var key = keyOf(b, at, index);
+      if (indexes[key]) { continue; }
+      if (end > b.length) { return b.slice(at); }
+      var times = timesInBox(b, index, end);
+      if (times) {
+        indexes[key] = times;
+        log('info', 'index mp4 segments=' + times.length);
+        if (copying) { sendIndex(key); }
+      } else { log('warn', 'mp4 index not understood, ' + (end - index) + ' bytes'); }
+    }
+    return null;
+  }
+
   var cut = new WeakMap();  // reader: the start of an index that its next piece completes
 
   try {
@@ -270,6 +326,9 @@
           cut.delete(reader);
         }
         var rest = findIndex(b);
+        var boxes = findBoxIndex(b);
+        // The one that starts first holds the other.
+        if (boxes && (!rest || boxes.length > rest.length)) { rest = boxes; }
         if (rest && rest.length < MAX_INDEX) { cut.set(reader, rest); }
       }).catch(function () { /* the page gets its own answer */ });
       return result;
@@ -297,7 +356,7 @@
 
   function stop() { copying = false; queue = []; queued = 0; }
 
-  var LEVELS = { 2160: 'hd2160', 1440: 'hd1440' };
+  var LEVELS = { 2160: 'hd2160', 1440: 'hd1440', 1080: 'hd1080', 720: 'hd720', 480: 'large', 360: 'medium', 240: 'small', 144: 'tiny' };
 
   function levels() {
     try { return player().getAvailableQualityLevels() || []; } catch (e) { return []; }
@@ -309,6 +368,18 @@
       if (encrypted || player().getVideoData().video_id !== videoId) { return null; }
       var has = levels();
       return [2160, 1440].filter(function (height) { return has.indexOf(LEVELS[height]) !== -1; }).join(',');
+    } catch (e) { return null; }
+  }
+
+  // The best height up to `max` the page has for this video. Null until it shows it and knows.
+  function best(videoId, max) {
+    try {
+      if (encrypted || player().getVideoData().video_id !== videoId) { return null; }
+      var has = levels();
+      var heights = Object.keys(LEVELS).map(Number).filter(function (height) {
+        return height <= max && has.indexOf(LEVELS[height]) !== -1;
+      });
+      return heights.length ? Math.max.apply(null, heights) : null;
     } catch (e) { return null; }
   }
 
@@ -403,7 +474,7 @@
   }
 
   window.__onlyuMediaTap = {
-    version: VERSION, start: start, stop: stop, askQuality: askQuality, stats: stats, offers: offers,
+    version: VERSION, start: start, stop: stop, askQuality: askQuality, stats: stats, offers: offers, best: best,
     load: load, feed: feed, endFeed: endFeed
   };
   post({ type: 'scriptInstalled', script: SCRIPT, version: VERSION });

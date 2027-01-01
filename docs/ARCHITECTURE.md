@@ -574,14 +574,14 @@ first, and the web player takes over by itself, with a message, when native does
   start, a failed next video and a stream that stops midway. For a failed start the hand-over waits
   for the page to say where it is, 1 s at most. A bot check, 403 or 429 and a live stream have their
   own messages. Off screen nothing is started, since iOS may refuse web video there: playback stops,
-  and on return the web player is at the same spot, paused. So a queue playing on a locked phone
-  stops at a video native can't play. While `failure` is set the queue probe answers `ready` (or
+  and on return the page's data (build 93, below), or else the web player, is at the same spot, paused. A queue
+  playing on a locked phone moves on from a video YouTube refuses, twice in a row at most. While `failure` is set the queue probe answers `ready` (or
   `failed` if YouTube says the video is unavailable, which skips it). With the setting off the web
   player carries on at once. The button on the watch page tries native again, with one request.
 - **Page process crash:** native starts the video again at its position when the page reloads.
 - **Next video** (queue, next/previous, autoplay, or a suggestion tapped under the player): the same
   `AVPlayer` gets the new stream without waiting for the page, which then follows, muted and paused.
-  If the stream doesn't come, the web player takes over.
+  If the stream doesn't come, the page's data stands in, then the web player.
 - **Miniplayer:** the player moves from the page's scroll view onto the watch web view itself
   (play/pause, close, tap to expand; the existing drag moves it). The page's card mode isn't used.
 - **Request:** one cookie-free `IOS_PRODUCER` call, then its `hlsManifestUrl`. No retries of
@@ -655,11 +655,29 @@ first, and the web player takes over by itself, with a message, when native does
 - `SoftStretch` remembers what was loaded under a limit. Back on screen and playing, `Move.refresh` loads the same stream again through
   `SeamlessSwitch` shortly before that part. It never breaks the sound: if it fails twice, the soft part plays.
 
+### The page's data in place of YouTube's stream (build 93, iOS 26.2 or later)
+
+Rules: `NativeStandIn` and `NativeStartLimit`. Source: `NativeHighResPlayback.startStandIn`. No second request is made to YouTube.
+
+- **When:** at once if YouTube refuses the request or can't be reached; after 2.5 s if its stream is late. The first one ready plays.
+  Only with the app on screen, where the page is awake. It gets 8 s, then the web player takes over as before.
+- **What:** the best the page has up to 1080p, or 720p on a dear or weak network. The playlist names where playback starts
+  (`HighResStream.begin`): without it AVPlayer isn't ready until it has the first segment, which a video resumed in the
+  middle never gets. 1440p/2160p starts use it too.
+- **Either format (build 94):** VP9 and Opus come as WebM and are repackaged. A video without a VP9 version comes as H.264 in MP4; `MP4Parser` passes its
+  header and fragments on unchanged. The MP4 header names no file size, so a hash of it (`MP4Parser.key`) ties it to its index.
+- **Back to YouTube's stream,** if it was only late: with `SeamlessSwitch` after 8 s, again after 30 s, then once a minute. Off screen, or when
+  the page can't keep up, it goes back at once.
+- **Refused:** there is no stream to go back to, so up to 5 minutes are kept ahead for when the phone is locked. No AirPlay.
+- **Refused with the phone locked:** the queue moves on and keeps the video (`QueueCoordinator.blocked`), and says so on return. The third in a
+  row stops it. That one, or a video with nothing after it, starts from the page's data on return, paused. The same
+  happens when a refused video runs out of data while locked.
+
 ### 1440p and 2160p from the page's data (build 83)
 
 YouTube's stream for native stops at 1080p. On iOS 26.2 or later the quality menu also has what the page itself can load:
 
-`media-tap.js` (copies the WebM the paused page appends) → `WebMRemuxer` → `HighResStream` (fMP4 HLS, segments in a
+`media-tap.js` (copies what the paused page appends) → `WebMRemuxer` or `MP4Parser` → `HighResStream` (fMP4 HLS, segments in a
 temporary folder, at most 1.5 GB) → `LoopbackServer` (127.0.0.1, random path) → `AVPlayer`.
 
 - `NativeHighResPlayback` decides when it plays and keeps the page ahead of native. It sends YouTube no request of its

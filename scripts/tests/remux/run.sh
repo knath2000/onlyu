@@ -18,5 +18,5 @@ fi
 bin="$(mktemp -d)"
 trap 'rm -rf "$bin"' EXIT
 swiftc -suppress-warnings -o "$bin/remux" Onlyu/App/WebMRemuxer.swift \
-  Onlyu/App/HighResStream.swift Onlyu/App/LoopbackServer.swift scripts/tests/remux/main.swift
+  Onlyu/App/MP4Parser.swift Onlyu/App/HighResStream.swift Onlyu/App/LoopbackServer.swift scripts/tests/remux/main.swift
 "$bin/remux" "$out"

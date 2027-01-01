@@ -151,23 +151,11 @@ final class NativeHighResTest {
 
     /// Over everything, once the diagnostics sheet has gone.
     private func showScreen(_ player: AVPlayer) async -> ClipViewController? {
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        guard let root = scene?.keyWindow?.rootViewController else { return nil }
-        if root.presentedViewController != nil {
-            await withCheckedContinuation { done in root.dismiss(animated: true) { done.resume() } }
-        }
-        let screen = ClipViewController()
-        screen.surface.attach(player)
-        self.screen = screen
-        await withCheckedContinuation { done in root.present(screen, animated: false) { done.resume() } }
+        screen = await ClipViewController.show(player)
         return screen
     }
 
-    private func hide(_ screen: ClipViewController) async {
-        screen.surface.tearDown()
-        guard screen.presentingViewController != nil else { return }
-        await withCheckedContinuation { done in screen.dismiss(animated: false) { done.resume() } }
-    }
+    private func hide(_ screen: ClipViewController) async { await screen.hide() }
 
     // MARK: Text
 
@@ -182,8 +170,8 @@ final class NativeHighResTest {
     }
 }
 
-/// Test V's screen: the picture, its numbers, Picture in Picture and Close.
-private final class ClipViewController: UIViewController {
+/// The tests' screen: the picture, its numbers, Picture in Picture and Close.
+final class ClipViewController: UIViewController {
     let surface = NativePlayerSurface()
     let label = UILabel()
     private(set) var isClosed = false
@@ -194,6 +182,26 @@ private final class ClipViewController: UIViewController {
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// `over`: the web pages stay in the window behind it, so they don't rest.
+    static func show(_ player: AVPlayer, over: Bool = false) async -> ClipViewController? {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        guard let root = scene?.keyWindow?.rootViewController else { return nil }
+        if root.presentedViewController != nil {
+            await withCheckedContinuation { done in root.dismiss(animated: true) { done.resume() } }
+        }
+        let screen = ClipViewController()
+        if over { screen.modalPresentationStyle = .overFullScreen }
+        screen.surface.attach(player)
+        await withCheckedContinuation { done in root.present(screen, animated: false) { done.resume() } }
+        return screen
+    }
+
+    func hide() async {
+        surface.tearDown()
+        guard presentingViewController != nil else { return }
+        await withCheckedContinuation { done in dismiss(animated: false) { done.resume() } }
+    }
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .allButUpsideDown }
     override var prefersHomeIndicatorAutoHidden: Bool { true }

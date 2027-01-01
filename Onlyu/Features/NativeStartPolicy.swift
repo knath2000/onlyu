@@ -59,4 +59,35 @@ enum NativeStartLimit {
     /// answer the same one quickly seconds later. So a late stream is opened a second time, from
     /// the address already given, and whichever is ready first plays.
     static func wantsSecondTry(after seconds: TimeInterval, tries: Int) -> Bool { tries == 1 && seconds >= 2.5 }
+
+    /// For the page's data, from when it is asked for.
+    static let pageData: TimeInterval = 8
+}
+
+/// When what the page's own player loads stands in for YouTube's stream (docs/ARCHITECTURE.md).
+enum NativeStandIn {
+    /// `after`: seconds since YouTube answered. Off screen the page may sleep.
+    static func isWanted(after seconds: TimeInterval, streamIsLost: Bool, isAway: Bool, isSupported: Bool) -> Bool {
+        isSupported && !isAway && (streamIsLost || seconds >= 2.5)
+    }
+
+    /// It has one quality, so nothing adapts it to a weak connection.
+    static func height(isGenerous: Bool) -> Int { isGenerous ? 1080 : 720 }
+
+    /// When to move to YouTube's stream, which also plays on with the phone locked. Nothing is lost
+    /// while it can't.
+    struct Return {
+        private var next: Date
+        private var failures = 0
+
+        init(since: Date = Date()) { next = since.addingTimeInterval(8) }
+
+        /// `filled`: seconds on disk, to play under the move.
+        func isDue(at now: Date = Date(), filled: Double) -> Bool { now >= next && filled >= 15 }
+
+        mutating func failed(at now: Date = Date()) {
+            failures += 1
+            next = now.addingTimeInterval(failures == 1 ? 30 : 60)
+        }
+    }
 }

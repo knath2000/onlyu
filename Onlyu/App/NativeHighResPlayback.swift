@@ -30,8 +30,21 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
     private let diagnostics: DiagnosticsStore
     private let queue = DispatchQueue(label: "onlyu.highres", qos: .userInitiated)
     private var stream: HighResStream?
+    #if ONLYU_NATIVE_VIDEO_SPIKE
+    /// Takes the page's data instead while a test runs.
+    var testStream: HighResStream?
+    private var receiver: HighResStream? { testStream ?? stream }
+    #else
+    private var receiver: HighResStream? { stream }
+    #endif
     private var task: Task<Void, Never>?
     private var height = 0
+    /// The page's data plays in place of YouTube's stream, or is about to: from where, in seconds.
+    private var standInFrom: Double?
+    /// Another start, or an end, since.
+    private var standInRun = 0
+    /// When to move from it to YouTube's stream.
+    private var wayBack = NativeStandIn.Return()
     /// It didn't work for this video, so it isn't tried again until picked or back from the lock screen.
     private var failedVideo: String?
     private var lastNews = Date()
@@ -63,6 +76,11 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
         }
         player.highResAhead = { [weak self] in Double(self?.filled ?? 0) / 1_000 }
         player.highResOffers = { [weak self] in await self?.offers($0) ?? [] }
+        player.standIn = { [weak self] in await self?.startStandIn($0, at: $1) }
+        player.onStandInCancelled = { [weak self] in
+            if self?.standInFrom != nil { self?.ended("not needed", failed: false) }
+        }
+        player.onReturnFailed = { [weak self] in self?.wayBack.failed() }
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(left), name: UIApplication.didEnterBackgroundNotification, object: nil)
         center.addObserver(self, selector: #selector(returned), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -100,6 +118,8 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
             feed = HighResFeedPolicy()
             retryTask?.cancel()
         }
+        // That ends first.
+        guard standInFrom == nil else { return }
         guard Self.isSupported, player.isStreaming, let videoId = player.videoId, videoId.isYouTubeVideoID,
               let wanted, videoId != failedVideo else {
             // Another pick while it was still loading.
@@ -141,7 +161,7 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
 
     @objc private func left() {
         wasAway = true
-        // Not there yet: the page sleeps now.
+        // Not there yet: the page sleeps now. A start from its data fails, and is made again on return.
         if task != nil, !player.isHighRes { ended("app in background", failed: false) }
     }
 
@@ -162,6 +182,7 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
                 Task { @MainActor [weak self] in self?.log(text) }
             }
         } catch { return log("no room for the stream: \(error.localizedDescription)", level: "error") }
+        stream?.begin = player.playhead
         self.height = height
         filled = 0
         feed.started()
@@ -175,6 +196,8 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
         player.cancelHighResStart()
         task?.cancel()
         task = nil
+        standInFrom = nil
+        standInRun += 1
         stream?.stop()
         stream = nil
         webViewProvider()?.evaluateJavaScript("window.__onlyuMediaTap&&window.__onlyuMediaTap.endFeed()")
@@ -191,6 +214,133 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
     /// Back to the normal stream, without a break if it can be.
     private func leave(_ reason: String, failed: Bool) {
         if player.isHighRes { player.endHighRes(reason, failed: failed) } else { ended(reason, failed: failed) }
+    }
+
+    // MARK: In place of YouTube's stream
+
+    /// The video from the page's data at `time`, once there is enough to begin. Nil if the page can't,
+    /// or it is no longer wanted.
+    private func startStandIn(_ videoId: String, at time: Double) async -> URL? {
+        guard Self.isSupported, videoId.isYouTubeVideoID else { return nil }
+        ended("replaced", failed: false)
+        standInFrom = time
+        filled = 0
+        feed = HighResFeedPolicy()
+        feedVideo = videoId
+        standInRun += 1
+        let run = standInRun
+        func isCurrent() -> Bool { !Task.isCancelled && run == standInRun }
+        // So that `ended` knows there is something to end.
+        task = Task {}
+        let limit = NativeStandIn.height(isGenerous: diagnostics.network.state.isGenerous)
+        let since = Date()
+        var height: Int?
+        while height == nil {
+            height = (await page("best('\(videoId)',\(limit))") as? NSNumber)?.intValue
+            guard isCurrent() else { return nil }
+            guard Date().timeIntervalSince(since) < NativeStartLimit.pageData else {
+                ended("the page didn't get to the video", failed: false)
+                return nil
+            }
+            if height == nil { try? await Task.sleep(for: .milliseconds(50)) }
+        }
+        guard let height else { return nil }
+        do {
+            let stream = try HighResStream(height: height) { [weak self] text in
+                Task { @MainActor [weak self] in self?.log(text) }
+            }
+            stream.begin = time
+            self.stream = stream
+            self.height = height
+            let url = try await stream.serve()
+            guard isCurrent() else { stream.stop(); return nil }
+            let asked = await page("load('\(videoId)',\(time),\(height))") as? String
+            guard isCurrent() else { return nil }
+            guard let asked else {
+                ended("the page can't load this video for it", failed: false)
+                return nil
+            }
+            log("stands in from \(Int(time))s, asked for \(asked)")
+            var fedAt = Date()
+            while true {
+                let state = stream.state(from: Int(time * 1_000), ahead: 30_000)
+                if state.hasHeads, state.filled > 0 { break }
+                // A seek starts a part that got lost again.
+                if let missing = state.missing, Date().timeIntervalSince(fedAt) > 2 {
+                    fedAt = Date()
+                    _ = await page("feed(\(Double(missing) / 1_000),true)")
+                }
+                try? await Task.sleep(for: .milliseconds(30))
+                guard isCurrent() else { return nil }
+            }
+            lastNews = Date()
+            wayBack = NativeStandIn.Return()
+            task = Task { [weak self] in await self?.keepStandInFed(videoId, height, stream) }
+            return url
+        } catch {
+            if isCurrent() { ended("no stream: \(error.localizedDescription)", failed: false) }
+            return nil
+        }
+    }
+
+    /// Once a second, until YouTube's own stream takes over or the video is closed.
+    private func keepStandInFed(_ videoId: String, _ height: Int, _ stream: HighResStream) async {
+        var tick = 0
+        var reloads = 0
+        var last = (missing: -1, received: 0)
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let from = standInFrom else { return }
+            tick += 1
+            let isShown = player.isStandIn
+            // Without another stream to go to, more has to be there for when the phone is locked.
+            let ahead = player.hasNormalStream ? self.ahead : diagnostics.network.state.isGenerous ? 300_000 : 90_000
+            let state = stream.state(from: Int((isShown ? player.playhead : from) * 1_000), ahead: ahead)
+            filled = state.filled
+            let seconds = Double(state.filled) / 1_000
+            let rate = max(1, player.currentRate)
+            if tick <= 10 ? tick % 2 == 0 : tick % 10 == 0 {
+                log("stand-in \(state.size) \(player.playbackText) ahead=\(Int(seconds))s waiting=\(state.waiting) " +
+                    "disk=\(state.bytes / 1_048_576)MB reloads=\(reloads) away=\(Self.isAway ? 1 : 0) thermal=\(Self.thermal)")
+            }
+
+            if isShown, player.hasNormalStream {
+                if Self.isAway {
+                    if !state.reachesEnd, seconds < Self.reserve / 1_000 * rate { player.endHighRes("off screen, \(Int(seconds))s left") }
+                } else if let reason = feed.reasonToLeave(
+                    filled: seconds, reachesEnd: state.reachesEnd, rate: player.currentRate, isPlaying: player.isPlaying,
+                    isWaiting: player.isWaiting, sinceSeek: player.sinceSeek) {
+                    player.endHighRes(reason)
+                } else if player.isPlaying, !state.reachesEnd, wayBack.isDue(filled: seconds) {
+                    // With all of it there, it needs nothing else.
+                    player.returnToNormal()
+                }
+            } else if isShown, Self.isAway, player.isPlaying, !state.reachesEnd, seconds < 2 * rate {
+                return player.standInRanDry()
+            }
+
+            if last != (state.missing ?? -1, state.received) || state.missing == nil { lastNews = Date() }
+            last = (state.missing ?? -1, state.received)
+            guard let missing = state.missing else { reloads = 0; continue }
+            if Self.isAway {
+                // It may be awake, as long as there is sound. Nothing waits for its answer.
+                lastNews = Date()
+                feed.rest()
+                webViewProvider()?.evaluateJavaScript("window.__onlyuMediaTap&&window.__onlyuMediaTap.feed(\(Double(missing) / 1_000),false)",
+                                                         completionHandler: nil)
+                continue
+            }
+            let quiet = Date().timeIntervalSince(lastNews)
+            if quiet > (seconds < 20 ? 6 : 12) {
+                if reloads == 3 { return player.standInFailed("the page stopped sending") }
+                reloads += 1
+                lastNews = Date()
+                log("nothing for \(Int(quiet))s, loading again at \(missing / 1_000)s", level: "warn")
+                _ = await page("load('\(videoId)',\(Double(missing) / 1_000),\(height))")
+            } else {
+                _ = await page("feed(\(Double(missing) / 1_000),\(quiet > 4))")
+            }
+        }
     }
 
     // MARK: Keeping it fed
@@ -341,7 +491,7 @@ final class NativeHighResPlayback: NSObject, WKScriptMessageHandler {
     /// The copies: buffer, type, first of an append, data. Or a WebM file's size and where its segments
     /// start, in milliseconds.
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.webView === webViewProvider(), let stream, let body = message.body as? [String: Any] else { return }
+        guard message.webView === webViewProvider(), let stream = receiver, let body = message.body as? [String: Any] else { return }
         if let size = (body["index"] as? NSNumber)?.intValue {
             guard let times = body["times"] as? [NSNumber] else { return }
             queue.async { stream.addIndex(fileSize: size, times: times.map(\.intValue)) }

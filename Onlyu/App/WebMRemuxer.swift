@@ -1,6 +1,6 @@
 import Foundation
 
-/// What a WebM header says about its one track.
+/// What a WebM or MP4 header says about its one track.
 struct WebMHead: Equatable {
     var codec = ""
     var codecPrivate = Data()
@@ -10,8 +10,10 @@ struct WebMHead: Equatable {
     var sampleRate = 48_000
     /// Milliseconds, like every time here.
     var duration = 0
-    /// The WebM file's size, which tells the page's formats apart.
+    /// The WebM file's size, which tells the page's formats apart. For MP4 it is `MP4Parser.key`.
     var fileSize = 0
+    /// The header itself if it is MP4, which AVPlayer takes as it is.
+    var mp4: Data?
     /// Where each segment starts. The page's header comes without it (`HighResStream.addIndex`).
     var cues: [Int] = []
 
