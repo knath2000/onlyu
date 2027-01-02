@@ -51,8 +51,14 @@ struct NativePlayerSheetView: View {
     // MARK: Pages
 
     @ViewBuilder private var settings: some View {
-        row("Quality", .quality, qualityText, opens: .quality)
-        row("Playback speed", .speed, Self.speedText(model.speed), opens: .speed)
+        if !model.features.isPagePicture {
+            row("Quality", .quality, qualityText, opens: .quality)
+        } else if !model.highQualities.isEmpty {
+            row("Quality", .quality, qualityText, opens: .advanced)
+        }
+        if model.features.hasSpeed {
+            row("Playback speed", .speed, Self.speedText(model.speed), opens: .speed)
+        }
         row("Captions", .captions, model.caption.flatMap { name(model.captions, $0) } ?? "Off", opens: .captions)
             .disabled(model.captions.isEmpty)
             .opacity(model.captions.isEmpty ? 0.4 : 1)
@@ -65,11 +71,13 @@ struct NativePlayerSheetView: View {
 
     @ViewBuilder private var more: some View {
         heading("More")
-        row("Loop video", .loop, model.loops ? "On" : "Off") { controls?.setLoop(!model.loops) }
-        if VoiceBoost.isSupported {
+        if model.features.canLoop {
+            row("Loop video", .loop, model.loops ? "On" : "Off") { controls?.setLoop(!model.loops) }
+        }
+        if model.features.hasVoiceBoost, VoiceBoost.isSupported {
             row("Voice boost", .voice, model.voiceBoost ? "On" : "Off") { controls?.setVoiceBoost(!model.voiceBoost) }
         }
-        if model.audioTracks.count > 1 {
+        if model.features.hasAudioTracks, model.audioTracks.count > 1 {
             row("Audio track", .audio, name(model.audioTracks, model.audioTrack) ?? "", opens: .audio)
         }
         row("Always use native player", .native, model.alwaysNative ? "On" : "Off") {

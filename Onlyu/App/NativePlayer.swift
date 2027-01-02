@@ -82,6 +82,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     var queuedNext: (() -> String?)?
     /// Before native plays or holds the page: the other native and lock screen paths stand down.
     var onActivate: (() -> Void)?
+    /// Native is about to be shown, so what shows the page's picture can go.
+    var onWillShow: (() -> Void)?
     /// Native playback ended while the app was off screen; the web player takes over. Not
     /// called for a failure, which waits until the app is in front.
     var onBackgroundExit: (() -> Void)?
@@ -154,22 +156,13 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     private var player: AVPlayer?
     private var surface: NativePlayerSurface?
     private var model: NativePlayerModel?
-    private var overlay: UIHostingController<NativePlayerOverlay>?
-    private var container: UIView?
-    private weak var pageParent: UIViewController?
-    private var fullscreen: NativeFullscreenController? {
-        didSet {
-            guard (fullscreen == nil) != (oldValue == nil) else { return }
-            followRect()
-            onFullscreenChange?()
-        }
-    }
+    private let stage: PlayerStage
+    private let playerPage: PlayerPage
     /// Native covers the whole page, so nobody sees it.
-    var isFullscreen: Bool { isActive && fullscreen != nil }
+    var isFullscreen: Bool { isActive && stage.isFullscreen }
     var onFullscreenChange: (() -> Void)?
     /// What the video was shown as, since when, and what its item had loaded by then.
     private var usage: (place: String, since: Date, item: ObjectIdentifier?, bytes: Int64)?
-    private weak var sheet: UIViewController?
     private var countdownTask: Task<Void, Never>?
     private var reclaimedAt = Date.distantPast
     private var detailsTask: Task<Void, Never>?
@@ -187,7 +180,6 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     private var seekTarget: Double?
     private var resumeAfterScrub = false
     private var uiObserver: Any?
-    private var pageRect = CGRect.zero
     private var timeObserver: Any?
     private var statusObservation: NSKeyValueObservation?
     private var controlObservation: NSKeyValueObservation?
@@ -259,7 +251,13 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         self.diagnostics = diagnostics
         self.nowPlaying = nowPlaying
         streamRequest = NativeStreamRequest(diagnostics: diagnostics)
+        stage = PlayerStage(identifier: "onlyu-native-player", webView: webViewProvider)
+        playerPage = PlayerPage(webView: webViewProvider)
         super.init()
+        stage.onFullscreenChange = { [weak self] in
+            self?.followRect()
+            self?.onFullscreenChange?()
+        }
         diagnostics.onNetworkChange = { [weak self] in self?.setBufferGoal() }
         UIDevice.current.isBatteryMonitoringEnabled = true
         streamRequest.log = { [weak self] in self?.log($0, level: $1) }
@@ -286,8 +284,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     }
 
     private func page(_ call: String, completion: ((Any?) -> Void)? = nil) {
-        let js = "(function(){try{var p=window.__onlyuNativePlayer;return p&&!p.passive?p.\(call):null;}catch(e){return null;}})()"
-        webViewProvider()?.evaluateJavaScript(js) { result, _ in completion?(result) }
+        playerPage.call(call, completion: completion)
     }
 
     // MARK: Messages from the page
@@ -296,7 +293,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     func request(_ message: NativePlayerMessage) {
         guard !ownsPlayback, let id = message.videoId, id.isYouTubeVideoID else { return }
         updateRect(message)
-        guard pageRect.width > 1 else {
+        guard stage.rect.width > 1 else {
             log("no player position for \(id)", level: "warn")
             return
         }
@@ -321,12 +318,6 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         if Self.alwaysNative { streamRequest.warmUp() }
     }
 
-    /// Where the player is on a watch page at rest, until the page says so itself: across the
-    /// screen, below YouTube's header.
-    static func expectedRect(width: CGFloat) -> CGRect {
-        CGRect(x: 0, y: 48, width: width, height: (width * 9 / 16).rounded())
-    }
-
     /// Starts for `videoId` if the rules allow. The request is made at once and the video begins
     /// as soon as its stream is there; the page, which may still be loading, stays paused and
     /// follows.
@@ -345,7 +336,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     private func start(videoId: String, title: String? = nil, resume: Position?, trigger: NativeRequestLog.Trigger,
                        standsInOnly: Bool = false) {
         source = Source(videoId: videoId, title: title ?? "", channel: "")
-        if let host = webViewProvider()?.superview { pageRect = Self.expectedRect(width: host.bounds.width) }
+        if let host = webViewProvider()?.superview { stage.rect = PlayerStage.expectedRect(width: host.bounds.width) }
         holdForLoading()
         if UIApplication.shared.applicationState == .background { holdInBackground() }
         begin(videoId: videoId, automatic: true, resume: resume, trigger: trigger, standsInOnly: standsInOnly)
@@ -442,6 +433,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
 
     private struct Snapshot: Decodable {
         var live: Bool
+        /// The page says something instead of playing.
+        var unplayable: Bool?
         var started: Bool
         /// Where YouTube resumes the video, known before the video itself is there.
         var startAt: Double?
@@ -457,26 +450,13 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         remember(message)
         // The card's page layout is not where the player goes back to.
         guard !isCardShown() else { return }
-        guard let x = message.x, let y = message.y, let width = message.width, let height = message.height,
-              width > 1, height > 1, let webView = webViewProvider() else { return }
-        let viewport = message.viewportWidth ?? 0
-        let scale = viewport > 1 ? webView.bounds.width / CGFloat(viewport) : 1
-        pageRect = CGRect(x: CGFloat(x) * scale, y: CGFloat(y) * scale,
-                          width: CGFloat(width) * scale, height: CGFloat(height) * scale)
-        layoutContainer()
+        stage.place(message)
     }
 
     /// The page measures its player only while that is where native goes.
     private func followRect() {
         guard isActive else { return }
-        page("followRect(\(fullscreen == nil && model?.isCard != true))")
-    }
-
-    private func layoutContainer() {
-        // In full screen, or on the card, the player belongs to that view.
-        guard fullscreen == nil, model?.isCard != true, let container else { return }
-        container.frame = pageRect
-        container.superview?.bringSubviewToFront(container)
+        page("followRect(\(!stage.isFullscreen && model?.isCard != true))")
     }
 
     // MARK: Loading
@@ -485,6 +465,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
                       trigger: NativeRequestLog.Trigger) async {
         var manifest: URL?
         do {
+            if forces("page") { throw NativeStreamRefusal(reason: "Forced to the page's picture for testing.") }
             if resume == nil, !standsInOnly {
                 if forces("start") { throw NativeStreamRefusal(reason: "Forced for testing.") }
                 if forces("block") {
@@ -502,6 +483,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
                 let shot = await pageSnapshot(videoId: videoId, serial: serial, seconds: 3, until: { _ in true })
                 guard serial == self.serial else { return }
                 live = shot?.0.live == true
+                if shot?.0.unplayable == true { return failRequest(error, live: live) }
             }
             guard !live, automatic, canStandIn else { return failRequest(error, live: live) }
             refusal = error
@@ -629,7 +611,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     }
 
     private var canStandIn: Bool {
-        NativeStandIn.isWanted(after: 0, streamIsLost: true, isAway: UIApplication.shared.applicationState == .background,
+        !forces("page") && NativeStandIn.isWanted(after: 0, streamIsLost: true, isAway: UIApplication.shared.applicationState == .background,
                                isSupported: NativeHighResPlayback.isSupported && standIn != nil)
     }
 
@@ -637,6 +619,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     private func openStandIn(videoId: String, time known: Double?, serial: Int) async -> (item: AVPlayerItem, time: Double)? {
         startDeadline(NativeStartLimit.pageData)
         mark("page-data")
+        giveUpIfPageCannot(videoId: videoId, serial: serial)
         var time = known
         if time == nil {
             let wait = max(startPosition.pageWait, NativeStartLimit.pageData)
@@ -654,6 +637,19 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         let item = makeItem(stream)
         item.preferredForwardBufferDuration = 20
         return (item, time)
+    }
+
+    /// A live video has no data to wait for, nor has one the page can't play. It says so while the
+    /// wait is on.
+    private func giveUpIfPageCannot(videoId: String, serial: Int) {
+        Task { [weak self] in
+            let answer = await self?.pageSnapshot(videoId: videoId, serial: serial, seconds: NativeStartLimit.pageData,
+                                                  until: { $0.live || $0.unplayable == true || self?.hasStream == true })
+            guard let self, serial == self.serial, !self.hasStream, let shot = answer?.0,
+                  shot.live || shot.unplayable == true else { return }
+            self.onStandInCancelled?()
+            self.failRequest(self.refusal ?? NativeStreamRefusal(reason: "The page can't play it."), live: shot.live)
+        }
     }
 
     /// `late`: YouTube's stream, if there is one to go to later.
@@ -763,7 +759,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     }
 
     /// `ONLYU_NATIVE_FAIL=start|play|next` (Debug) makes that step fail, `block` answers each
-    /// request like a bot check, and `slow` never gets a stream ready. A restart after the page reloaded isn't failed.
+    /// request like a bot check, `slow` never gets a stream ready, and `page` leaves the picture to the page. A restart after the page reloaded isn't failed.
     private func forces(_ step: String) -> Bool {
         #if ONLYU_NATIVE_VIDEO_SPIKE
         if Self.forcedForTest == step { return true }
@@ -910,7 +906,10 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
 
     private func activate(player: AVPlayer, item: AVPlayerItem, time: Double, playing: Bool,
                           rate: Float, isResume: Bool, standsInFor late: URL?? = nil) {
-        guard let webView = webViewProvider(), let parent = Self.viewController(of: webView) else {
+        onWillShow?()
+        let model = NativePlayerModel()
+        let surface = NativePlayerSurface()
+        guard stage.open(model: model, controls: self, picture: surface) else {
             fail("The player couldn't be shown.", detail: "no view to show the player in")
             return
         }
@@ -930,39 +929,17 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
             log("audio session not exclusive: \(PlaybackAudioSession.lastErrorDescription ?? "-")", level: "warn")
         }
 
-        let model = NativePlayerModel()
         model.speed = rate
         model.title = source?.title ?? ""
         model.channel = source?.channel ?? ""
-        let surface = NativePlayerSurface()
         surface.onPiPPossible = { [weak model] in model?.pipPossible = $0 }
         surface.onPiPChange = { [weak self] active in self?.pipChanged(active) }
         surface.onPiPRestore = { [weak self] in self?.onRestoreFromPiP?() }
         surface.onPiPFailure = { [weak self] in self?.log("picture in picture failed: \($0)", level: "warn") }
-        let overlay = UIHostingController(rootView: NativePlayerOverlay(model: model, controls: self))
-        overlay.safeAreaRegions = []
-        overlay.view.backgroundColor = .clear
-
-        let container = UIView(frame: pageRect)
-        container.backgroundColor = .black
-        container.clipsToBounds = true
-        container.accessibilityIdentifier = "onlyu-native-player"
-        for view in [surface, overlay.view!] {
-            view.frame = container.bounds
-            view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            container.addSubview(view)
-        }
-        parent.addChild(overlay)
-        webView.scrollView.addSubview(container)
-        overlay.didMove(toParent: parent)
-
         self.player = player
         self.model = model
         model.onShowControls = { [weak self] in self?.catchUpModel() }
         self.surface = surface
-        self.overlay = overlay
-        self.container = container
-        pageParent = parent
         surface.attach(player)
         let away = UIApplication.shared.applicationState == .background
         // As in `appDidEnterBackground`: attached, iOS would pause it.
@@ -1040,7 +1017,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         noteUsage(ending: true)
         player.pause()
         removeItemObservers()
-        sheet?.dismiss(animated: false)
+        stage.closeSheet()
         source = Source(videoId: videoId, title: "", channel: "")
         hasEnded = false
         seekTarget = nil
@@ -1066,6 +1043,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
     private func loadNext(videoId: String, serial: Int) async {
         var manifest: URL?
         do {
+            if forces("page") { throw NativeStreamRefusal(reason: "Forced to the page's picture for testing.") }
             if forces("next") { throw NativeStreamRefusal(reason: "Forced for testing.") }
             if forces("block") {
                 await simulateStandIn(videoId)
@@ -1178,14 +1156,10 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
 
     /// Moves the player between the page and the whole card.
     func setCard(_ card: Bool) {
-        guard isActive, let container, let model, let webView = webViewProvider() else { return }
+        guard isActive, let model, webViewProvider() != nil else { return }
         if card {
             setFullscreen(false)
-            sheet?.dismiss(animated: false)
-            container.removeFromSuperview()
-            webView.addSubview(container)
-            container.frame = webView.bounds
-            container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            stage.setCard(true)
             model.isCard = true
             followRect()
             noteUsage()
@@ -1196,10 +1170,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
             followRect()
             noteUsage()
             updatePower()
-            container.removeFromSuperview()
-            container.autoresizingMask = []
-            webView.scrollView.addSubview(container)
-            layoutContainer()
+            stage.setCard(false)
             model.showControls()
             // Started on the card, or the page changed since: ask where the player goes.
             let serial = serial
@@ -1349,18 +1320,10 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
             for delay in [0.0, 1.5, 4.0] {
                 try? await Task.sleep(for: .seconds(delay))
                 guard let self, serial == self.serial, let videoId = self.videoId, videoId.isYouTubeVideoID else { return }
-                let answer = await withCheckedContinuation { continuation in
-                    self.page("details('\(videoId)')") { continuation.resume(returning: $0 as? String) }
-                }
+                let answer = await self.playerPage.details(of: videoId)
                 guard serial == self.serial, let model = self.model else { return }
-                guard let data = answer?.data(using: .utf8),
-                      let details = try? JSONDecoder().decode(VideoDetails.self, from: data),
-                      details.videoId == videoId else { continue }
-                if !details.chapters.isEmpty { model.chapters = details.chapters }
-                if let storyboard = details.storyboard { model.storyboard = storyboard }
-                if let upNext = details.upNext { model.upNext = upNext }
-                if let like = details.likeState { model.likeState = like }
-                if let counts = details.counts { model.counts = counts }
+                guard let details = answer else { continue }
+                model.show(details)
                 if let automatic = details.autoCaption, self.autoCaption == nil {
                     self.autoCaption = automatic
                     self.listCaptions()
@@ -1761,7 +1724,7 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         if player?.isExternalPlaybackActive == true { return "airplay" }
         if UIApplication.shared.applicationState == .background { return "away" }
         if model?.isCard == true { return "card" }
-        return fullscreen != nil ? "full" : "inline"
+        return stage.isFullscreen ? "full" : "inline"
     }
 
     private var loadedBytes: Int64 {
@@ -2345,16 +2308,8 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
         removeItemObservers()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers.removeAll()
-        sheet?.dismiss(animated: false)
         surface?.tearDown()
-        overlay?.willMove(toParent: nil)
-        overlay?.view.removeFromSuperview()
-        overlay?.removeFromParent()
-        container?.removeFromSuperview()
-        fullscreen?.dismiss(animated: false)
-        fullscreen = nil
-        container = nil
-        overlay = nil
+        stage.close()
         surface = nil
         model = nil
         self.player = nil
@@ -2459,15 +2414,6 @@ final class NativePlayer: NSObject, RemotePlaybackHandling {
 
     // MARK: Helpers
 
-    private static func viewController(of view: UIView) -> UIViewController? {
-        var responder: UIResponder? = view
-        while let current = responder {
-            if let controller = current as? UIViewController { return controller }
-            responder = current.next
-        }
-        return view.window?.rootViewController
-    }
-
     /// The status behind a stream failure, such as a 403 on the video itself. Never the
     /// event's address or comment.
     private nonisolated static func streamError(_ item: AVPlayerItem) -> String {
@@ -2567,33 +2513,22 @@ extension NativePlayer: NativePlayerControls {
     }
 
     func toggleFullscreen() {
-        setFullscreen(fullscreen == nil)
+        setFullscreen(!stage.isFullscreen)
     }
 
     func setFullscreen(_ enter: Bool) {
-        guard isActive, let container, let overlay, let model else { return }
+        guard isActive, let model else { return }
         if enter {
-            guard fullscreen == nil, var top = pageParent else { return }
-            while let presented = top.presentedViewController { top = presented }
-            let screen = NativeFullscreenController()
-            screen.onLayout = { [weak self] insets, landscape in
+            guard stage.enterFullscreen(onLayout: { [weak self] insets, landscape in
                 guard let self, let model = self.model else { return }
                 model.insets = insets
                 model.isLandscape = landscape
                 if !landscape { self.setZoomed(false) }
-            }
+            }) else { return }
             model.queuedNext = queuedNext?()
             refreshLike()
-            fullscreen = screen
-            move(overlay, container: container, to: screen, in: screen.view)
-            container.frame = screen.view.bounds
-            top.present(screen, animated: true)
         } else {
-            guard let screen = fullscreen, let parent = pageParent, let webView = webViewProvider() else { return }
-            fullscreen = nil
-            move(overlay, container: container, to: parent, in: webView.scrollView)
-            layoutContainer()
-            screen.dismiss(animated: true)
+            guard stage.leaveFullscreen() else { return }
         }
         model.isFullscreen = enter
         if !enter {
@@ -2603,16 +2538,6 @@ extension NativePlayer: NativePlayerControls {
         model.showControls()
         noteUsage()
         log(enter ? "full screen" : "inline")
-    }
-
-    private func move(_ overlay: UIViewController, container: UIView, to parent: UIViewController, in view: UIView) {
-        overlay.willMove(toParent: nil)
-        // Out of the old hierarchy first: UIKit refuses a child whose view is still under another.
-        container.removeFromSuperview()
-        overlay.removeFromParent()
-        parent.addChild(overlay)
-        view.addSubview(container)
-        overlay.didMove(toParent: parent)
     }
 
     func toggleCaptions() {
@@ -2657,19 +2582,8 @@ extension NativePlayer: NativePlayerControls {
     }
 
     func showSheet(_ kind: NativePlayerSheet) {
-        guard let model, sheet == nil, var top = pageParent else { return }
-        while let presented = top.presentedViewController { top = presented }
-        // The card slides in and out by itself, so UIKit's own animations are off.
-        let view = NativePlayerSheetView(sheet: kind, model: model, controls: self) { [weak self] in
-            self?.sheet?.dismiss(animated: false)
-            self?.sheet = nil
-        }
-        let controller = UIHostingController(rootView: view)
-        controller.modalPresentationStyle = .overFullScreen
-        controller.overrideUserInterfaceStyle = .dark
-        controller.view.backgroundColor = .clear
-        sheet = controller
-        top.present(controller, animated: false)
+        guard let model else { return }
+        stage.showSheet(kind, model: model, controls: self)
         model.showControls()
     }
 
@@ -2799,21 +2713,14 @@ extension NativePlayer: NativePlayerControls {
         model?.showControls()
         likeTask?.cancel()
         likeTask = Task { [weak self] in
-            let before = await self?.pageText("rate('\(videoId)','\(like ? "like" : "dislike")')")
-            guard let self, serial == self.serial else { return }
-            if let before {
-                for delay in [0.3, 0.7, 1.5] {
-                    try? await Task.sleep(for: .seconds(delay))
-                    let now = await self.pageText("currentLike('\(videoId)')")
-                    guard !Task.isCancelled, serial == self.serial else { return }
-                    if let now, now != before {
-                        self.model?.likeState = now
-                        self.log("rated: \(now)")
-                        return
-                    }
-                }
+            let state = await self?.playerPage.rate(videoId, like: like)
+            guard !Task.isCancelled, let self, serial == self.serial else { return }
+            if let state {
+                self.model?.likeState = state
+                self.log("rated: \(state)")
+                return
             }
-            self.log("rating not confirmed (button=\(before == nil ? 0 : 1))", level: "warn")
+            self.log("rating not confirmed", level: "warn")
             self.setFullscreen(false)
         }
     }
@@ -2827,9 +2734,7 @@ extension NativePlayer: NativePlayerControls {
     }
 
     private func pageText(_ call: String) async -> String? {
-        await withCheckedContinuation { continuation in
-            page(call) { continuation.resume(returning: $0 as? String) }
-        }
+        await playerPage.text(call)
     }
 
     private func pipChanged(_ active: Bool) {

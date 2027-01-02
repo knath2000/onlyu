@@ -1447,3 +1447,31 @@ offset 0 ms. Getting that stream ready took 10.4 s (2.7 s in the simulator) whil
 
 **Build 95:** the page-data playlist says it has no captions (`CLOSED-CAPTIONS=NONE`). Without it AVPlayer listed an empty "CC" track, which was picked over the automatic captions.
 The simulator met a real bot check on the same day (IPv4, no VPN): native started from the page's data, first frame 5.16 s, of which 3.08 s was the wait for YouTube's answer.
+
+## 67. Onlyu's controls over the page's picture (build 96, 2026-12-31)
+
+Install as in §65. Diagnostics, **Test X: YouTube's stream**: `Page picture` sends every video this way until it is set back or the app is
+closed (`ONLYU_NATIVE_FAIL=page` at launch does the same). Lines to look for: `controls over the page's picture`, `full screen`,
+`the page has something to ask`, `YouTube's autoplay cancelled`, `controls removed`.
+
+| # | Steps | Expected |
+|---|---|---|
+| 67.a | `Normal`, open a live stream | Onlyu's controls with a red LIVE badge, no scrubber; no YouTube controls at any time |
+| 67.b | `Normal`, open an age-restricted video | YouTube's question can be answered; only the chevron is over it. The controls come back once it plays |
+| 67.c | `Normal`, open a copy-protected video, if there is one | Plays under Onlyu's controls |
+| 67.d | `Page picture`, open an ordinary video | Play, pause, skip, scrubber, speed, quality and captions work |
+| 67.e | Each of these: lock, pause and play on the lock screen | Sound goes on, and the buttons work |
+| 67.f | Each: Picture in Picture by the button, then leave the app | The floating window opens from a real tap and plays on |
+| 67.g | Each: full screen, upright and turned | Fills the width or height, never pauses |
+| 67.h | Each: chevron, card buttons, tap the card | The card plays on, pauses, closes and opens again |
+| 67.i | `Page picture`, queue of 3, let one end in full screen | The next one starts, still in full screen |
+| 67.j | `Page picture`, no queue, let one end | 5 s countdown, then the suggestion. Cancel stops it, and YouTube doesn't open one either |
+| 67.k | `Refused`, queue of 5, lock, press next (66.e, still open) | Moves on twice, then stops |
+
+**Seen in the iOS 27.3 simulator:** 67.a (`4t4AQ15yj1M`: LIVE badge, full screen, menu), 67.d, 67.g, 67.h without the close button, 67.i,
+67.j without Cancel; going to Settings and back played on; a video that can't be played shows YouTube's reason under the chevron; from the
+page's picture to native in full screen. By real taps: play, pause, Picture in Picture on and off, chevron, pause on the card, opening the
+card, full screen. Speed, captions and seeking were called, not tapped.
+Not seen there: an age-restricted or a copy-protected video, the lock screen, and the page's process dying under the controls.
+
+**Live streams and native:** YouTube's answer for a live video does carry a stream address (`hls=1 live=1`), which is for a later plan.

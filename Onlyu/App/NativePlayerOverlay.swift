@@ -8,7 +8,28 @@ struct NativePlayerOverlay: View {
     weak var controls: NativePlayerControls?
 
     var body: some View {
-        if model.isCard { card } else { player }
+        if model.isCard {
+            card
+        } else if model.features.onlyChevron {
+            chevronOnly
+        } else {
+            player
+        }
+    }
+
+    /// The chevron's corner, for when everything else belongs to YouTube's own buttons.
+    static func chevronArea(_ insets: UIEdgeInsets) -> CGRect {
+        CGRect(x: insets.left, y: insets.top, width: 54, height: 46)
+    }
+
+    private var chevronOnly: some View {
+        button("chevron.down", "Minimise") { controls?.minimise() }
+            .background(.black.opacity(0.45), in: Circle())
+            .padding(.leading, 6)
+            .padding(.top, 2)
+            .padding(edges)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .foregroundStyle(.white)
     }
 
     /// The miniplayer: tap to expand, play or pause, close. Dragging it moves the card.
@@ -55,7 +76,7 @@ struct NativePlayerOverlay: View {
                 if model.isFullscreen, shown {
                     bottomRow.opacity(model.scrubTime == nil ? 1 : 0)
                 }
-                if !model.isFullscreen || model.controlsVisible {
+                if model.features.canSeek, !model.isFullscreen || model.controlsVisible {
                     NativeScrubber(model: model, controls: controls)
                         .frame(height: 22)
                         .padding(.horizontal, model.isFullscreen ? 8 : 0)
@@ -106,7 +127,7 @@ struct NativePlayerOverlay: View {
             Button { controls?.toggleAutoplay() } label: { AutoplaySwitch(isOn: model.autoplay) }
                 .buttonStyle(.plain)
                 .accessibilityLabel(model.autoplay ? "Autoplay is on" : "Autoplay is off")
-            RoutePicker().frame(width: 40, height: 40)
+            if model.features.hasAirPlay { RoutePicker().frame(width: 40, height: 40) }
             button(model.caption == nil ? "captions.bubble" : "captions.bubble.fill", "Captions") {
                 controls?.toggleCaptions()
             }
@@ -137,14 +158,18 @@ struct NativePlayerOverlay: View {
 
     private var bottomRow: some View {
         HStack(spacing: 8) {
-            Button {
-                model.showsRemaining.toggle()
-                model.scheduleHide()
-            } label: {
-                Text(timeText).monospacedDigit().pill()
+            if model.features.isLive {
+                liveBadge
+            } else {
+                Button {
+                    model.showsRemaining.toggle()
+                    model.scheduleHide()
+                } label: {
+                    Text(timeText).monospacedDigit().pill()
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
-            if let chapter = model.chapter {
+            if model.features.canSeek, let chapter = model.chapter {
                 Button { controls?.showSheet(.chapters) } label: {
                     HStack(spacing: 3) {
                         Text(chapter.title).lineLimit(1)
@@ -236,6 +261,16 @@ struct NativePlayerOverlay: View {
     }
 
     // MARK: Pieces
+
+    private var liveBadge: some View {
+        Text("LIVE")
+            .font(.system(size: 12, weight: .bold))
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(Color(red: 0.8, green: 0, blue: 0), in: RoundedRectangle(cornerRadius: 4))
+            .frame(height: 28)
+            .accessibilityLabel("Live")
+    }
 
     private var spinner: some View {
         ProgressView().progressViewStyle(.circular).controlSize(.large).tint(.white)
@@ -421,7 +456,7 @@ private struct PlayerGestures: UIViewRepresentable {
             let side = x < 0.35 ? -1 : x > 0.65 ? 1 : 0
             let gap = Date().timeIntervalSince(lastTapAt)
             // Further taps on the same side keep adding up.
-            let adding = side != 0 && side == lastSide && gap < (model.skipFeedback != 0 ? 0.7 : 0.35)
+            let adding = model.features.canSeek && side != 0 && side == lastSide && gap < (model.skipFeedback != 0 ? 0.7 : 0.35)
             lastTapAt = Date()
             lastSide = side
             guard !model.isLocked, adding else {
@@ -440,7 +475,7 @@ private struct PlayerGestures: UIViewRepresentable {
 
         @objc func held(_ gesture: UILongPressGestureRecognizer) {
             switch gesture.state {
-            case .began: if !model.isLocked, !model.isCard { controls?.holdFast(true) }
+            case .began: if !model.isLocked, !model.isCard, model.features.hasSpeed { controls?.holdFast(true) }
             case .ended, .cancelled, .failed: controls?.holdFast(false)
             default: break
             }
@@ -448,7 +483,7 @@ private struct PlayerGestures: UIViewRepresentable {
 
         /// Spreading fills a landscape screen with the picture; pinching fits it again.
         @objc func pinched(_ gesture: UIPinchGestureRecognizer) {
-            guard !model.isLocked, gesture.state == .changed else { return }
+            guard model.features.canFill, !model.isLocked, gesture.state == .changed else { return }
             if gesture.scale > 1.1 { controls?.setZoomed(true) }
             if gesture.scale < 0.9 { controls?.setZoomed(false) }
         }

@@ -44,16 +44,22 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
   const data = { title: 'A title', author: 'A channel', isLive: false };
   const rect = { left: 0, top: 60, width: 393, height: 221 };
   const classes = new Set();
+  const box = new Set(['player-container', 'sticky-player']);
+  const observers = [];
   let top = 0;
   const pressed = new Set();
   const responses = {};
   const nodes = {};
   const rows = [];
   const docListeners = {};
+  const player = {};
 
   const document = {
     head,
-    documentElement: { classList: { contains: (name) => classes.has(name) } },
+    documentElement: { classList: {
+      contains: (name) => classes.has(name),
+      toggle: (name, on) => { if (on) classes.add(name); else classes.delete(name); },
+    } },
     createElement: element,
     createElementNS: (ns, tag) => element(tag),
     getElementById(id) {
@@ -63,9 +69,14 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
           seekTo: (t, ahead) => calls.push(['player-seek', t, ahead]),
           getWatchNextResponse: () => responses.next,
           getPlayerResponse: () => responses.player,
+          ...player,
         };
       }
-      if (id === 'player-container-id') return { getBoundingClientRect: () => ({ ...rect }) };
+      if (id === 'player-container-id') {
+        return { getBoundingClientRect: () => ({ ...rect }), classList: {
+          contains: (name) => box.has(name), add: (name) => box.add(name), remove: (name) => box.delete(name),
+        } };
+      }
       return head.children.find((c) => c.id === id) || null;
     },
     querySelector(selector) {
@@ -105,6 +116,11 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
     open(method, url) { this.url = url; }
     addEventListener(type, fn) { this.loads.push(fn); }
   };
+  window.MutationObserver = class {
+    constructor(fn) { this.fn = fn; }
+    observe() { observers.push(this); }
+    disconnect() { observers.splice(observers.indexOf(this), 1); }
+  };
   window.window = window;
   window.top = window;
   const context = {
@@ -117,9 +133,11 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
   vm.runInNewContext(code, context, { filename: 'native-player.js' });
   return {
     api: window.__onlyuNativePlayer,
-    window, messages, calls, layer, video, data, rect, classes, pressed, responses, nodes, rows,
+    window, messages, calls, layer, player, head, video, data, rect, classes, pressed, responses, nodes, rows, box,
+    mutate: () => observers.slice().forEach((o) => o.fn()),
     placed: () => top,
     play: (target = video) => (docListeners.play || []).forEach((fn) => fn({ target })),
+    media: (type, target = video) => (docListeners[type] || []).forEach((fn) => fn({ type, target })),
     button: () => document.querySelector('[data-onlyu-native-button="1"]'),
     tick: () => timers.filter(Boolean).forEach((fn) => fn()),
     sent: (action) => messages.filter((m) => m.type === 'nativePlayer' && m.action === action),
@@ -226,6 +244,244 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
   assert.equal(page.button().getAttribute('aria-busy'), 'true');
   page.button().fire('click');
   assert.equal(page.sent('request').length, 0, 'no second request while loading');
+}
+
+// --- the page draws the picture under Onlyu's controls ------------------------------
+{
+  const page = makePage();
+  const shown = () => page.sent('page');
+  const last = () => shown()[shown().length - 1];
+  page.video.readyState = 4;
+  page.video.buffered = { length: 1, start: () => 0, end: () => 190 };
+  page.data.video_id = 'abcdefghijk';
+  assert.equal(page.api.restore('abcdefghijk', 100, true, 2, true), true);
+  assert.deepEqual(page.calls, [['player-seek', 100, true], ['seek', 100], ['play']], 'the web video plays');
+  assert.ok(page.classes.has('onlyu-page-picture'), 'YouTube\'s controls are hidden');
+  assert.ok(!page.classes.has('onlyu-page-needs'));
+  assert.equal(page.sent('rect').length, 1, 'native is told where the picture is');
+  page.play();
+  assert.equal(page.video.paused, false, 'the web video isn\'t held paused');
+  assert.equal(page.api.isActive(), false, 'AVPlayer isn\'t what plays');
+
+  const first = last();
+  assert.equal(first.videoId, 'abcdefghijk');
+  assert.deepEqual([first.time, first.duration, first.buffered, first.rate], [100, 600, 190, 2]);
+  assert.deepEqual([first.playing, first.waiting, first.ended, first.live, first.needs, first.picture, first.pip],
+    [true, false, false, false, false, true, false]);
+
+  page.video.paused = true;
+  page.media('pause');
+  assert.equal(last().playing, false, 'a pause is told at once');
+  const before = shown().length;
+  page.tick();
+  page.tick();
+  assert.equal(shown().length, before, 'nothing new while paused');
+  page.video.paused = false;
+  page.video.readyState = 2;
+  page.media('waiting');
+  assert.equal(last().waiting, true);
+  page.video.readyState = 4;
+  page.media('playing');
+  assert.equal(last().waiting, false);
+  const other = shown().length;
+  page.media('pause', {});
+  assert.equal(shown().length, other, 'another video on the page is ignored');
+
+  // Full screen: the player fills the view, wherever the page was scrolled to.
+  page.api.fillScreen(true);
+  assert.ok(page.classes.has('onlyu-page-fullscreen'));
+  // YouTube takes it off when its player fills the view, and the queue no longer knows the player.
+  page.box.delete('sticky-player');
+  page.mutate();
+  assert.ok(page.box.has('sticky-player'), 'it still counts as the watch page\'s player');
+  page.api.fillScreen(false);
+  assert.ok(!page.classes.has('onlyu-page-fullscreen'));
+  page.box.delete('sticky-player');
+  page.mutate();
+  assert.ok(!page.box.has('sticky-player'), 'outside full screen YouTube decides');
+  assert.equal(page.api.fullscreen(), true, 'the page\'s own full screen request goes to Onlyu');
+  assert.equal(page.sent('fullscreen').length, 1);
+
+  const reports = shown().length;
+  page.api.keepPage();
+  assert.equal(shown().length, reports, 'already so');
+  page.api.setState('idle');
+  page.api.keepPage();
+  assert.ok(page.classes.has('onlyu-page-picture'), 'a reloaded page is told again');
+
+  // While the next video loads YouTube's controls stay hidden.
+  page.api.setState('held');
+  assert.ok(page.classes.has('onlyu-page-picture'));
+  const held = shown().length;
+  page.media('playing');
+  assert.equal(shown().length, held, 'no reports once native has the video');
+  page.api.setState('idle');
+  assert.ok(!page.classes.has('onlyu-page-picture'), 'the page is as it was');
+  page.api.restore('abcdefghijk', -1, true, -1);
+  assert.ok(!page.classes.has('onlyu-page-picture'), 'the web player that the user chose keeps its controls');
+
+  const css = page.head.children.map((c) => c.textContent).join('\n');
+  for (const part of ['#player-control-container', '#player-control-overlay', '#player-endscreen-container',
+    '.onlyu-miniplayer-controls', '[data-onlyu-top-controls="1"]']) {
+    assert.ok(css.includes(part), `${part} is hidden`);
+  }
+  assert.ok(css.includes(':not(.ytp-caption-window-container)'), 'captions stay');
+}
+
+// --- what Onlyu's controls ask of the page -------------------------------------------
+{
+  const page = makePage();
+  page.data.video_id = 'abcdefghijk';
+  page.video.readyState = 4;
+  const does = (...args) => { page.calls.length = 0; return page.api.control('abcdefghijk', ...args); };
+  assert.equal(does('pause'), false, 'only while the page draws the picture');
+  page.api.restore('abcdefghijk', -1, true, -1, true);
+  assert.equal(does('pause'), true);
+  assert.deepEqual(page.calls, [['pause']]);
+  does('play');
+  assert.deepEqual(page.calls, [['play']]);
+  does('seek', 30);
+  assert.deepEqual(page.calls, [['player-seek', 30, true], ['seek', 30]]);
+  page.calls.length = 0;
+  assert.equal(page.api.control('another-id', 'pause'), false);
+  assert.equal(page.calls.length, 0, 'another video is left alone');
+
+  page.player.setPlaybackRate = (r) => page.calls.push(['rate', r]);
+  does('speed', 1.25);
+  assert.deepEqual([page.calls, page.video.playbackRate], [[['rate', 1.25]], 1.25]);
+  does('loop', true);
+  assert.equal(page.video.loop, true);
+
+  const fs = { pip: false };
+  page.window.__onlyuFs = {
+    enterPiP() { fs.pip = true; return true; }, exitPiP() { fs.pip = false; return true; }, isInPiP: () => fs.pip,
+  };
+  assert.equal(does('pip'), true);
+  assert.equal(fs.pip, true);
+  does('pip');
+  assert.equal(fs.pip, false, 'again leaves it');
+
+  assert.deepEqual(JSON.parse(page.api.menu('abcdefghijk')), { qualities: [], quality: 0, playing: 0, captions: [], caption: -1 },
+    'nothing to choose from');
+  const tracks = [{ languageCode: 'en', displayName: 'English' }, { languageCode: 'en', kind: 'asr', displayName: 'English (auto)' }];
+  let track = {};
+  page.player.getAvailableQualityLevels = () => ['hd1080', 'large', 'auto'];
+  page.player.getPlaybackQuality = () => 'large';
+  page.player.setPlaybackQualityRange = (a, b) => page.calls.push(['quality', a, b]);
+  page.player.loadModule = () => {};
+  page.player.getOption = (module, name) => (name === 'tracklist' ? tracks : track);
+  page.player.setOption = (module, name, value) => { track = value; };
+  assert.deepEqual(JSON.parse(page.api.menu('abcdefghijk')),
+    { qualities: [1080, 480], quality: 0, playing: 480, captions: ['English', 'English (auto)'], caption: -1 });
+  does('quality', 1080);
+  assert.deepEqual(page.calls, [['quality', 'hd1080', 'hd1080']]);
+  assert.equal(JSON.parse(page.api.menu('abcdefghijk')).quality, 1080);
+  does('quality', 0);
+  assert.deepEqual(page.calls, [['quality', 'auto', 'auto']]);
+  does('caption', 1);
+  assert.equal(track, tracks[1]);
+  assert.equal(JSON.parse(page.api.menu('abcdefghijk')).caption, 1);
+  does('caption', -1);
+  assert.deepEqual(Object.keys(track), []);
+  assert.equal(page.api.menu('another-id'), null);
+}
+
+// --- live, and what only YouTube's own buttons can answer ----------------------------
+{
+  const page = makePage();
+  const last = () => page.sent('page').slice(-1)[0];
+  page.data.video_id = 'abcdefghijk';
+  page.video.readyState = 4;
+  // Known before the video itself has begun.
+  page.responses.player = { videoDetails: { videoId: 'abcdefghijk', isLive: true }, playabilityStatus: { status: 'OK' } };
+  const shot = JSON.parse(page.api.snapshot('abcdefghijk'));
+  assert.equal(shot.live, true);
+  assert.equal(shot.unplayable, false);
+  page.video.duration = Infinity;
+  page.api.restore('abcdefghijk', -1, true, -1, true);
+  assert.equal(last().live, true);
+  assert.equal(last().duration, 0);
+  page.responses.player.playabilityStatus = { status: 'LIVE_STREAM_OFFLINE' };
+  assert.equal(JSON.parse(page.api.snapshot('abcdefghijk')).unplayable, true);
+
+  page.responses.player.playabilityStatus = { status: 'OK' };
+  page.tick();
+  assert.equal(last().needs, false);
+  let ad = -1;
+  page.player.getAdState = () => ad;
+  ad = 1;
+  page.tick();
+  assert.equal(last().needs, true, 'an ad');
+  assert.ok(page.classes.has('onlyu-page-needs'), 'its buttons can be tapped');
+  ad = -1;
+  page.tick();
+  assert.equal(last().needs, false);
+  assert.ok(!page.classes.has('onlyu-page-needs'));
+  for (const status of ['LOGIN_REQUIRED', 'CONTENT_CHECK_REQUIRED', 'AGE_CHECK_REQUIRED', 'UNPLAYABLE', 'ERROR']) {
+    page.responses.player.playabilityStatus = { status };
+    page.tick();
+    assert.equal(last().needs, true, status);
+  }
+  page.responses.player.playabilityStatus = { status: 'OK' };
+  page.data.errorCode = 'html5.unsupportedads';
+  page.tick();
+  assert.equal(last().needs, true, 'a player error');
+  page.data.errorCode = null;
+  page.tick();
+  assert.equal(last().needs, false);
+}
+
+// --- the page says "Video unavailable" itself, and its player still has the previous video ---
+{
+  const page = makePage();
+  const now = Date.now;
+  let at = now();
+  Date.now = () => at;
+  page.data.video_id = 'previousone';
+  page.data.title = 'Previous';
+  page.video.readyState = 4;
+  assert.equal(page.api.snapshot('abcdefghijk'), null);
+  page.nodes['.player-error-overlay'] = { getBoundingClientRect: () => ({ width: 393, height: 221 }) };
+  assert.equal(page.api.snapshot('abcdefghijk'), null, 'it may still be the previous page\'s');
+  at += 1000;
+  const shot = JSON.parse(page.api.snapshot('abcdefghijk'));
+  assert.deepEqual([shot.unplayable, shot.live, shot.started, shot.title], [true, false, false, '']);
+  page.calls.length = 0;
+  assert.equal(page.api.restore('abcdefghijk', -1, true, -1, true), true);
+  assert.equal(page.calls.length, 0, 'the previous video isn\'t played');
+  const told = page.sent('page').slice(-1)[0];
+  assert.deepEqual([told.needs, told.playing, told.picture, told.time], [true, false, false, 0]);
+  page.nodes['.player-error-overlay'] = null;
+  page.data.video_id = 'abcdefghijk';
+  page.tick();
+  assert.equal(page.sent('page').slice(-1)[0].needs, false, 'gone again');
+  Date.now = now;
+}
+
+// --- the end: YouTube's own autoplay is cancelled, Onlyu decides -----------------------
+{
+  const page = makePage();
+  page.data.video_id = 'abcdefghijk';
+  page.video.readyState = 4;
+  const cancel = { click: () => page.calls.push(['cancel']) };
+  page.api.restore('abcdefghijk', -1, true, -1, true);
+  page.nodes['player-endscreen [data-has-timer-countdown="true"] button'] = cancel;
+  page.nodes['player-endscreen a[href*="/watch?"]'] = { getAttribute: () => '/watch?v=suggestion1&pp=x' };
+  page.calls.length = 0;
+  page.tick();
+  assert.equal(page.calls.length, 0, 'not before the end');
+  page.video.ended = true;
+  page.video.paused = true;
+  page.media('ended');
+  assert.equal(page.sent('page').slice(-1)[0].ended, true);
+  page.tick();
+  assert.ok(page.calls.some((c) => c[0] === 'cancel'), 'its countdown is cancelled');
+  assert.equal(page.sent('page').slice(-1)[0].next, 'suggestion1', 'what it would have played is kept');
+  page.calls.length = 0;
+  page.api.setState('idle');
+  page.media('ended');
+  page.tick();
+  assert.equal(page.calls.length, 0, 'the chosen web player keeps its autoplay');
 }
 
 // --- details come only from data about the open video -----------------------------
@@ -380,7 +636,7 @@ function makePage({ role = 'watch', pathname = '/watch', search = '?v=abcdefghij
 // --- held: paused until the user answers, without position reports -------------------
 {
   const page = makePage();
-  assert.equal(page.api.version, '0.9.0');
+  assert.equal(page.api.version, '0.10.0');
   page.api.setState('held');
   assert.deepEqual(page.calls, [['pause']], 'paused at once');
   page.tick();

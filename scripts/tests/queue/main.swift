@@ -510,6 +510,24 @@ let A = "video000A", B = "video000B", C = "video000C", D = "video000D", E = "vid
         short.lifted(loadedTo: 102)
         check(short.step(at: 90) == .forget, "a lock too short to matter")
     }
+    do { // What the controls offer, by who draws the picture.
+        let ours = PlayerFeatures()
+        check(ours.canSeek && ours.hasSpeed && ours.hasAirPlay && ours.hasVoiceBoost && ours.hasAudioTracks && ours.canFill,
+              "AVPlayer has everything")
+        let page = PlayerFeatures(isPagePicture: true)
+        check(page.canSeek && page.hasSpeed && page.canLoop, "a video on the page can be moved around in")
+        check(!page.hasAirPlay && !page.hasVoiceBoost && !page.hasAudioTracks && !page.canFill, "what only AVPlayer can do")
+        let live = PlayerFeatures(isLive: true, isPagePicture: true)
+        check(!live.canSeek && !live.hasSpeed && !live.canLoop, "a live video only plays and pauses")
+        check(!page.onlyChevron && PlayerFeatures(isPagePicture: true, needsPage: true).onlyChevron,
+              "YouTube's own buttons are left free")
+    }
+    do { // The page's video ended: the queue first, then the autoplay setting.
+        check(VideoEnd.after(queueAdvances: true, autoplay: true) == .queue, "the queue goes first")
+        check(VideoEnd.after(queueAdvances: true, autoplay: false) == .queue, "also with autoplay off")
+        check(VideoEnd.after(queueAdvances: false, autoplay: true) == .upNext, "then autoplay")
+        check(VideoEnd.after(queueAdvances: false, autoplay: false) == .stay, "otherwise it stays")
+    }
     do { // Input validation and lossy load.
         let r = Rig(); r.add("bad id!"); r.add(A, "explode")
         check(!r.store.isActive && r.host.plays.isEmpty, "bad id and unknown action rejected")

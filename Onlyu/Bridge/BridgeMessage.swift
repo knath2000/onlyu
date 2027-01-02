@@ -308,6 +308,20 @@ struct NativePlayerMessage: Equatable {
     var width: Double?
     var height: Double?
     var viewportWidth: Double?
+    // While the page draws the picture (`action: "page"`).
+    var playing: Bool?
+    var waiting: Bool?
+    var ended: Bool?
+    var live: Bool?
+    /// Only YouTube's own buttons can answer what is on the picture.
+    var needs: Bool?
+    var picture: Bool?
+    var pip: Bool?
+    var duration: Double?
+    var buffered: Double?
+    var rate: Double?
+    /// What YouTube's own autoplay would have played, once the video ended.
+    var next: String?
 
     init(dictionary: [String: Any]) {
         func number(_ key: String) -> Double? { (dictionary[key] as? NSNumber)?.doubleValue }
@@ -323,6 +337,17 @@ struct NativePlayerMessage: Equatable {
         width = number("width")
         height = number("height")
         viewportWidth = number("viewportWidth")
+        playing = dictionary["playing"] as? Bool
+        waiting = dictionary["waiting"] as? Bool
+        ended = dictionary["ended"] as? Bool
+        live = dictionary["live"] as? Bool
+        needs = dictionary["needs"] as? Bool
+        picture = dictionary["picture"] as? Bool
+        pip = dictionary["pip"] as? Bool
+        next = dictionary["next"] as? String
+        duration = number("duration")
+        buffered = number("buffered")
+        rate = number("rate")
     }
 }
 

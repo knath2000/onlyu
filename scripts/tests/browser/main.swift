@@ -104,6 +104,14 @@ func refusal(_ answer: NativeStreamAnswer) -> NativeStreamRefusal? {
 let hls = #""streamingData":{"hlsManifestUrl":"https://example.com/a.m3u8"}"#
 let ok = answer(#"{"playabilityStatus":{"status":"OK"},\#(hls)}"#)
 check((try? ok.stream.get()) == url("https://example.com/a.m3u8") && ok.outcome == .ok, "playable")
+// --- what the page reports while it draws the picture -------------------------------------
+if case let .nativePlayer(m)? = BridgeMessage(body: ["type": "nativePlayer", "action": "page", "videoId": "abcdefghijk",
+    "playing": true, "waiting": false, "ended": false, "live": true, "needs": true, "picture": true, "pip": false,
+    "duration": 0, "buffered": 12.5, "rate": 1.5] as [String: Any]) {
+    check(m.playing == true && m.waiting == false && m.ended == false && m.live == true && m.needs == true, "page state")
+    check(m.picture == true && m.pip == false && m.duration == 0 && m.buffered == 12.5 && m.rate == 1.5, "page numbers")
+} else { check(false, "page report decodes") }
+
 let live = answer(#"{"playabilityStatus":{"status":"OK"},"videoDetails":{"isLive":true},\#(hls)}"#)
 check(refusal(live)?.isLive == true && refusal(live)?.isBlock == false, "live")
 let bot = answer(#"{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you’re not a bot"}}"#)

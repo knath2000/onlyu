@@ -149,6 +149,10 @@ final class BrowserController: NSObject {
     var onQueuePeek: (() -> String?)?
     var onQueuePrevious: ((Double) -> Bool)?
     private var nativePlayer: NativePlayer!
+    /// Onlyu's controls over the page's picture, for what native can't play.
+    private var pagePlayer: PagePlayer!
+    /// Native takes over from the page's picture in full screen, and carries on there.
+    private var nativeGoesFullscreen = false
     private var highResPlayback: NativeHighResPlayback!
     /// The playback tests in Diagnostics.
     private(set) var videoSpike: NativeVideoSpikeHost!
@@ -192,6 +196,13 @@ final class BrowserController: NSObject {
             diagnostics: diagnostics,
             nowPlaying: nowPlaying
         )
+        pagePlayer = PagePlayer(webViewProvider: { [weak self] in self?.watchWebView }, diagnostics: diagnostics)
+        connectPagePlayer()
+        nativePlayer.onWillShow = { [weak self] in
+            guard let self else { return }
+            self.nativeGoesFullscreen = self.pagePlayer.isFullscreen
+            self.pagePlayer.end("native starts")
+        }
         nativePlayer.onActivate = { [weak self] in
             self?.nativeAudioHandoff.stop()
             self?.backgroundKeeper.yieldToNative()
@@ -204,6 +215,7 @@ final class BrowserController: NSObject {
         nativePlayer.onStartResolved = { [weak self] in
             self?.maybeRevealWatch(force: false)
             self?.uncoverPlayer()
+            self?.keepFullscreen()
         }
         nativePlayer.onPicture = { [weak self] in self?.uncoverPlayer() }
         nativePlayer.isCardShown = { [weak self] in self?.watchPresentation == .miniplayer }
@@ -419,6 +431,11 @@ final class BrowserController: NSObject {
             return
         }
         nativePlayer.clearFailure()
+        if keepsView, NativePlayer.alwaysNative {
+            pagePlayer.loadsNext(videoId)
+        } else {
+            pagePlayer.end("open-\(source)")
+        }
         let swaps = nativePlayer.policy.swapsInPlace(nativeActive: nativePlayer.isActive, keepsView: keepsView,
                                                      enabled: NativePlayer.alwaysNative)
             && nativePlayer.videoId != videoId
@@ -533,7 +550,11 @@ final class BrowserController: NSObject {
     /// native isn't coming.
     private func uncoverPlayer() {
         guard let cover = watchCover, cover.superview != nil else { return }
-        if let videoId = currentWatchVideoId, nativePlayer.awaitsPicture(videoId) { return }
+        if let videoId = currentWatchVideoId {
+            if nativePlayer.awaitsPicture(videoId) || pagePlayer.awaitsPicture(videoId) { return }
+            // Its controls come over the page's picture in a moment.
+            if nativePlayer.failure?.videoId == videoId { return }
+        }
         // The page's own player, before the page is ready.
         if cover.coversPage, !nativePlayer.isActive { return }
         cover.uncoverPlayer()
@@ -911,6 +932,7 @@ final class BrowserController: NSObject {
         rootView.bringSubviewToFront(wv)
         // Still loading, it lands on the card once it's ready.
         nativePlayer.setCard(true)
+        pagePlayer.setCard(true)
         let target = card.frame
         UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
             self.card.place()
@@ -924,6 +946,7 @@ final class BrowserController: NSObject {
         watchPresentation = .fullscreen
         rootView.bringSubviewToFront(wv)
         nativePlayer.setCard(false)
+        pagePlayer.setCard(false)
         // Ensure the page leaves card mode if native initiated the expand.
         wv.evaluateJavaScript("(function(){try{if(window.__onlyuMini&&window.__onlyuMini.exit)window.__onlyuMini.exit({focus:true,action:'expand'});}catch(e){}})()", completionHandler: nil)
         UIView.animate(
@@ -1032,6 +1055,7 @@ final class BrowserController: NSObject {
         videoSpike.watchChanged("watch-closed")
         nativePlayer.clearFailure()
         nativePlayer.exit(reason: "watch-closed", resume: .none)
+        pagePlayer.end("watch-closed", releasesPage: true)
         pendingWatch = nil
         hideWatchCover()
         // Before `.hidden`, so the page is told while it is still the playback owner.
@@ -1092,7 +1116,8 @@ final class BrowserController: NSObject {
 
     private func layoutWebViews() {
         layoutBrowseWebView()
-        guard let wv = watchWebView else { return }
+        // In the page's full screen the web view is in another view controller.
+        guard let wv = watchWebView, pagePlayer?.isFullscreen != true else { return }
         switch watchPresentation {
         case .fullscreen:
             wv.frame = rootView.bounds
@@ -1352,7 +1377,7 @@ extension BrowserController: WKScriptMessageHandler {
             guard watchWebView == nil || (fromWatch && watchPresentation != .hidden) else { break }
             if fromWatch, event.event == "videoChanged" || event.event == "playing", let id = event.videoId {
                 // A reloaded page has forgotten that it is held.
-                if nativePlayer.holdsPage(id) { nativePlayer.holdPage() }
+                if nativePlayer.holdsPage(id) { nativePlayer.holdPage() } else { pagePlayer.keepPage(id) }
                 pageShows(id)
             }
             #if ONLYU_NATIVE_VIDEO_SPIKE
@@ -1444,10 +1469,14 @@ extension BrowserController {
             nativePlayer.request(message)
         case "fullscreen":
             // The page asked for full screen (the pull-down on the title, TESTING.md §44).
-            guard watchPresentation == .fullscreen, message.videoId == nativePlayer.videoId else { return }
-            nativePlayer.setFullscreen(true)
+            guard watchPresentation == .fullscreen else { return }
+            if message.videoId == nativePlayer.videoId { nativePlayer.setFullscreen(true) }
+            else if message.videoId == pagePlayer.videoId { pagePlayer.setFullscreen(true) }
         case "rect":
             if message.videoId == nativePlayer.videoId { nativePlayer.updateRect(message) }
+            else if message.videoId == pagePlayer.videoId { pagePlayer.updateRect(message) }
+        case "page":
+            pagePlayer.update(message)
         default:
             break
         }
@@ -1473,7 +1502,44 @@ extension BrowserController {
             }
             nativePlayer.exit(reason: "page-moved", resume: .none)
         }
+        let pageMoved = pagePlayer.isActive && pagePlayer.videoId != videoId
+        if pageMoved { pagePlayer.loadsNext(videoId) }
         nativePlayer.autoStart(videoId: videoId)
+        if pageMoved, !nativePlayer.ownsPlayback {
+            // Native was tried for this video before. The page plays on.
+            pagePlayer.start(videoId: videoId, playing: true)
+            pagePlayer.took(videoId)
+        }
+    }
+
+    private func connectPagePlayer() {
+        pagePlayer.onPicture = { [weak self] in self?.uncoverPlayer() }
+        pagePlayer.onMinimise = { [weak self] in
+            guard let self else { return }
+            self.cardRequestSerial += 1
+            // The page decides whether its video can be a card; one that can't is closed.
+            self.shrinkWatch(for: "card", serial: self.cardRequestSerial, attemptsLeft: 2)
+        }
+        pagePlayer.onNext = { [weak self] in self?.remoteNext() }
+        pagePlayer.onPrevious = { [weak self] position in self?.remotePrevious(position: position) }
+        pagePlayer.onCardExpand = { [weak self] in self?.expandWatch(source: "page-card") }
+        pagePlayer.onCardClose = { [weak self] in self?.dismissWatch(source: "miniplayer-close") }
+        pagePlayer.isCardShown = { [weak self] in self?.watchPresentation == .miniplayer }
+        pagePlayer.queuedNext = { [weak self] in self?.onQueuePeek?() }
+        pagePlayer.queueAdvances = { [weak self] in self?.onQueueWillAdvance?($0) == true }
+        pagePlayer.onReturnPage = { [weak self] in
+            guard let self, let wv = self.watchWebView else { return }
+            self.rootView.addSubview(wv)
+            wv.frame = self.rootView.bounds
+            self.updateTopStrip()
+        }
+    }
+
+    private func keepFullscreen() {
+        guard nativeGoesFullscreen else { return }
+        nativeGoesFullscreen = false
+        // Once the page's full screen view has gone.
+        DispatchQueue.main.async { [weak self] in self?.nativePlayer.setFullscreen(true) }
     }
 
     /// The web player takes over this video, after native failed. The page may still be loading
@@ -1484,6 +1550,8 @@ extension BrowserController {
         if attemptsLeft == 30 {
             diagnostics.appendLog(script: "watch", level: "info",
                                   message: "web player takes over \(videoId) playing=\(playing ? 1 : 0)")
+            // With the setting off the user has chosen the web player.
+            if NativePlayer.alwaysNative { pagePlayer.start(videoId: videoId, playing: playing) }
             // The page should show, ready or not.
             maybeRevealWatch(force: true)
             if watchPresentation == .miniplayer { restoreMiniplayerCard(token: "w\(watchRequestSerial)") }
@@ -1492,12 +1560,16 @@ extension BrowserController {
         let js = "(function(){try{if(window.__onlyuAudioGate)window.__onlyuAudioGate.open();" +
             "var p=window.__onlyuNativePlayer;" +
             "return !!p.snapshot(\(JSLiteral.string(videoId)))&&" +
-            "p.restore(\(JSLiteral.string(videoId)),\(time ?? -1),\(playing),\(rate ?? -1));}catch(e){return false}})()"
+            "p.restore(\(JSLiteral.string(videoId)),\(time ?? -1),\(playing),\(rate ?? -1),\(pagePlayer.videoId == videoId));}catch(e){return false}})()"
         wv.evaluateJavaScript(js) { [weak self] result, _ in
-            guard (result as? Bool) != true else { return }
+            guard (result as? Bool) != true else {
+                self?.pagePlayer.took(videoId)
+                return
+            }
             guard attemptsLeft > 1 else {
-                self?.diagnostics.appendLog(script: "watch", level: "warn", message: "web player didn't take \(videoId)")
                 // Let the page's own controls work.
+                if self?.pagePlayer.videoId == videoId { self?.pagePlayer.end("no answer from the page") }
+                self?.diagnostics.appendLog(script: "watch", level: "warn", message: "web player didn't take \(videoId)")
                 wv.evaluateJavaScript("window.__onlyuNativePlayer&&window.__onlyuNativePlayer.setState('idle')",
                                       completionHandler: nil)
                 return
@@ -1530,7 +1602,7 @@ extension BrowserController {
         diagnostics.appendLog(script: "queue", level: "info", message: "remote-control: next received")
         if onQueueNext?() == true { return }
         // The native player already knows the suggestion; the page may be asleep.
-        if let id = nativePlayer.upNextId, Self.isValidVideoId(id) {
+        if let id = nativePlayer.upNextId ?? pagePlayer.upNextId, Self.isValidVideoId(id) {
             openWatch(videoId: id, source: "remote-next", keepsView: true)
             return
         }

@@ -80,7 +80,7 @@ struct VideoQuality: Equatable {
     var size: CGSize
 }
 
-/// What the overlay does. `NativePlayer` answers.
+/// What the overlay does. `NativePlayer` answers, or `PagePlayer` while the page draws the picture.
 @MainActor
 protocol NativePlayerControls: AnyObject {
     func togglePlay()
@@ -150,6 +150,8 @@ final class NativePlayerModel {
     var pipPossible = false
     var insets = UIEdgeInsets.zero
     var isLandscape = false
+    /// What can be done with the video, by who draws its picture.
+    var features = PlayerFeatures()
     /// The miniplayer card: only play, pause and close.
     var isCard = false
     /// Lines of the automatic track while it is on, and the ones showing now.
@@ -239,6 +241,15 @@ final class NativePlayerModel {
         hasEnded = false
         isBuffering = true
         sheets = [:]
+    }
+
+    /// What the page knows of the video. Anything it doesn't say stays as it was.
+    func show(_ details: VideoDetails) {
+        if !details.chapters.isEmpty { chapters = details.chapters }
+        if let storyboard = details.storyboard { self.storyboard = storyboard }
+        if let upNext = details.upNext { self.upNext = upNext }
+        if let like = details.likeState { likeState = like }
+        if let counts = details.counts { self.counts = counts }
     }
 
     func showControls() {

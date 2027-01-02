@@ -1205,6 +1205,21 @@ inline, which reports at once. Leaving `active` resets it.
 v0.9.0 (build 91): `snapshot()` adds `startAt`, where YouTube's player data says it resumes (null: not said),
 and counts a video paused under native (`active`) with data as started, like a held one.
 
+v0.10.0 (build 96): state `page`, for Onlyu's controls over the page's picture (ARCHITECTURE.md).
+
+- Classes on `<html>`: `onlyu-page-picture` hides YouTube's control layer (`#player-control-container`), Onlyu's old top row and the
+  card's buttons; `onlyu-page-needs` shows them again; `onlyu-page-fullscreen` makes the player fill the view (`fillScreen(on)`).
+- Posts `action:"page"` on media events and about once a second while playing: `playing, waiting, ended, time, duration, buffered, rate,
+  live, needs, picture, pip, next`. `next` is the video YouTube's own countdown would have opened.
+- `needs`: an ad, a warning, a sign-in, an error, or the page's own "Video unavailable" (`.player-error-overlay`, believed after
+  700 ms, because after a navigation inside the page the player can still hold the previous video).
+- `control(id, name, value)`: `play`, `pause`, `seek`, `speed`, `loop`, `quality`, `caption`, `pip`. `menu(id)`: JSON with the qualities
+  and captions on offer. `keepPage()` tells a reloaded page again. `restore()` has a fifth argument, `underControls`.
+- At the end it presses Cancel on YouTube's end screen, or the page would open another video after about 10 s.
+- While the page fills the screen it keeps `sticky-player` on `#player-container-id`. YouTube takes it off then, and
+  `queue-bridge.js`, `miniplayer.js` and `watch-lifecycle.js` know the watch page's player by it.
+- `snapshot()` adds `unplayable`.
+
 ## 13. `media-tap.js` — injected at document start, top frame, watch role, iOS 26.2 or later
 
 v0.5.0, for 1440p and 2160p in the native player (ARCHITECTURE.md); since v0.4.0 it can also ask for 1080p and below (TESTING.md §65). It only watches until native asks for copies.

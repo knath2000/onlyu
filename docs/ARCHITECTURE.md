@@ -550,7 +550,8 @@ Only repeating timers rest; taps, media events, observers, ad-block dialogs and 
 `App/NativePlayer.swift` plays one video at a time in an `AVPlayer`, on the watch page or its
 miniplayer card. Since build 68 it starts by itself; the button in the video's top row
 (`native-player.js`) remains for a video on the web player. Since build 74 every video tries native
-first, and the web player takes over by itself, with a message, when native doesn't work.
+first, and the web player takes over by itself, with a message, when native doesn't work. Since build 96
+Onlyu's controls stay over the web player's picture then ("The page's picture", below).
 
 - **When it starts** (`Features/NativeStartPolicy.swift`, tested in `scripts/tests/queue`): the
   "Always use native player" setting (on by default), once per opened video, never for Shorts (they
@@ -654,6 +655,26 @@ first, and the web player takes over by itself, with a message, when native does
 - `ceiling` is the lower of the pick and the limit, also for the next video of a queue.
 - `SoftStretch` remembers what was loaded under a limit. Back on screen and playing, `Move.refresh` loads the same stream again through
   `SeamlessSwitch` shortly before that part. It never breaks the sound: if it fails twice, the soft part plays.
+
+### The page's picture under Onlyu's controls (build 96)
+
+Live videos, copy-protected ones and those where both the stream and the page's data fail still play in YouTube's page,
+but with the same controls as every other video. With "Always use native player" off, YouTube's own controls are used.
+
+- `App/PagePlayer.swift` puts `NativePlayerOverlay`, with a clear background, over the page's video. It isn't `NativePlayer`,
+  whose `isActive` means that an `AVPlayer` is playing: here `ownsPlayback` is false, so the web player's background, lock
+  screen and Picture in Picture code works as before. `PlayerStage` (container, place, card, full screen, menu sheet) and
+  `PlayerPage` (calls into the page) are shared by both.
+- **Starts** in `resumeWeb`, so after native has given up. **Ends** when native starts, the view closes, or the page doesn't answer.
+  When another video opens in the same view the controls stay and native is tried first; in full screen native goes on in full screen.
+- **The page side** is state `page` in `native-player.js` (USERSCRIPTS.md §11), which hides YouTube's controls and reports.
+- **The page needs the user** (ad, warning, sign-in, error, "Video unavailable"): the controls step aside, touches go through to
+  the page, and only the chevron stays.
+- **Live:** a red LIVE badge; no scrubber, skip, speed, 2x hold or loop. **All page pictures:** no voice boost, audio tracks,
+  AirPlay or pinch. Quality and captions show what the page offers. The rules are in `Features/PlayerFeatures.swift`.
+- **Full screen** moves the watch web view into `NativeFullscreenController` and back, which doesn't pause it; the page then fills
+  the view by CSS. `layoutWebViews` leaves the web view alone meanwhile, and the page isn't rested, as it draws the picture.
+- **The end:** YouTube's own countdown is cancelled. The queue goes first, then Onlyu's autoplay, with YouTube's suggestion.
 
 ### The page's data in place of YouTube's stream (build 93, iOS 26.2 or later)
 

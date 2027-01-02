@@ -225,7 +225,7 @@ final class WatchLoadingCoverView: UIView {
         let pad: CGFloat = 12
         let contentW = max(0, w - pad * 2)
 
-        let player = NativePlayer.expectedRect(width: w)
+        let player = PlayerStage.expectedRect(width: w)
         playerBox.frame = player
         // Open where the player is, so the page can stay covered around a video that plays.
         let around = UIBezierPath(rect: bounds)

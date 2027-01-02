@@ -144,6 +144,7 @@ struct DiagnosticsView: View {
                 Text("Normal").tag("")
                 Text("Refused").tag("block")
                 Text("Slow").tag("slow")
+                Text("Page picture").tag("page")
             }
             Button("Test W: start from the page's data (2 min)") {
                 onNativeVideoSpike("pagedata", spikeVideoId)

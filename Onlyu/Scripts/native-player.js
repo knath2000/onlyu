@@ -6,15 +6,24 @@
 // video's top row, the hand-over of the current video to the native player and back, and the
 // video's details (chapters, preview frames, suggestion) for that player's controls. The web
 // video is only used when the user chooses it, so it can also be held paused meanwhile.
+//
+// When Apple's player can't have a video (live, copy-protected, or everything else failed), the
+// page draws the picture and App/PagePlayer.swift puts Onlyu's controls over it: state 'page'.
 (function () {
   'use strict';
 
-  var VERSION = '0.9.0';
+  var VERSION = '0.10.0';
   var SCRIPT = 'native-player';
   var BUTTON_ATTR = 'data-onlyu-native-button';
   var LAYER_SELECTOR = '[data-onlyu-top-controls="1"]';
   var STYLE_ID = 'onlyu-native-player-style';
   var REPORT_MS = 500;
+  var PICTURE_CLASS = 'onlyu-page-picture';
+  var NEEDS_CLASS = 'onlyu-page-needs';
+  var FILLS_CLASS = 'onlyu-page-fullscreen';
+  var PICTURE = 'html.' + PICTURE_CLASS;
+  var NO_NEED = ':not(.' + NEEDS_CLASS + ')';
+  var FILLS = 'html.' + FILLS_CLASS;
   var ENSURE_MS = 1000;
 
   function post(payload) {
@@ -41,7 +50,8 @@
   }
 
   // 'idle' (web player), 'loading' (stream requested by the button), 'active' (the native player
-  // shows) or 'held' (paused while native loads, or until the web player takes over a failure).
+  // shows), 'held' (paused while native loads, or until the web player takes over a failure) or
+  // 'page' (the web video plays under Onlyu's controls).
   var state = 'idle';
   var reportTimer = null;
   var lastRect = '';
@@ -72,7 +82,42 @@
     var data = playerData();
     if (data && data.isLive) { return true; }
     var video = mainVideo();
-    return !!video && video.duration === Infinity;
+    if (video && video.duration === Infinity) { return true; }
+    // Known before the player has begun.
+    var answer = playerResponse();
+    return !!(answer && answer.videoDetails && answer.videoDetails.isLive);
+  }
+
+  function playerResponse() {
+    return response('getPlayerResponse', 'ytInitialPlayerResponse', function (r) {
+      return r.videoDetails.videoId;
+    }, videoIdNow());
+  }
+
+  // After a navigation inside the page its player can still have the previous video, and only the
+  // page says that this one isn't available. What the previous page showed may be there for a moment.
+  var errorSeen = { id: '', at: 0 };
+  function showsError() {
+    var box = document.querySelector('.player-error-overlay');
+    var rect = box && box.getBoundingClientRect();
+    if (!rect || rect.height < 2) { errorSeen.id = ''; return false; }
+    var id = videoIdNow();
+    if (errorSeen.id !== id) { errorSeen = { id: id, at: Date.now() }; }
+    return Date.now() - errorSeen.at >= 700;
+  }
+
+  // The player has this page's video, as far as it says.
+  function playerIsHere() {
+    var data = playerData();
+    return !(data && data.video_id && data.video_id !== videoIdNow());
+  }
+
+  // YouTube's page says something instead of playing: signed out, age, a warning, not available.
+  function isUnplayable() {
+    if (showsError()) { return true; }
+    var answer = playerResponse();
+    var status = answer && answer.playabilityStatus && answer.playabilityStatus.status;
+    return !!status && status !== 'OK';
   }
 
   function offered() {
@@ -97,7 +142,40 @@
       '}',
       '[' + BUTTON_ATTR + '="1"][aria-busy="true"] { animation: onlyu-native-pulse 0.8s ease-in-out infinite alternate !important; }',
       '@keyframes onlyu-native-pulse { from { opacity: 1; } to { opacity: 0.3; } }',
-      'html.onlyu-miniplayer [' + BUTTON_ATTR + '="1"] { display: none !important; }'
+      'html.onlyu-miniplayer [' + BUTTON_ATTR + '="1"] { display: none !important; }',
+      // Onlyu's own controls are over the picture: its old top row and the card's buttons go, and
+      // YouTube's whole control layer, so that a button it renames can't come through. Captions
+      // are drawn in the player and stay.
+      PICTURE + ' .onlyu-miniplayer-controls,',
+      PICTURE + '.onlyu-controls [data-onlyu-top-controls="1"],',
+      PICTURE + '.onlyu-controls [data-onlyu-top-controls="1"] > [data-onlyu-top-kind],',
+      PICTURE + NO_NEED + ' #player-control-container,',
+      PICTURE + NO_NEED + ' #player-control-overlay,',
+      PICTURE + NO_NEED + ' #player-endscreen-container,',
+      PICTURE + NO_NEED + ' #movie_player .html5-video-container ~ *:not(.ytp-caption-window-container) {',
+      '  display: none !important; visibility: hidden !important; opacity: 0 !important;',
+      '  pointer-events: none !important;',
+      '}',
+      // Full screen: this web view is all there is on screen. Two IDs, to beat miniplayer.js's
+      // in-flow rule for the same box.
+      FILLS + ', ' + FILLS + ' body { overflow: hidden !important; background: #000 !important; }',
+      FILLS + ' body #player-container-id#player-container-id {',
+      '  position: fixed !important; top: 0 !important; left: 0 !important; right: auto !important;',
+      '  bottom: auto !important; width: 100vw !important; height: 100vh !important;',
+      '  max-width: none !important; max-height: none !important; margin: 0 !important;',
+      '  padding: 0 !important; transform: none !important; background: #000 !important;',
+      '  z-index: 2147482000 !important;',
+      '}',
+      FILLS + ' #player-container-id #player, ' + FILLS + ' #player-container-id #movie_player,',
+      FILLS + ' #player-container-id .html5-video-container {',
+      '  position: absolute !important; top: 0 !important; left: 0 !important;',
+      '  width: 100% !important; height: 100% !important; max-height: none !important;',
+      '  padding: 0 !important; aspect-ratio: auto !important;',
+      '}',
+      FILLS + ' #player-container-id video {',
+      '  top: 0 !important; left: 0 !important; width: 100% !important; height: 100% !important;',
+      '  object-fit: contain !important; transform: none !important;',
+      '}'
     ].join('\n');
     parent.appendChild(style);
   }
@@ -210,8 +288,9 @@
   }
 
   function message(action) {
-    var data = playerData() || {};
-    var video = mainVideo();
+    var isHere = playerIsHere();
+    var data = (isHere && playerData()) || {};
+    var video = isHere ? mainVideo() : null;
     var config = window.ytcfg && typeof window.ytcfg.get === 'function' ? window.ytcfg : null;
     var payload = {
       type: 'nativePlayer',
@@ -247,7 +326,7 @@
   // fullscreen.js asks this before opening iOS's player, which would show the paused web video
   // (the pull-down on the title, §44). True means the native player takes the request.
   function fullscreen() {
-    if (state !== 'active') { return false; }
+    if (state !== 'active' && state !== 'page') { return false; }
     var now = Date.now();
     if (now - lastFullscreenAt >= 600) {
       lastFullscreenAt = now;
@@ -257,7 +336,7 @@
   }
 
   function reportRect() {
-    if (state !== 'active' || !followsRect) { return; }
+    if ((state !== 'active' && state !== 'page') || !followsRect) { return; }
     var rect = playerRect();
     if (!rect) { return; }
     var key = [rect.x, rect.y, rect.width, rect.height, rect.viewportWidth].join(',');
@@ -275,17 +354,236 @@
   }
 
   function setState(next) {
-    state = next === 'loading' || next === 'active' || next === 'held' ? next : 'idle';
+    state = next === 'loading' || next === 'active' || next === 'held' || next === 'page' ? next : 'idle';
     if (reportTimer !== null) { clearInterval(reportTimer); reportTimer = null; }
     lastRect = '';
-    if (state !== 'active') { followsRect = true; }
+    if (state !== 'active' && state !== 'page') { followsRect = true; }
     // Also when active: a page that reloaded under the native player is playing again.
     if (state === 'active' || state === 'held') { pauseWeb(); }
     if (state === 'active') {
       reportRect();
       reportTimer = setInterval(reportRect, REPORT_MS);
     }
+    // While native loads the next video as well, so that YouTube's controls don't show in between.
+    setClass(PICTURE_CLASS, state === 'page' || state === 'held');
+    setClass(NEEDS_CLASS, false);
+    lastPage = '';
+    suggested = '';
+    if (state === 'page') {
+      ensureStyle();
+      reportRect();
+      reportPage();
+      reportTimer = setInterval(pageTick, REPORT_MS);
+    } else {
+      loops = false;
+    }
     ensureButton();
+    return true;
+  }
+
+  // ===========================================================================
+  // The page draws the picture, under Onlyu's controls (App/PagePlayer.swift)
+  // ===========================================================================
+
+  var lastPage = '';
+  var lastPageAt = 0;
+  var loops = false;
+  var pickedQuality = 0;
+  var suggested = '';
+  var QUALITIES = { highres: 4320, hd2160: 2160, hd1440: 1440, hd1080: 1080, hd720: 720, large: 480,
+    medium: 360, small: 240, tiny: 144 };
+
+  function setClass(name, on) {
+    try { document.documentElement.classList.toggle(name, !!on); } catch (e) {}
+  }
+
+  function moviePlayer() { return document.getElementById('movie_player'); }
+
+  function showsAd() {
+    try {
+      var player = moviePlayer();
+      if (player && typeof player.getAdState === 'function' && player.getAdState() === 1) { return true; }
+      return !!(player && player.classList && player.classList.contains('ad-showing'));
+    } catch (e) { return false; }
+  }
+
+  // Only YouTube's own buttons can answer what is on the picture now.
+  function needsPage() {
+    var data = playerData() || {};
+    return showsAd() || isUnplayable() || !!data.errorCode;
+  }
+
+  function isInPiP() {
+    var fs = window.__onlyuFs;
+    try { return !!(fs && typeof fs.isInPiP === 'function' && fs.isInPiP()); } catch (e) { return false; }
+  }
+
+  function bufferedTo(video) {
+    try {
+      for (var i = 0; i < video.buffered.length; i++) {
+        if (video.buffered.start(i) <= video.currentTime && video.currentTime <= video.buffered.end(i)) {
+          return video.buffered.end(i);
+        }
+      }
+    } catch (e) {}
+    return 0;
+  }
+
+  // Sent when something changed, and once a second while it plays.
+  function reportPage() {
+    if (state !== 'page') { return; }
+    var needs = needsPage();
+    setClass(NEEDS_CLASS, needs);
+    var video = playerIsHere() ? mainVideo() : null;
+    var payload = message('page');
+    payload.playing = !!video && !video.paused && !video.ended;
+    payload.waiting = payload.playing && video.readyState < 3;
+    payload.ended = !!video && !!video.ended;
+    payload.duration = video && isFinite(video.duration) ? video.duration : 0;
+    payload.buffered = video ? bufferedTo(video) : 0;
+    payload.live = isLive();
+    payload.needs = needs;
+    payload.picture = !!video && video.readyState >= 2;
+    payload.pip = isInPiP();
+    payload.next = payload.ended ? suggested : '';
+    var key = [payload.videoId, payload.title, payload.playing, payload.waiting, payload.ended, payload.duration,
+      payload.rate, payload.live, needs, payload.picture, payload.pip, payload.next, payload.playing ? '' : payload.time].join('|');
+    var now = Date.now();
+    if (key === lastPage && (!payload.playing || now - lastPageAt < 900)) { return; }
+    lastPage = key;
+    lastPageAt = now;
+    post(payload);
+  }
+
+  // YouTube's end screen counts down to a video of its own. Onlyu's queue and autoplay decide here.
+  function cancelAutoplay() {
+    var video = mainVideo();
+    if (!video || !video.ended) { return; }
+    var button = document.querySelector('player-endscreen [data-has-timer-countdown="true"] button');
+    if (!button) { return; }
+    // The one thing it knows that the page's data sometimes doesn't.
+    var link = document.querySelector('player-endscreen a[href*="/watch?"]');
+    var match = String((link && link.getAttribute('href')) || '').match(/[?&]v=([A-Za-z0-9_-]{6,20})/);
+    suggested = match ? match[1] : '';
+    log('info', 'YouTube\'s autoplay cancelled');
+    button.click();
+  }
+
+  function pageTick() {
+    var video = mainVideo();
+    if (video && video.loop !== loops) { video.loop = loops; }
+    cancelAutoplay();
+    reportRect();
+    reportPage();
+  }
+
+  function onMedia(event) {
+    if (state !== 'page' || !event || event.target !== mainVideo()) { return; }
+    if (event.type === 'ended') { cancelAutoplay(); }
+    reportPage();
+  }
+  ['play', 'playing', 'pause', 'waiting', 'seeked', 'ended', 'ratechange', 'durationchange', 'loadeddata',
+    'webkitpresentationmodechanged'].forEach(function (type) {
+    document.addEventListener(type, onMedia, true);
+  });
+
+  // YouTube takes this class off when its player fills the view. The queue, the card and the
+  // readiness check know the watch page's player by it, and would miss that the video ended.
+  var stickyObserver = null;
+  function keepSticky(on) {
+    if (stickyObserver) { stickyObserver.disconnect(); stickyObserver = null; }
+    var box = document.getElementById('player-container-id');
+    if (!on || !box || !window.MutationObserver) { return; }
+    var put = function () {
+      if (!box.classList.contains('sticky-player')) { box.classList.add('sticky-player'); }
+    };
+    stickyObserver = new window.MutationObserver(put);
+    stickyObserver.observe(box, { attributes: true, attributeFilter: ['class'] });
+    put();
+  }
+
+  // The web view is in full screen, or back on the page where it was scrolled to.
+  var scrolledTo = 0;
+  function fillScreen(on) {
+    if (on) { ensureStyle(); scrolledTo = window.scrollY || 0; }
+    setClass(FILLS_CLASS, on);
+    keepSticky(on);
+    if (!on && scrolledTo) { try { window.scrollTo(0, scrolledTo); } catch (e) {} }
+    return true;
+  }
+
+  // Also after the page reloaded, which forgets it.
+  function keepPage() {
+    if (state !== 'page') { setState('page'); }
+    return true;
+  }
+
+  function captionTracks(player) {
+    try {
+      if (typeof player.loadModule === 'function') { player.loadModule('captions'); }
+      return player.getOption('captions', 'tracklist', { includeAsr: true }) || [];
+    } catch (e) { return []; }
+  }
+
+  // What the page's player can be asked for, as JSON. Empty lists: nothing.
+  function menu(videoId) {
+    if (videoIdNow() !== videoId) { return null; }
+    var answer = { qualities: [], quality: 0, playing: 0, captions: [], caption: -1 };
+    var player = moviePlayer();
+    try {
+      answer.qualities = (player.getAvailableQualityLevels() || []).map(function (level) {
+        return QUALITIES[level];
+      }).filter(Boolean);
+      answer.playing = QUALITIES[player.getPlaybackQuality()] || 0;
+      if (answer.qualities.indexOf(pickedQuality) >= 0) { answer.quality = pickedQuality; }
+    } catch (e) {}
+    try {
+      var tracks = captionTracks(player);
+      var current = tracks.length ? player.getOption('captions', 'track') || {} : {};
+      tracks.forEach(function (track, index) {
+        answer.captions.push(track.displayName || track.languageName || track.languageCode || '');
+        if (current.languageCode === track.languageCode && (current.kind || '') === (track.kind || '') &&
+            (current.name || '') === (track.name || '')) { answer.caption = index; }
+      });
+    } catch (e) {}
+    return JSON.stringify(answer);
+  }
+
+  function setQuality(height) {
+    var player = moviePlayer();
+    var pick = 'auto';
+    for (var level in QUALITIES) { if (QUALITIES[level] === height) { pick = level; } }
+    player.setPlaybackQualityRange(pick, pick);
+    pickedQuality = pick === 'auto' ? 0 : height;
+  }
+
+  // One of Onlyu's controls was used. False if the page couldn't do it.
+  function control(videoId, name, value) {
+    var video = mainVideo();
+    var bg = window.__onlyuBg;
+    var fs = window.__onlyuFs;
+    if (state !== 'page' || videoIdNow() !== videoId || !video || !bg) { return false; }
+    try {
+      switch (name) {
+        case 'play': bg.remotePlay(); break;
+        case 'pause': bg.remotePause(); break;
+        case 'seek': seek(value); break;
+        case 'speed':
+          var player = moviePlayer();
+          if (player && typeof player.setPlaybackRate === 'function') { player.setPlaybackRate(value); }
+          video.playbackRate = value;
+          break;
+        case 'loop': loops = !!value; video.loop = loops; break;
+        case 'quality': setQuality(value); break;
+        case 'caption': moviePlayer().setOption('captions', 'track', captionTracks(moviePlayer())[value] || {}); break;
+        case 'pip': if (isInPiP()) { fs.exitPiP(); } else if (!fs.enterPiP()) { return false; } break;
+        default: return false;
+      }
+    } catch (e) {
+      log('warn', name + ' threw (' + e + ')');
+      return false;
+    }
+    reportPage();
     return true;
   }
 
@@ -324,11 +622,19 @@
   // What native needs to start by itself: where the player is, and whether it has begun, so
   // the position it takes over is the one YouTube resumed at.
   function snapshot(videoId) {
-    var data = playerData() || {};
     var video = mainVideo();
-    if (videoIdNow() !== videoId || !video || (data.video_id && data.video_id !== videoId)) { return null; }
+    if (videoIdNow() !== videoId) { return null; }
     var payload = message('snapshot');
+    if (showsError()) {
+      payload.live = false;
+      payload.unplayable = true;
+      payload.started = false;
+      payload.startAt = null;
+      return JSON.stringify(payload);
+    }
+    if (!video || !playerIsHere()) { return null; }
     payload.live = isLive();
+    payload.unplayable = isUnplayable();
     // A video that is held, or paused under native, never plays, so having data is as far as it gets.
     payload.started = video.readyState >= 2 &&
       (state === 'held' || state === 'active' || !video.paused || video.currentTime > 0);
@@ -369,10 +675,13 @@
     } catch (e) { log('warn', 'unmute threw (' + e + ')'); }
   }
 
-  function restore(videoId, time, playing, rate) {
-    setState('idle');
+  // `underControls`: Onlyu's controls are over the page's picture.
+  function restore(videoId, time, playing, rate, underControls) {
+    setState(underControls === true ? 'page' : 'idle');
     var video = mainVideo();
     var bg = window.__onlyuBg;
+    // Nothing to play: what the page says shows under the chevron.
+    if (state === 'page' && videoIdNow() === videoId && showsError()) { return true; }
     if (!video || !bg || videoIdNow() !== videoId) { return false; }
     // From here the web player's own reports are right.
     if (viewings[videoId]) { viewings[videoId].released = true; }
@@ -380,6 +689,8 @@
     if (isFinite(rate) && rate > 0) { try { video.playbackRate = rate; } catch (e) {} }
     unmute(video);
     if (playing && typeof bg.remotePlay === 'function') { bg.remotePlay(); }
+    pickedQuality = 0;
+    reportPage();
     return true;
   }
 
@@ -830,6 +1141,10 @@
     autoCaptions: autoCaptions,
     handover: handover,
     restore: restore,
+    control: control,
+    menu: menu,
+    fillScreen: fillScreen,
+    keepPage: keepPage,
     ensureButton: ensureButton,
     tap: tap,
     reportRect: reportRect
